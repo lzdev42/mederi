@@ -1,0 +1,11 @@
+<resources>
+    <string name="ar_dock_browser_address">Enter a URL</string>
+    <string name="ar_dock_browser_back">Back</string>
+    <string name="ar_dock_browser_forward">Forward</string>
+    <string name="ar_dock_browser_reload">Reload</string>
+    <string name="ar_dock_browser_empty">No page to display</string>
+    <string name="ar_dock_terminal_title">Terminal</string>
+    <string name="ar_dock_terminal_preview">Simulated session</string>
+    <string name="ar_dock_terminal_command">Enter a command and press Return</string>
+    <string name="ar_dock_terminal_close">Collapse terminal</string>
+</resources>

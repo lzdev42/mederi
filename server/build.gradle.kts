@@ -20,18 +20,48 @@ java {
 }
 
 // ------------------------------------------------------------------
-// 自托管 wasmJs Web UI：构建期联动 :app:webApp 的 wasmJsBrowserDistribution
+// 自托管 wasmJs Web UI：
+// 1. Hot Reload / 开发跳过 wasmJs 编译，避免拖慢热重载循环。
+// 2. 打包时使用优化版 productionExecutable，平时 run 时使用未优化的 developmentExecutable。
 // ------------------------------------------------------------------
-evaluationDependsOn(":app:webApp")
+val skipWasm = providers.gradleProperty("mederi.skipWasm")
+    .map { it.toBoolean() }
+    .orElse(
+        providers.provider {
+            gradle.startParameter.taskNames.any { name ->
+                listOf("hot", "reload").any { name.contains(it, ignoreCase = true) }
+            }
+        }
+    ).get()
 
-val wasmJsProject = project(":app:webApp")
-val wasmJsDistTask = wasmJsProject.tasks.named("wasmJsBrowserDistribution")
+val isPackageBuild = if (skipWasm) false else providers.gradleProperty("mederi.wasm.optimize")
+    .map { it.toBoolean() }
+    .orElse(
+        providers.provider {
+            gradle.startParameter.taskNames.any { name ->
+                listOf("package", "dist", "assemble", "install").any {
+                    name.contains(it, ignoreCase = true)
+                }
+            }
+        }
+    ).get()
+
+val wasmJsTaskName = if (isPackageBuild) "wasmJsBrowserDistribution" else "wasmJsBrowserDevelopmentExecutableDistribution"
+val wasmJsDirName = if (isPackageBuild) "productionExecutable" else "developmentExecutable"
+logger.lifecycle("Server wasmJs mode: skipWasm=$skipWasm, isPackageBuild=$isPackageBuild, task=$wasmJsTaskName, dir=$wasmJsDirName")
+
+val wasmJsDistTask = if (skipWasm) null else {
+    evaluationDependsOn(":app:webApp")
+    project(":app:webApp").tasks.named(wasmJsTaskName)
+}
 
 tasks.named<ProcessResources>("processResources") {
-    dependsOn(wasmJsDistTask)
-    from(wasmJsProject.layout.buildDirectory.dir("dist/wasmJs/productionExecutable")) {
-        into("static")
-        exclude("**/*.map")
+    if (wasmJsDistTask != null) {
+        dependsOn(wasmJsDistTask)
+        from(project(":app:webApp").layout.buildDirectory.dir("dist/wasmJs/$wasmJsDirName")) {
+            into("static")
+            exclude("**/*.map")
+        }
     }
 }
 

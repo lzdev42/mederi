@@ -1,0 +1,9 @@
+<resources>
+    <string name="ar_rollback_begin">回退并编辑</string>
+    <string name="ar_rollback_editing">正在编辑此前的消息</string>
+    <string name="ar_rollback_hint">发送后，这条消息之后的对话将被回退。</string>
+    <string name="ar_rollback_cancel">取消回退</string>
+    <string name="ar_rollback_submit">回退并发送</string>
+    <string name="ar_rollback_submitting">正在提交…</string>
+    <string name="ar_rollback_failed">提交失败。编辑内容已保留，可以重试或取消。</string>
+</resources>

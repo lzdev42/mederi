@@ -3,6 +3,7 @@ package xyz.mederi.provider.infrastructure.koog.google
 import ai.koog.agents.core.tools.ToolDescriptor
 import ai.koog.http.client.KoogHttpClient
 import ai.koog.http.client.KoogHttpClientException
+import ai.koog.http.client.ktor.KtorKoogHttpClient
 import ai.koog.prompt.Prompt
 import ai.koog.prompt.executor.clients.LLMClientException
 import ai.koog.prompt.executor.clients.google.GoogleClientSettings
@@ -13,12 +14,24 @@ import ai.koog.prompt.message.Message
 import ai.koog.prompt.message.ResponseMetaInfo
 import ai.koog.prompt.streaming.IncompleteStreamException
 import ai.koog.prompt.streaming.StreamFrame
+import io.ktor.client.plugins.sse.SSEClientException
+import io.ktor.client.plugins.sse.sse
+import io.ktor.client.request.parameter
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
+import io.ktor.sse.ServerSentEvent
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.timeout
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -31,15 +44,21 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.serializer
 import xyz.mederi.http.MederiHttpClientFactory
+import xyz.mederi.http.SSE_IDLE_TIMEOUT
+import xyz.mederi.http.SseIdleTimeoutException
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.reflect.KClass
 import kotlin.reflect.full.cast
 import kotlin.reflect.full.starProjectedType
+import kotlin.time.Duration
 
 /** 补齐当前 Koog Google 客户端没有映射的原生请求和响应字段。 */
-internal class MederiGoogleLLMClient(apiKey: String, settings: GoogleClientSettings) :
-    GoogleLLMClient(apiKey, settings, GoogleHttpClientFactory) {
+internal class MederiGoogleLLMClient(
+    apiKey: String,
+    settings: GoogleClientSettings,
+    sseIdleTimeout: Duration = SSE_IDLE_TIMEOUT,
+) : GoogleLLMClient(apiKey, settings, GoogleHttpClientFactory(sseIdleTimeout)) {
 
     override suspend fun execute(prompt: Prompt, model: LLModel, tools: List<ToolDescriptor>): Message.Assistant {
         val capture = GoogleResponseCapture()
@@ -83,7 +102,7 @@ internal class MederiGoogleLLMClient(apiKey: String, settings: GoogleClientSetti
     }
 }
 
-private object GoogleHttpClientFactory : KoogHttpClient.Factory {
+private class GoogleHttpClientFactory(private val sseIdleTimeout: Duration) : KoogHttpClient.Factory {
     override fun create(
         clientName: String,
         baseUrl: String,
@@ -97,12 +116,15 @@ private object GoogleHttpClientFactory : KoogHttpClient.Factory {
         val delegate = MederiHttpClientFactory.create(
             clientName, baseUrl, headers, queryParameters, requestTimeoutMillis, connectTimeoutMillis, socketTimeoutMillis, json,
         )
-        return GoogleHttpClient(delegate, json)
+        return GoogleHttpClient(delegate, json, sseIdleTimeout)
     }
 }
 
-private class GoogleHttpClient(private val delegate: KoogHttpClient, private val json: Json) :
-    KoogHttpClient by delegate {
+private class GoogleHttpClient(
+    private val delegate: KtorKoogHttpClient,
+    private val json: Json,
+    private val sseIdleTimeout: Duration,
+) : KoogHttpClient by delegate {
 
     override suspend fun <T : Any, R : Any> post(
         path: String,
@@ -133,13 +155,10 @@ private class GoogleHttpClient(private val delegate: KoogHttpClient, private val
         headers: Map<String, String>,
     ): Flow<O> = flow {
         val capture = currentCoroutineContext()[GoogleResponseCapture]
-        delegate.sse(
-            path, encodeRequest(requestBody, requestBodyType), String::class, dataFilter,
-            decodeStreamingResponse = { it },
-            processStreamingChunk = { it },
-            parameters = parameters,
-            headers = headers,
-        ).buffer(0).collect { raw ->
+        streamEvents(path, encodeRequest(requestBody, requestBodyType), parameters, headers).buffer(0).collect { event ->
+            val data = event.data
+            if (!dataFilter(data) || data == null) return@collect
+            val raw = data.trim()
             // 在 Ktor SSE 处理边界之外抛出供应商错误，避免错误体随传输包装丢失。
             val metadata = inspect(raw)
             capture?.record(metadata)
@@ -148,6 +167,54 @@ private class GoogleHttpClient(private val delegate: KoogHttpClient, private val
                 processStreamingChunk(decodeStreamingResponse(raw))?.let { emit(it) }
             }
         }
+    }
+
+    @OptIn(FlowPreview::class)
+    private fun streamEvents(
+        path: String,
+        body: String,
+        parameters: Map<String, String>,
+        headers: Map<String, String>,
+    ): Flow<ServerSentEvent> = flow {
+        var requestJob: Job? = null
+        try {
+            delegate.ktorClient.sse(
+                urlString = path,
+                showCommentEvents = true,
+                showRetryEvents = true,
+                request = {
+                    requestJob = executionContext
+                    method = HttpMethod.Post
+                    parameters.forEach { (name, value) -> parameter(name, value) }
+                    this.headers.append(HttpHeaders.Accept, "text/event-stream")
+                    this.headers.append(HttpHeaders.CacheControl, "no-cache")
+                    headers.forEach { (name, value) ->
+                        this.headers.remove(name)
+                        this.headers.append(name, value)
+                    }
+                    setBody(body)
+                },
+            ) {
+                incoming.collect { emit(it) }
+            }
+        } catch (e: SSEClientException) {
+            val errorBody = runCatching { e.response?.bodyAsText() }.getOrNull()
+            throw KoogHttpClientException(
+                clientName = delegate.clientName,
+                statusCode = e.response?.status?.value,
+                errorBody = errorBody,
+                message = e.message,
+                cause = e,
+            )
+        } finally {
+            // Ktor 在客户端 scope 内建立 SSE 会话。首帧前取消等待时也要结束这条请求。
+            requestJob?.cancel()
+        }
+    }.timeout(sseIdleTimeout).catch { failure ->
+        if (failure is TimeoutCancellationException) {
+            throw SseIdleTimeoutException("Google SSE idle timeout: no data received for ${sseIdleTimeout.inWholeSeconds}s")
+        }
+        throw failure
     }
 
     private fun <T : Any> encodeRequest(body: T, bodyType: KClass<T>): String {

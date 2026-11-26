@@ -1,0 +1,8 @@
+<resources>
+    <string name="ar_dock_status">%1$s · %2$s · 模型 %3$s 就绪</string>
+    <string name="ar_dock_files">资源</string>
+    <string name="ar_dock_terminal">终端</string>
+    <string name="ar_dock_browser">浏览器</string>
+    <string name="ar_dock_turn_diff">本轮变更 · %1$d 个文件</string>
+    <string name="ar_dock_resize">调整右侧面板宽度</string>
+</resources>

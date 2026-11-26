@@ -110,6 +110,20 @@ fun main() = application {
         // 缺项时引导页以全屏覆盖层形式弹出（见下方 Box 内叠加）。
         visible = !waitingForDockReopen.value,
     ) {
+        // macOS 原生透明标题栏 & 全窗口内容通顶：
+        // 保留系统原生红黄绿三色控制按钮与窗口拖动能力，
+        // 消除白色横条并隐藏标题，让 App 底层暗色与漫反射光晕直接通顶。
+        LaunchedEffect(window) {
+            val isMac = System.getProperty("os.name")?.contains("Mac", ignoreCase = true) == true
+            if (isMac) {
+                window.rootPane.apply {
+                    putClientProperty("apple.awt.fullWindowContent", true)
+                    putClientProperty("apple.awt.transparentTitleBar", true)
+                    putClientProperty("apple.awt.windowTitleVisible", false)
+                }
+            }
+        }
+
         Box {
             // 工作台在探测三态（探测中 / 缺项 / 全齐）下都保持组合：AppState 只创建一次、
             // aiCore.initialize() 只跑一次。缺项安装期间 core 在后台完成 DB 打开 / Manager 装配 /

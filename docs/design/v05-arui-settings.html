@@ -1,0 +1,968 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mederi · ArUI 设置</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg:#131415; --panel:#171a1a; --surface:#1c1e20; --input:#161819;
+  --text:#eceeeb; --muted:#a4aca7; --subtle:#808a84; --line:#ffffff16;
+  --strong-line:#ffffff26; --accent:#9ebdb0; --tint:#7ea69824;
+  --hover:#ffffff0c; --accent-ink:#152520; --glow:#2d5c4e52; --danger:#e4998f;
+  font: 16px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+}
+:root[data-theme="light"] {
+  color-scheme:light;
+  --bg:#edf1ee; --panel:#f4f7f5; --surface:#fcfdfc; --input:#f0f4f1;
+  --text:#26322d; --muted:#53645b; --subtle:#606e67; --line:#28433720;
+  --strong-line:#28433738; --accent:#315c4e; --tint:#dcebe3;
+  --hover:#315c4e0c; --accent-ink:#fff; --glow:#8eb9a56b; --danger:#a64438;
+}
+:root[data-theme="black"] {
+  --bg:#000; --panel:#0a0c0c; --surface:#131616; --input:#090b0a; --glow:#13262088;
+}
+* { box-sizing:border-box }
+[hidden] { display:none!important }
+body { margin:0; color:var(--text); background:radial-gradient(ellipse at 17% 0%,var(--glow),transparent 55%),var(--bg); min-height:100dvh }
+button,input,select,textarea { font:inherit; color:inherit }
+button { cursor:pointer }
+button:disabled { cursor:default; opacity:.48 }
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible,a:focus-visible {
+  outline:2px solid var(--accent); outline-offset:3px
+}
+.shell { width:min(1320px,100%); min-height:100dvh; margin:auto; padding:42px clamp(18px,5vw,76px) 52px }
+.mast { display:flex; align-items:center; gap:12px; padding:0 2px 21px; color:var(--muted); font-size:.875rem }
+.brand { color:var(--text); font-weight:680; letter-spacing:-.04em; font-size:1.2rem }
+.mark { width:25px; height:22px; position:relative; display:grid; align-items:center; flex:none }
+.mark::before,.mark::after { content:""; position:absolute; width:16px; height:10px; border:1.6px solid var(--accent); border-radius:5px; transform:rotate(-27deg) }
+.mark::before { top:4px; left:0 }
+.mark::after { top:8px; left:7px }
+.sep { color:var(--subtle); padding:0 2px }
+.window { border:1px solid var(--strong-line); border-radius:22px; overflow:clip; box-shadow:0 28px 90px #0002; display:grid; grid-template-columns:238px minmax(0,1fr); min-height:720px }
+aside { min-width:0; padding:27px 17px; background:var(--panel); border-right:1px solid var(--line) }
+aside h1 { margin:0 9px 18px; font-size:1.36rem; font-weight:650; letter-spacing:-.055em }
+.searchbox { position:relative; margin-bottom:23px }
+.searchbox::before { content:""; position:absolute; top:13px; left:11px; width:8px; height:8px; border:1.5px solid var(--subtle); border-radius:100%; pointer-events:none }
+.searchbox::after { content:""; position:absolute; top:23px; left:20px; width:5px; height:1.5px; background:var(--subtle); transform:rotate(48deg); pointer-events:none }
+.searchbox input { width:100%; padding-left:29px; min-width:0; height:39px }
+nav { display:grid; gap:5px }
+.nav-button { display:flex; gap:11px; align-items:center; text-align:left; border:1px solid transparent; border-radius:9px; padding:10px 12px; color:var(--muted); background:transparent; font-size:.875rem }
+.nav-button:hover { background:var(--hover); color:var(--text) }
+.nav-button[aria-current="page"] { color:var(--accent); background:var(--tint); border-color:color-mix(in srgb,var(--accent) 18%,transparent); font-weight:620 }
+.nav-icon { width:18px; display:inline-grid; place-items:center; font-size:1rem; line-height:1; flex:none }
+main { background:color-mix(in srgb,var(--panel) 74%,var(--bg)); min-width:0; padding:34px clamp(20px,4vw,50px) 48px }
+#content { max-width:870px; margin:0 auto }
+.page-header { margin-bottom:29px }
+.page-header h2 { margin:0 0 6px; font-size:clamp(1.65rem,2.8vw,2.12rem); line-height:1.2; letter-spacing:-.045em; font-weight:670 }
+.page-header p, .row p, .field p { margin:0; color:var(--muted); font-size:.875rem }
+.group { margin:0 0 25px; min-width:0 }
+.group-head { min-height:30px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px 16px; margin:0 0 8px }
+.group-head h3 { font-size:.92rem; letter-spacing:.01em; margin:0; font-weight:640 }
+.card { border:1px solid var(--line); border-radius:14px; background:var(--surface); min-width:0 }
+.card > .row + .row,.card > details + details { border-top:1px solid var(--line) }
+.row { display:flex; align-items:center; justify-content:space-between; gap:10px 24px; padding:14px 17px; min-height:62px; min-width:0 }
+.row-info { min-width:0; flex:1 }
+.row-title { display:block; font-size:.94rem; font-weight:570; overflow-wrap:anywhere }
+.row p { overflow-wrap:anywhere; margin-top:3px }
+.controls,.actions { display:flex; justify-content:flex-end; align-items:center; gap:8px; flex-wrap:wrap; min-width:0 }
+.field { display:grid; gap:6px; margin-bottom:12px; min-width:0 }
+.field label { font-weight:550; font-size:.875rem }
+.field :is(input:not([type=checkbox]),select,textarea) { width:100% }
+input:not([type=checkbox]):not([type=radio]),select,textarea {
+  min-height:36px; max-width:100%; padding:6px 10px; font-size:.875rem; border:1px solid var(--strong-line);
+  border-radius:8px; background:var(--input)
+}
+select { appearance:none; padding-right:29px; background-image:linear-gradient(45deg,transparent 48%,var(--muted) 48% 67%,transparent 67%),linear-gradient(135deg,transparent 35%,var(--muted) 35% 53%,transparent 53%); background-position:calc(100% - 15px) 50%,calc(100% - 10px) 50%; background-size:5px 5px; background-repeat:no-repeat }
+input::placeholder,textarea::placeholder { color:var(--subtle) }
+textarea { width:100%; min-height:85px; resize:vertical }
+.btn { min-height:35px; border-radius:8px; border:1px solid var(--strong-line); background:var(--hover); padding:6px 11px; font-size:.875rem; white-space:nowrap }
+.btn:hover { border-color:var(--accent) }
+.btn.primary { background:var(--accent); color:var(--accent-ink); border-color:transparent; font-weight:630 }
+.btn.danger { color:var(--danger) }
+.btn.quiet { background:transparent; border-color:transparent; color:var(--accent) }
+.switch { display:inline-flex; align-items:center; flex:none }
+.switch input { appearance:none; margin:0; width:39px; height:23px; padding:2px; border:1px solid var(--strong-line); border-radius:15px; background:var(--input); cursor:pointer }
+.switch input::before { content:""; width:15px; height:15px; display:block; background:var(--subtle); border-radius:50%; transition:transform .16s }
+.switch input:checked { background:var(--accent); border-color:var(--accent) }
+.switch input:checked::before { transform:translateX(16px); background:var(--accent-ink) }
+.segment { display:inline-flex; flex-wrap:wrap; gap:2px; padding:3px; border:1px solid var(--line); border-radius:9px; background:var(--input) }
+.segment button { background:transparent; padding:4px 9px; border:1px solid transparent; color:var(--muted); border-radius:6px; font-size:.875rem }
+.segment button:hover { color:var(--text) }
+.segment button[aria-pressed="true"] { background:var(--tint); border-color:var(--line); color:var(--accent) }
+details { min-width:0 }
+summary { cursor:pointer; font-size:.925rem; padding:13px 17px }
+details[open]>summary { border-bottom:1px solid var(--line) }
+details > .row { border-bottom:1px solid var(--line) }
+.note { margin:0; padding:12px 16px; color:var(--muted); font-size:.875rem }
+.badge { border:1px solid var(--line); padding:2px 7px; border-radius:6px; color:var(--accent); background:var(--tint); font-size:.8125rem }
+.host-inline { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:8px; min-width:0 }
+.host-inline input { flex:1; min-width:95px }
+.ar-proto-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:8px }
+.provider-list-tools { display:flex; justify-content:space-between; gap:10px; margin-bottom:12px }
+.provider-list-tools input { flex:1; min-width:0 }
+.provider-entry { width:100%; display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:6px 18px; padding:11px 16px; border:0; background:transparent; text-align:left }
+.provider-entry + .provider-entry { border-top:1px solid var(--line) }
+.provider-entry:hover { background:var(--hover) }
+.provider-entry:focus-visible { outline-offset:-3px }
+.provider-entry:first-child { border-radius:13px 13px 0 0 }
+.provider-entry:last-child { border-radius:0 0 13px 13px }
+.provider-entry:only-child { border-radius:13px }
+.provider-entry strong { display:block; font-size:.94rem; font-weight:620; overflow-wrap:anywhere }
+.provider-entry small { display:block; color:var(--muted); font-size:.8125rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.provider-entry .provider-count { font-size:.8125rem; color:var(--muted); white-space:nowrap }
+.provider-back { margin-bottom:12px }
+.provider-key-list .row { min-height:54px; padding-block:9px }
+.provider-key-list .row + .row { border-top:1px solid var(--line) }
+.ar-proto-details { margin-block-start:12px }
+.ar-proto-new-provider { padding:16px }
+.ar-proto-help { color:var(--muted) }
+.settings-mono { overflow-wrap:anywhere; font-family:ui-monospace,monospace }
+.host-preview-states { margin-top:18px; border:1px solid var(--line); border-radius:12px }
+.host-switch { display:flex; align-items:center; gap:7px; font-size:.875rem; cursor:pointer }
+input[type=checkbox], input[type=radio] { accent-color:var(--accent) }
+.status { font-size:.8125rem; color:var(--accent) }
+code { font: .83rem ui-monospace,SFMono-Regular,Consolas,monospace; color:var(--muted); overflow-wrap:anywhere }
+dialog { width:min(525px,calc(100vw - 32px)); max-height:calc(100dvh - 36px); color:var(--text); background:var(--surface); border:1px solid var(--strong-line); border-radius:17px; box-shadow:0 18px 80px #0007; padding:22px }
+dialog::backdrop { background:#0007; backdrop-filter:blur(3px) }
+dialog h2 { font-size:1.25rem; margin:0 0 18px }
+dialog footer { display:flex; justify-content:flex-end; gap:9px; margin-top:18px }
+#status { pointer-events:none; position:fixed; bottom:24px; left:50%; transform:translateX(-50%); z-index:2; border:1px solid var(--strong-line); background:var(--surface); border-radius:9px; padding:8px 13px; box-shadow:0 8px 24px #0004; font-size:.875rem }
+@media (max-width:760px) {
+  .shell { padding:15px 10px }
+  .mast { padding:0 5px 12px }
+  .window { grid-template-columns:minmax(0,1fr); min-height:75dvh; border-radius:15px }
+  aside { padding:14px 14px 10px; border-right:0; border-bottom:1px solid var(--line) }
+  aside h1 { margin:0 0 10px }
+  .searchbox { margin-bottom:8px }
+  nav { display:flex; overflow:auto; gap:4px }
+  .nav-button { white-space:nowrap; padding:6px 9px }
+  main { padding:25px 14px 35px }
+}
+@media (max-width:505px) {
+  .row { align-items:flex-start; flex-direction:column; gap:9px; padding:12px }
+  .controls { justify-content:flex-start; width:100% }
+}
+@media (prefers-reduced-motion:reduce) { *,*::before,*::after { transition:none!important } }
+:root[data-motion="reduced"] *, :root[data-motion="reduced"] *::before { transition:none!important }
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="mast"><span aria-hidden="true" class="mark"></span><span class="brand">mederi</span><span class="sep" aria-hidden="true">/</span> ArUI 原型</header>
+  <div class="window">
+    <aside>
+      <h1>设置</h1>
+      <div class="searchbox"><input id="settings-search" type="search" aria-label="搜索设置" placeholder="搜索设置"></div>
+      <nav aria-label="设置分类" id="navigation"></nav>
+    </aside>
+    <main id="main"><div id="content"></div></main>
+  </div>
+</div>
+<dialog id="setting-dialog" aria-labelledby="dialog-title">
+  <form id="dialog-form">
+    <h2 id="dialog-title"></h2>
+    <div id="dialog-body"></div>
+    <footer><button type="button" class="btn" data-action="close-dialog">取消</button><button type="submit" class="btn primary" id="dialog-confirm">完成</button></footer>
+  </form>
+</dialog>
+<div id="status" role="status" hidden></div>
+<script>
+'use strict';
+const dialogs = Object.create(null);
+const actions = Object.create(null);
+const $ = selector => document.querySelector(selector);
+const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+const group = (title, innerHtml, actionHtml = '') => `<section class="group"><header class="group-head"><h3>${escapeHtml(title)}</h3>${actionHtml ? `<div class="actions">${actionHtml}</div>` : ''}</header><div class="card">${innerHtml}</div></section>`;
+const row = (title, description = '', controlHtml = '') => `<div class="row"><div class="row-info"><strong class="row-title">${escapeHtml(title)}</strong>${description ? `<p>${escapeHtml(description)}</p>` : ''}</div>${controlHtml ? `<div class="controls">${controlHtml}</div>` : ''}</div>`;
+const toggle = (label, checked = false) => `<label class="switch"><input type="checkbox" role="switch" aria-label="${escapeHtml(label)}"${checked ? ' checked' : ''}></label>`;
+const select = (label, options, value = options[0]) => `<select aria-label="${escapeHtml(label)}">${options.map(option => {
+  const key = typeof option === 'string' ? option : option.value;
+  const name = typeof option === 'string' ? option : option.label;
+  return `<option value="${escapeHtml(key)}"${key === value ? ' selected' : ''}>${escapeHtml(name)}</option>`;
+}).join('')}</select>`;
+const seg = (label, options, value = options[0]) => `<div class="segment" role="group" aria-label="${escapeHtml(label)}">${options.map(option => `<button aria-pressed="${option === value}" type="button" data-choice="${escapeHtml(option)}">${escapeHtml(option)}</button>`).join('')}</div>`;
+const input = (label, value = '', type = 'text') => `<input aria-label="${escapeHtml(label)}" type="${escapeHtml(type)}" value="${escapeHtml(value)}">`;
+const field = (label, controlHtml) => `<div class="field"><label>${escapeHtml(label)}</label>${controlHtml}</div>`;
+const button = (label, action = '', variant = '') => `<button class="btn ${escapeHtml(variant)}" type="button" data-action="${escapeHtml(action)}">${escapeHtml(label)}</button>`;
+
+const arReasoningTiers = ['NONE', 'MINIMAL', 'LOW', 'MEDIUM', 'HIGH', 'XHIGH', 'MAX'];
+const arModelUsers = {
+  'Gemini 4 Neon': {id:'gemini-4-neon', window:'1048576', output:'65536', thoughts:true, images:true, on:true},
+  'Gemini 3.1 Flash-Lite': {id:'gemini-3.1-flash-lite', window:'1048576', output:'65536', thoughts:true, images:true, on:true, free:true},
+  'Gemini Embedding 2': {id:'gemini-embedding-2', window:'8192', output:'', thoughts:false, images:false, on:false},
+  'GPT-5.5': {id:'gpt-5.5', window:'1050000', output:'128000', thoughts:true, images:true, on:true},
+  'GPT-5.4 mini': {id:'gpt-5.4-mini', window:'400000', output:'128000', thoughts:true, images:true, on:true},
+  'Claude Sonnet': {id:'claude-sonnet', window:'200000', output:'64000', thoughts:true, images:true, on:true}
+};
+const arProviders = [
+  {name:'Google Gemini', protocol:'Google Gemini', url:'https://generativelanguage.googleapis.com/v1beta', models:['Gemini 4 Neon','Gemini 3.1 Flash-Lite','Gemini Embedding 2'], keys:['日常开发','备用密钥'], builtin:true},
+  {name:'ChatGPT', protocol:'OpenAI Responses', url:'', models:['GPT-5.5','GPT-5.4 mini'], keys:[], builtin:true, oauth:true},
+  {name:'团队网关', protocol:'OpenAI Chat Completions', url:'https://gateway.example.com/v1', models:['Claude Sonnet'], keys:['工作区'], builtin:false}
+].map(p => ({...p, connected:true, autoRetry:true, delay:'', defaultKey:p.keys[0], levels:{}}));
+let arSelectedProvider = null;
+let arProviderScreen = 'list';
+let arSelectedPreset = 'DeepSeek';
+let arProviderQuery = '';
+let arCatalogQuery = '';
+let arModelQuery = '';
+let arModelFilter = '全部';
+const arPresets = ['Anthropic','DeepSeek','Google Gemini','OpenAI','OpenRouter','xAI','智谱 AI','硅基流动','阿里云百炼'];
+
+function arAttr(markup, attribute) {
+  return markup.replace(/(<(?:input|select)\b)/, '$1 '+attribute);
+}
+function arCheckbox(label, checked, name='') {
+  return name ? arAttr(toggle(label, checked), 'name="'+name+'"') : toggle(label, checked);
+}
+function arInput(label, value, name, type='text') {
+  return arAttr(input(label, value, type), 'name="'+name+'"');
+}
+function arSelect(label, values, name, value=values[0]) {
+  return arAttr(select(label, values, value), 'name="'+name+'"');
+}
+function arRead(form, name) {
+  return form.querySelector('[name="'+name+'"]');
+}
+function arUpdateProviderPage() { renderPage(); }
+function arProviderMeta(value) { return '<span class="settings-mono">'+escapeHtml(value)+'</span>'; }
+function arProviderToolbar(controls) { return '<div class="ar-proto-toolbar">'+controls.join('')+'</div>'; }
+function arSetScreen(name) {
+  arProviderScreen = name;
+  arUpdateProviderPage();
+  $('.page-header h2').focus();
+}
+function arOpenProvider(provider) {
+  arSelectedProvider = provider;
+  arModelQuery = '';
+  arModelFilter = '全部';
+  arSetScreen('detail');
+}
+function arModelsFor(p) {
+  return p.models.filter(name => {
+    const m = arModelUsers[name];
+    const query = arModelQuery.trim().toLowerCase();
+    if (query && ![name,m.id].some(s=>s.toLowerCase().includes(query))) return false;
+    return arModelFilter==='全部' || arModelFilter==='已启用' && m.on || arModelFilter==='推理' && m.thoughts ||
+      arModelFilter==='图片' && m.images || arModelFilter==='免费' && m.free;
+  });
+}
+function arModelDetails(modelName) {
+  const m = arModelUsers[modelName];
+  return [m.id,m.window && '上下文 '+Number(m.window).toLocaleString('zh-CN'),
+    m.output && '输出 '+Number(m.output).toLocaleString('zh-CN'),m.thoughts && '推理',m.images && '图片',
+    m.free && '免费',m.on?'已启用':'未启用'].filter(Boolean).join(' · ');
+}
+function arReasoningEditor(p) {
+  return '<details class="ar-proto-details"><summary>自定义推理请求参数</summary><p class="ar-proto-help">留空沿用协议默认值。每档填写该协议请求使用的 JSON 对象。</p>'+
+    arReasoningTiers.map(t=>field(t, arInput(t,p?.levels?.[t]||'','tier_'+t))).join('')+'</details>';
+}
+function arConfigureProvider(p, creating=false) {
+  const protocols = ['OpenAI Chat Completions','OpenAI Responses','Google Gemini'];
+  return field('供应商名称', arInput('供应商名称',p?.name||'','providerName'))+
+    (creating ? field('协议类型',arSelect('协议类型',protocols,'providerProtocol')) : '')+
+    field('API 端点',arInput('API 端点',p?.url||'','providerUrl','url'))+
+    (creating ? field('首个 API Key',arInput('首个 API Key','','providerKey','password')) : '')+
+    arReasoningEditor(p);
+}
+function arReadProvider(form,p) {
+  const name = arRead(form,'providerName')?.value.trim();
+  const url = arRead(form,'providerUrl')?.value.trim();
+  if (!name || !url) return false;
+  p.name = name;
+  p.url = url;
+  p.protocol = arRead(form,'providerProtocol')?.value || p.protocol;
+  p.levels = Object.fromEntries(arReasoningTiers.map(t=>[t,arRead(form,'tier_'+t)?.value.trim()||'']).filter(([,v])=>v));
+  if (arRead(form,'providerKey')?.value.trim() && !p.keys.length) {
+    p.keys.push('默认密钥');
+    p.defaultKey = p.keys[0];
+    p.connected = true;
+  }
+  return true;
+}
+function arProviderKeys(p) {
+  p.keys.forEach((key,i)=>{
+    actions['arDefaultKey'+i] = () => {p.defaultKey=key; arUpdateProviderPage();};
+    dialogs['arDeleteKey'+i] = {title:'删除 API Key',content:()=>'<p>删除「'+escapeHtml(key)+'」？</p>',confirm:'删除',onConfirm:()=>{
+      p.keys = p.keys.filter(k=>k!==key);
+      if(p.defaultKey===key) p.defaultKey=p.keys[0];
+      arUpdateProviderPage();
+    }};
+  });
+  dialogs.arAddKey = {title:'添加 API Key',content:()=>field('密钥别名',arInput('密钥别名','','keyName'))+
+      field('API Key',arInput('API Key','','keySecret','password'))+arCheckbox('设为默认密钥', !p.keys.length,'makeDefault'),
+    confirm:'保存密钥',onConfirm:form=>{
+      if(!arRead(form,'keySecret')?.value.trim()) return false;
+      const name = arRead(form,'keyName');
+      let suffix = p.keys.length + 1;
+      while (p.keys.includes('API Key '+suffix)) suffix++;
+      const key = name.value.trim() || 'API Key '+suffix;
+      if (p.keys.includes(key)) {
+        name.setCustomValidity('这个端点已有同名密钥，请换一个别名。');
+        name.reportValidity();
+        return false;
+      }
+      p.keys.push(key);
+      if(arRead(form,'makeDefault')?.checked || !p.defaultKey) p.defaultKey=key;
+      p.connected=true;
+      arUpdateProviderPage();
+    }};
+  const entries = p.keys.map((key,i) => row(key, key===p.defaultKey?'默认密钥':'',
+    arProviderToolbar([
+      key===p.defaultKey?'':button('设为默认','arDefaultKey'+i),
+      button('删除','dialog:arDeleteKey'+i)
+    ])
+  )).join('');
+  return group('API Key',
+    '<div class="provider-key-list">'+(entries || row('尚未配置密钥'))+'</div>',
+    button('添加 API Key','dialog:arAddKey'));
+}
+function arModelForm(name) {
+  const model = name ? arModelUsers[name] : {};
+  return (name ? '<p class="ar-proto-help">刷新模型列表会保留已有配置，自动设置会重新应用目录能力。</p>' :
+      field('模型 ID',arInput('模型 ID','','modelId')))+
+    field('显示名称',arInput('显示名称',name||'','modelName'))+
+    field('上下文窗口',arInput('上下文窗口',model.window||'','modelWindow','number'))+
+    field('最大输出',arInput('最大输出',model.output||'','modelOutput','number'))+
+    row('支持图片','允许作为输入上传图片。',arCheckbox('支持图片',model.images,'modelImages'))+
+    row('支持推理','选择模型可用的推理档位。',arCheckbox('支持推理',model.thoughts,'modelThinking'))+
+    '<div class="ar-proto-toolbar">'+arReasoningTiers.map(t=>arCheckbox(t,model.levels?.includes(t) ?? (model.thoughts && ['LOW','MEDIUM','HIGH'].includes(t)),'modelTier_'+t)).join('')+'</div>'+
+    (name ? row('按请求次数计费','启用后采用减少请求次数的工具使用策略。',arCheckbox('按请求次数计费',model.perRequest,'modelPerRequest')) : '');
+}
+function arModelSave(form,p,name) {
+  const id = name ? arModelUsers[name].id : arRead(form,'modelId')?.value.trim();
+  if(!id) return false;
+  const label = arRead(form,'modelName')?.value.trim() || id;
+  if(label!==name && Object.hasOwn(arModelUsers,label)) return false;
+  const model = {
+    id, window:arRead(form,'modelWindow')?.value, output:arRead(form,'modelOutput')?.value,
+    thoughts:!!arRead(form,'modelThinking')?.checked, images:!!arRead(form,'modelImages')?.checked,
+    on:name ? arModelUsers[name].on : true, free:name ? arModelUsers[name].free : false,
+    levels:arReasoningTiers.filter(t=>arRead(form,'modelTier_'+t)?.checked),
+    perRequest:!!arRead(form,'modelPerRequest')?.checked
+  };
+  if(name && label!==name) delete arModelUsers[name];
+  arModelUsers[label]=model;
+  p.models=name ? p.models.map(n=>n===name?label:n) : [...p.models,label];
+  arUpdateProviderPage();
+}
+function arOAuth(p) {
+  const state = p.authState || (p.connected?'已连接':'未登录');
+  actions.arStartOAuth=()=>{p.authState='等待在浏览器中完成授权';p.connected=false;arUpdateProviderPage();};
+  actions.arFinishOAuth=()=>{p.authState='已连接';p.connected=true;arUpdateProviderPage();};
+  actions.arCancelOAuth=()=>{p.authState='未登录';p.connected=false;arUpdateProviderPage();};
+  const buttons = state==='等待在浏览器中完成授权' ?
+    [button('打开授权页面','dialog:arOAuthDemo'),button('复制授权链接','arCopyOAuth'),button('取消授权','arCancelOAuth')] :
+    (p.connected ? [button('退出 ChatGPT','dialog:arSignOut')] : [button('重新授权','arStartOAuth')]);
+  dialogs.arOAuthDemo = {title:'ChatGPT 授权',content:'<p>浏览器授权确认预览。</p>',confirm:'完成授权预览',onConfirm:actions.arFinishOAuth};
+  dialogs.arSignOut = {title:'退出 ChatGPT',content:'<p>退出此供应商的 ChatGPT 授权？</p>',confirm:'退出',onConfirm:actions.arCancelOAuth};
+  dialogs.arOAuthUsage = {title:'ChatGPT 用量',content:'<p>ChatGPT 套餐用量入口预览。</p>'};
+  actions.arCopyOAuth=()=>navigator.clipboard?.writeText('https://example.com/auth/chatgpt');
+  return group('账号连接',row('ChatGPT 套餐',p.connected ? 'demo@example.com · '+state : state,arProviderToolbar(buttons))+
+    (p.connected ? row('订阅额度','此授权接口未提供可读取的订阅额度。',button('管理 ChatGPT 用量','dialog:arOAuthUsage')) : ''));
+}
+function arProviderDetail(p) {
+  dialogs.arEditCredentials={title:'编辑配置',content:()=>arConfigureProvider(p),confirm:'保存并重新连接',onConfirm:form=>{
+    if(!arReadProvider(form,p)) return false;
+    arUpdateProviderPage();
+  }};
+  dialogs.arDisconnectProvider={title:'断开供应商',content:()=>'<p>断开「'+escapeHtml(p.name)+'」的连接？</p>',confirm:'断开',onConfirm:()=>{
+    p.connected=false;arUpdateProviderPage();
+  }};
+  dialogs.arDeleteProvider={title:'删除供应商',content:()=>'<p>删除「'+escapeHtml(p.name)+'」及其配置？</p>',confirm:'删除',onConfirm:()=>{
+    const i=arProviders.indexOf(p);
+    if(i!==-1) arProviders.splice(i,1);
+    arSelectedProvider=null;arSetScreen('list');
+  }};
+  dialogs.arAutoSetup={title:'自动设置模型',content:'<p>根据目录应用模型能力和推理档位，并补全未设置的上下文和输出限制。</p>',confirm:'自动设置',onConfirm:arUpdateProviderPage};
+  dialogs.arAddModel={title:'添加模型',content:()=>arModelForm(),confirm:'添加',onConfirm:form=>arModelSave(form,p)};
+  actions.arAllModelsOn=()=>{arModelsFor(p).forEach(n=>arModelUsers[n].on=true);arUpdateProviderPage();};
+  actions.arAllModelsOff=()=>{arModelsFor(p).forEach(n=>arModelUsers[n].on=false);arUpdateProviderPage();};
+  actions.arRefreshModels=el=>{el.disabled=true;const previous=el.textContent;el.textContent='同步中…';setTimeout(()=>{el.textContent=previous;el.disabled=false;},500);};
+  actions.arSaveProviderRetry=el=>{
+    const container=el.closest('.ar-proto-retry');
+    const delay=arRead(container,'retryDelay');
+    if(delay.value.trim() && !/^\d+$/.test(delay.value.trim())) {
+      delay.setCustomValidity('请输入 0 或正整数');delay.reportValidity();return;
+    }
+    p.autoRetry=!!arRead(container,'retryToggle')?.checked;p.delay=delay.value;arUpdateProviderPage();
+  };
+  const modelMarkup=arModelsFor(p).map((name,i)=>{
+    const m=arModelUsers[name];
+    actions['arToggleModel'+i]=()=>{m.on=!m.on;arUpdateProviderPage();};
+    dialogs['arEditModel'+i]={title:'编辑模型',content:()=>arModelForm(name),confirm:'保存配置',onConfirm:form=>arModelSave(form,p,name)};
+    dialogs['arDeleteModel'+i]={title:'删除模型',content:()=>'<p>从此供应商删去「'+escapeHtml(name)+'」？</p>',confirm:'删除',onConfirm:()=>{
+      p.models=p.models.filter(n=>n!==name);arUpdateProviderPage();
+    }};
+    return row(name,arModelDetails(name),arProviderToolbar([
+      button(m.on?'隐藏':'启用','arToggleModel'+i),button('编辑','dialog:arEditModel'+i),button('删除','dialog:arDeleteModel'+i)
+    ]));
+  }).join('');
+  return group('连接',row('连接状态',p.protocol,arProviderMeta(p.connected?'已连接':'未连接'))+
+    (p.oauth ? '' : row('API 端点','',arProviderMeta(p.url))+
+      (Object.keys(p.levels).length?row('推理参数','',arProviderMeta(Object.keys(p.levels).join(' · '))):'')+
+      row('连接操作','',arProviderToolbar([
+        p.builtin?'':button('编辑配置','dialog:arEditCredentials'),
+        p.connected?button('断开','dialog:arDisconnectProvider'):''
+      ]))),p.builtin?'':button('删除供应商','dialog:arDeleteProvider'))+
+    (p.oauth?arOAuth(p):arProviderKeys(p))+
+    group('重试', '<div class="ar-proto-retry">'+
+      row('自动重试','暂时性错误发生时重试。',arCheckbox('自动重试',p.autoRetry,'retryToggle'))+
+      row('延迟上限（秒）','留空采用默认的随机 0–30 秒。输入 0 立即重试，服务器提供等待时间时优先使用。',arProviderToolbar([
+        arInput('延迟上限（秒）',p.delay,'retryDelay','number'),button('保存','arSaveProviderRetry')]))+
+      '<p class="ar-proto-help">当前 '+escapeHtml(!p.autoRetry?'不重试':p.delay===''?'默认（随机 0–30 秒）':p.delay==='0'?'无延迟立即重试':'随机 1–'+p.delay+' 秒')+'</p></div>')+
+    group('模型',row('查找和筛选模型','',arProviderToolbar([
+      arInput('搜索模型',arModelQuery,'arModelQuery','search'),arSelect('筛选模型',['全部','已启用','推理','图片','免费'],'arModelFilter',arModelFilter)]))+
+      row('列表操作','',arProviderToolbar([
+        button('全部显示','arAllModelsOn'),button('全部隐藏','arAllModelsOff'),button('刷新模型','arRefreshModels'),
+        button('自动设置','dialog:arAutoSetup')]))+(modelMarkup || '<p>没有匹配的模型。</p>'),button('添加模型','dialog:arAddModel'));
+}
+function providersPage() {
+  actions.arProviderCatalog=()=>arSetScreen('catalog');
+  actions.arProviderManage=()=>arSetScreen('list');
+  actions.arProviderPresetBack=()=>arSetScreen('catalog');
+  actions.arProviderCustom=()=>arSetScreen('custom');
+  actions.arAddChatGpt=()=>{
+    let p=arProviders.find(item=>item.oauth);
+    if(!p) {
+      p={name:'ChatGPT',protocol:'OpenAI Responses',models:[],keys:[],builtin:true,oauth:true,autoRetry:true,delay:'',levels:{}};
+      arProviders.push(p);
+    }
+    if(!p.connected) p.authState='等待在浏览器中完成授权';
+    arOpenProvider(p);
+  };
+  if(arProviderScreen==='catalog') {
+    const presets=arPresets.filter(name=>name.toLowerCase().includes(arCatalogQuery.trim().toLowerCase()));
+    const entries=presets.map((name,i)=>{
+      const configured=arProviders.find(p=>p.name===name);
+      actions['arPickPreset'+i]=()=>{
+        if(configured){arOpenProvider(configured);}
+        else{arSelectedPreset=name;arSetScreen('preset');}
+      };
+      return row(name,configured?'已配置':'',button(configured?'管理':'选择','arPickPreset'+i));
+    }).join('');
+    return group('内置供应商',
+      row('搜索内置供应商','',arInput('搜索内置供应商',arCatalogQuery,'arCatalogQuery','search'))+
+      ('ChatGPT'.toLowerCase().includes(arCatalogQuery.trim().toLowerCase())?
+      row('ChatGPT','使用 ChatGPT 账号授权，无需 API Key。',button('授权登录','arAddChatGpt')):'')+
+      (entries||'<p>没有匹配的供应商。</p>')+
+      row('自定义端点','通过 API 地址接入其他供应商。',button('创建自定义供应商','arProviderCustom')),
+      button('返回供应商管理','arProviderManage'));
+  }
+  if(arProviderScreen==='custom'||arProviderScreen==='preset') {
+    const custom=arProviderScreen==='custom';
+    actions.arSubmitProvider=el=>{
+      const form=el.closest('.ar-proto-new-provider');
+      const p={name:arSelectedPreset,protocol:'OpenAI Chat Completions',url:'https://api.'+arSelectedPreset.toLowerCase().replace(/[^a-z]/g,'')+'.com/v1',models:[],keys:[],connected:false,builtin:!custom,autoRetry:true,delay:'',levels:{}};
+      if(custom) {
+        if(!arReadProvider(form,p)){arRead(form,'providerName')?.focus();return;}
+      } else {
+        if(!arRead(form,'providerKey')?.value.trim()){arRead(form,'providerKey')?.focus();return;}
+        p.keys=['默认密钥'];p.defaultKey=p.keys[0];p.connected=true;
+      }
+      arProviders.push(p);arOpenProvider(p);
+    };
+    return group(custom?'自定义供应商':arSelectedPreset,
+      '<div class="ar-proto-new-provider">'+(custom?arConfigureProvider(null,true):
+        field('API Key',arInput('API Key','','providerKey','password')))+
+      arProviderToolbar([button('取消','arProviderPresetBack'),button(custom?'保存并连接':'添加供应商','arSubmitProvider','primary')])+'</div>',
+      button('返回预设目录','arProviderPresetBack'));
+  }
+  if (arProviderScreen === 'detail' && arSelectedProvider) {
+    return '<div class="provider-back">'+button('返回供应商列表','arProviderManage','quiet')+'</div>'+
+      arProviderDetail(arSelectedProvider);
+  }
+  const query = arProviderQuery.trim().toLocaleLowerCase();
+  const matches=arProviders.filter(p=>[p.name,p.url,p.protocol].some(v=>(v||'').toLocaleLowerCase().includes(query)));
+  const providerList=matches.map((p,i)=>{
+    actions['arSelectProvider'+i]=()=>arOpenProvider(p);
+    const status = p.oauth ? (p.connected ? '账号已授权' : '待授权') : p.keys.length+' 个密钥';
+    return '<button type="button" class="provider-entry" data-action="arSelectProvider'+i+'">'+
+      '<span><strong>'+escapeHtml(p.name)+'</strong><small>'+escapeHtml(p.url || p.protocol)+'</small></span>'+
+      '<span class="provider-count">'+status+'</span></button>';
+  }).join('');
+  return '<div class="provider-list-tools">'+
+    arInput('搜索供应商名称、端点或协议',arProviderQuery,'arProviderQuery','search').replace('type="search"','type="search" placeholder="搜索名称、端点或协议"')+
+    button('添加供应商','arProviderCatalog','primary')+'</div>'+
+    '<div class="card" aria-label="已配置供应商">'+
+    (providerList || row('没有匹配的供应商'))+'</div>';
+}
+const arAgentSettings = [
+  {role:'执行器',description:'根据方案实现代码、运行验证和交付改动。',model:'继承父会话模型',reasoning:'继承父会话推理级别',key:'继承'},
+  {role:'研究员',description:'只读调查项目、分析根因并提供证据。',model:'继承父会话模型',reasoning:'继承父会话推理级别',key:'继承'},
+  {role:'浏览器操作员',description:'完成浏览器中的页面观察和交互操作。',model:'Gemini 4 Neon',reasoning:'LOW',key:'继承'},
+  {role:'浏览器大脑',description:'分析浏览器任务并决定后续操作。',model:'继承父会话模型',reasoning:'继承父会话推理级别',key:'继承'}
+];
+let arConcurrency=4;
+function arAgentModelPicker(setting,i) {
+  const options = '<option value="继承父会话模型">继承父会话模型</option>'+arProviders.map(p=>
+    '<optgroup label="'+escapeHtml(p.name)+'">'+p.models.filter(name=>arModelUsers[name].on||setting.model===name)
+      .map(name=>'<option '+(setting.model===name?'selected ':'')+'value="'+escapeHtml(name)+'">'+escapeHtml(name)+'</option>').join('')+'</optgroup>').join('');
+  return '<select aria-label="'+escapeHtml(setting.role)+'模型" name="arAgentModel'+i+'">'+options+'</select>';
+}
+function agentsPage() {
+  return group('并发',
+    row('最大并发数','同时运行的子代理上限，范围 1–32。',arProviderToolbar([
+      button('−','arAgentLess'),'<input type="number" min="1" max="32" value="'+arConcurrency+'" name="arAgentConcurrency" aria-label="最大并发数">',button('+','arAgentMore')])))+
+    arAgentSettings.map((setting,i)=>{
+      const effective = arModelUsers[setting.model] || arModelUsers['Gemini 4 Neon'];
+      const owner = arProviders.find(p=>p.models.includes(setting.model==='继承父会话模型'?'Gemini 4 Neon':setting.model));
+      const keys = [...(owner?.keys||[]),...(setting.key!=='继承'&&setting.key!=='轮询'&&!owner?.keys.includes(setting.key)?[setting.key]:[])];
+      actions['arResetAgent'+i]=()=>{
+        setting.model='继承父会话模型';setting.reasoning='继承父会话推理级别';setting.key='继承';renderPage();
+      };
+      return group(setting.role,
+        '<p class="ar-proto-help">'+escapeHtml(setting.description)+'</p>'+
+        row('模型',setting.model==='继承父会话模型'?'当前生效 · Gemini 4 Neon':'',arAgentModelPicker(setting,i))+
+        (effective?.thoughts ? row('推理级别','',arSelect(setting.role+'推理级别',
+          ['继承父会话推理级别',...(effective.levels||arReasoningTiers)],'arAgentReasoning'+i,setting.reasoning)):'')+
+        (keys.length ? row('API Key','',arSelect(setting.role+' API Key',
+          ['继承',...(keys.length>1?['轮询']:[]),...keys.map(k=>k===owner?.defaultKey?k+' · 默认':k)],
+          'arAgentKey'+i,setting.key===owner?.defaultKey?setting.key+' · 默认':setting.key)):'')+
+        (setting.model==='继承父会话模型'?'':row('恢复继承','',button('重置为继承','arResetAgent'+i))));
+      }).join('');
+}
+actions.arAgentLess=()=>{arConcurrency=Math.max(1,arConcurrency-1);renderPage();};
+actions.arAgentMore=()=>{arConcurrency=Math.min(32,arConcurrency+1);renderPage();};
+document.addEventListener('input',event=>{
+  const el=event.target;
+  const k=el.name;
+  if(k==='retryDelay'||k==='keyName') el.setCustomValidity('');
+  if(!['arProviderQuery','arCatalogQuery','arModelQuery'].includes(k)) return;
+  if(k==='arProviderQuery') arProviderQuery=el.value;
+  if(k==='arCatalogQuery') arCatalogQuery=el.value;
+  if(k==='arModelQuery') arModelQuery=el.value;
+  const caret=el.selectionStart;
+  arUpdateProviderPage();
+  const updated=arRead(document,k);
+  updated?.focus({preventScroll:true});
+  if (updated?.setSelectionRange && caret!==null) updated.setSelectionRange(caret,caret);
+});
+document.addEventListener('change',event=>{
+  const el=event.target;
+  const k=el.name;
+  if(k==='arModelFilter') {arModelFilter=el.value;arUpdateProviderPage();return;}
+  if(k==='arAgentConcurrency'){arConcurrency=Math.min(32,Math.max(1,Math.round(Number(el.value)||1)));el.value=arConcurrency;return;}
+  if(k==='retryToggle') {
+    const retry=el.closest('.ar-proto-retry');
+    const input=retry&&arRead(retry,'retryDelay');
+    if(input) input.disabled=!el.checked;
+    return;
+  }
+  const changed=k?.match(/^arAgent(Model|Reasoning|Key)(\d+)$/);
+  if(!changed) return;
+  const setting=arAgentSettings[Number(changed[2])];
+  if(changed[1]==='Model'){setting.model=el.value;setting.reasoning='继承父会话推理级别';setting.key='继承';renderPage();}
+  if(changed[1]==='Reasoning') setting.reasoning=el.value;
+  if(changed[1]==='Key') setting.key=el.value.replace(/ · 默认$/,'');
+});
+
+function generalPage() {
+  const languages = [
+    '跟随系统', '简体中文', '繁體中文', 'English', '日本語', '한국어',
+    'Français', 'Deutsch', 'Español', 'Português (Brasil)', 'Bahasa Indonesia', 'Manju'
+  ];
+  return [
+    group('外观与主题偏好', row('主题', '调整当前设备的界面配色。', seg('主题', ['浅色', '深色', '纯黑'], '深色'))),
+    group('界面动效', row('动效强度', '减弱动效会关闭持续动画与过渡，任务状态和数量仍会正常显示。', seg('界面动效', ['标准动效', '减弱动效'], '标准动效'))),
+    group('语言', row('显示语言', '选择当前设备的界面语言。', select('显示语言', languages, '跟随系统')))
+  ].join('');
+}
+
+const sandboxModes = {
+  '需要批准': '项目写入范围内可自主执行。越界写入、联网或解除沙盒时，按操作申请批准。',
+  '完全访问': '路径和命令黑名单仍然生效。计划审批与提问保留独立设置。'
+};
+const sandboxRules = [
+  ['可写目录白名单', '为本项目增加可写目录。使用宿主上的绝对路径，黑名单优先。', '/绝对路径/至/额外目录', ['/Users/demo/Projects/shared-assets']],
+  ['路径黑名单', '阻止读取和写入这些路径及其子路径。完全访问模式也受这些规则约束。', '要禁止访问的绝对路径', []],
+  ['允许命令', '按静态命令的参数前缀匹配。匹配后请求联网或解除沙盒时无需再次批准。', '例如 git status', ['git status']],
+  ['拒绝命令', '按参数前缀拒绝，优先于允许规则。', '例如 git push', []]
+];
+let sandboxMode = '需要批准';
+
+function sandboxRulesPage(rule, index) {
+  const [title, description, placeholder, values] = rule;
+  const entries = values.map((value, valueIndex) => row(
+    value, '', button('移除', 'sandboxRemove-' + index + '-' + valueIndex)
+  )).join('');
+  return group(title, [
+    row(title, description, ''),
+    '<div data-sandbox-rule-list="' + index + '">' + (entries || row('尚未设置规则', '', '')) + '</div>',
+    row('添加规则', '', '<div class="host-inline"><input type="text" data-sandbox-rule-input="' + index +
+      '" aria-label="' + escapeHtml(title) + '" placeholder="' + escapeHtml(placeholder) + '">' +
+      button('添加', 'sandboxAdd-' + index) + '</div>')
+  ].join(''));
+}
+
+function sandboxPage() {
+  const projectOptions = ['项目：ArUI 设置页', '无项目'];
+  const modeSwitch = seg('执行权限', Object.keys(sandboxModes), sandboxMode);
+  return group('项目与执行权限', [
+    row('当前项目', '同项目的会话与子代理共用执行权限。已启动任务保持启动时的权限。', select('沙盒项目', projectOptions)),
+    '<div data-sandbox-content>' + row('执行权限', '', modeSwitch) +
+      '<div data-sandbox-mode-description>' + row('当前权限', sandboxModes[sandboxMode], '') + '</div></div>',
+    '<div data-sandbox-empty hidden>' + row('先选择一个项目，再设置它的执行权限。', '', '') + '</div>'
+  ].join('')) +
+    '<div data-sandbox-workspace>' + group('沙盒状态', [
+      '<div data-sandbox-status>' + row(sandboxMode === '完全访问' ? '完全访问：免执行审批，黑名单仍生效' : '命令沙箱已启用（Seatbelt）', '', '<span class="status">可用</span>') + '</div>',
+      row('Shell', '', '<code>/bin/zsh</code>'),
+      row('宿主状态', '平台支持系统级命令隔离。', button('重新读取', 'sandboxRefresh'))
+    ].join('')) + sandboxRules.map(sandboxRulesPage).join('') + '</div>';
+}
+
+const remotePreview = { enabled: true, password: '', apiToken: '', token: '', domain: '', running: false };
+
+function secretControl(label, key, placeholder) {
+  return '<div class="host-inline"><input aria-label="' + escapeHtml(label) + '" data-host-secret="' +
+    key + '" type="password" autocomplete="off" value="' + escapeHtml(remotePreview[key]) +
+    '" placeholder="' + escapeHtml(placeholder) + '">' + button('显示内容', 'hostSecret') + '</div>';
+}
+
+function remoteTunnelPage() {
+  const configured = remotePreview.apiToken.trim().length > 0;
+  const optional = configured ? '' : '（可选）';
+  return [
+    '<div data-remote-config' + (remotePreview.running ? ' hidden' : '') + '>',
+    row('Cloudflare API Token', '自动配置需要 Tunnel Edit、DNS Edit 与 Zone Read 权限。已有手动隧道可留空。',
+      secretControl('Cloudflare API Token', 'apiToken', '填写 Cloudflare API Token')),
+    '<div data-remote-manual' + (configured ? ' hidden' : '') + '>',
+    row('隧道 Token', '在 Cloudflare Zero Trust 中创建手动隧道后，粘贴连接器 Token。',
+      secretControl('隧道 Token', 'token', '填写连接器 Token')),
+    '</div>',
+    '<div data-domain-label>' + row('公网域名' + optional, '填入位于 Cloudflare 上的完整子域名。',
+      '<input aria-label="公网域名" data-host-domain type="text" placeholder="app.example.com" value="' + escapeHtml(remotePreview.domain) + '">') + '</div>',
+    row('隧道', '需要宿主已安装 cloudflared。', button('启动隧道', 'remoteStart', 'primary')),
+    '<div data-remote-error hidden role="status"></div>',
+    '</div>',
+    '<div data-remote-running' + (remotePreview.running ? '' : ' hidden') + '>',
+    row('隧道运行中', '', '<span class="status">已连接</span>'),
+    '<div data-remote-address>' + copiedValueRow('公网访问地址', remotePreview.domain ? 'https://' + remotePreview.domain : '') + '</div>',
+    row('隧道控制', '', button('停止隧道', 'remoteStop')),
+    '</div>'
+  ].join('');
+}
+
+function remotePage() {
+  return group('遥控服务', [
+    row('远程遥控', '允许手机或浏览器通过网络控制本机。',
+      '<label class="host-switch"><input type="checkbox" data-remote-enabled aria-label="远程遥控"' +
+      (remotePreview.enabled ? ' checked' : '') + '> <span data-remote-service-status>' +
+      (remotePreview.enabled ? '已开启' : '已关闭') + '</span></label>'),
+    '<div data-remote-service' + (remotePreview.enabled ? '' : ' hidden') + '>',
+    copiedValueRow('局域网访问地址', 'http://192.168.1.32:8080'),
+    row('遥控密码（可留空）', '修改密码后，重新开启远程遥控即可应用。', secretControl('遥控密码', 'password', '填写遥控密码')),
+    '</div>'
+  ].join('')) + '<div data-remote-tunnel' + (remotePreview.enabled ? '' : ' hidden') + '>' +
+    group('Cloudflare 隧道', remoteTunnelPage()) + '</div>' +
+    '<details class="host-preview-states"><summary>查看其他连接状态</summary>' +
+    group('遥控服务状态', [
+      row('当前运行平台不支持内嵌远程遥控服务端。', '', ''),
+      row('正在启动遥控服务…', '', ''),
+      row('启动失败', '遥控服务未能启动。', button('重试', 'remoteRetry')),
+      row('已切换端口', '上次使用的端口被占用，已自动改用 8081。', ''),
+      row('未检测到局域网地址', '', '')
+    ].join('')) +
+    group('Cloudflare 隧道状态', [
+      row('未检测到 cloudflared', '安装 cloudflared 后可以重试。', button('重试', 'showTunnelConfig')),
+      row('隧道启动失败', '连接错误。', button('重试', 'showTunnelConfig')),
+      row('隧道已运行，暂未获取公网访问地址。', '', button('停止隧道', 'showTunnelConfig'))
+    ].join('')) + '</details>';
+}
+
+function copiedValueRow(title, value) {
+  if (!value) return row(title, '隧道已运行，暂未获取公网访问地址。', '');
+  return row(title, '', '<div class="host-inline" data-copy-row><code>' + escapeHtml(value) + '</code>' + button('复制', 'hostCopy') + '</div>');
+}
+
+function systemPage() {
+  return group('系统与运行环境信息', [
+    copiedValueRow('Mederi 版本', '0.1.0-alpha'),
+    copiedValueRow('配置目录', '~/.mederi/'),
+    copiedValueRow('偏好文件', '~/.mederi/preferences.json')
+  ].join(''));
+}
+
+function redrawSandboxRules(rule, index) {
+  const current = document.querySelector('[data-sandbox-rule-list="' + index + '"]');
+  if (!current) return;
+  current.innerHTML = rule[3].map((value, valueIndex) => row(
+    value, '', button('移除', 'sandboxRemove-' + index + '-' + valueIndex)
+  )).join('') || row('尚未设置规则', '', '');
+  registerSandboxRemoval(rule, index);
+}
+
+function registerSandboxRemoval(rule, index) {
+  rule[3].forEach((_, valueIndex) => {
+    actions['sandboxRemove-' + index + '-' + valueIndex] = () => {
+      rule[3].splice(valueIndex, 1);
+      redrawSandboxRules(rule, index);
+    };
+  });
+}
+
+sandboxRules.forEach((rule, index) => {
+  actions['sandboxAdd-' + index] = () => {
+    const field = document.querySelector('[data-sandbox-rule-input="' + index + '"]');
+    const value = field.value.trim();
+    if (!value || rule[3].includes(value)) return;
+    rule[3].push(value);
+    field.value = '';
+    redrawSandboxRules(rule, index);
+    field.focus();
+  };
+  registerSandboxRemoval(rule, index);
+});
+
+actions.sandboxRefresh = element => {
+  element.textContent = '已读取';
+  setTimeout(() => { element.textContent = '重新读取'; }, 1200);
+};
+
+actions.hostSecret = element => {
+  const secret = element.closest('.host-inline').querySelector('input');
+  const visible = secret.type === 'password';
+  secret.type = visible ? 'text' : 'password';
+  element.textContent = visible ? '隐藏内容' : '显示内容';
+};
+
+actions.hostCopy = async element => {
+  const code = element.closest('[data-copy-row]').querySelector('code');
+  try {
+    await navigator.clipboard.writeText(code.textContent);
+    element.textContent = '已复制';
+    setTimeout(() => { element.textContent = '复制'; }, 1200);
+  } catch {
+    const range = document.createRange();
+    range.selectNodeContents(code);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+};
+
+actions.remoteStart = () => {
+  const error = document.querySelector('[data-remote-error]');
+  const verb = document.querySelector('[data-remote-config] button[data-action="remoteStart"]');
+  const hasApiToken = Boolean(remotePreview.apiToken.trim());
+  const warning = hasApiToken ? '请输入完整公网子域名，例如 app.example.com。' : '请先填写隧道 Token。';
+  if ((hasApiToken && !/^[a-z0-9-]+(?:\.[a-z0-9-]+){2,}$/i.test(remotePreview.domain.trim())) ||
+      (!hasApiToken && !remotePreview.token.trim())) {
+    error.innerHTML = row('暂无法启动', warning, '');
+    error.hidden = false;
+    return;
+  }
+  if (verb) {
+    verb.disabled = true;
+    verb.textContent = '正在启动隧道…';
+  }
+  error.hidden = true;
+  setTimeout(() => {
+    if (verb && !verb.isConnected) return;
+    remotePreview.running = true;
+    document.querySelector('[data-remote-config]').hidden = true;
+    document.querySelector('[data-remote-running]').hidden = false;
+    document.querySelector('[data-remote-address]').innerHTML =
+      copiedValueRow('公网访问地址', remotePreview.domain ? 'https://' + remotePreview.domain : '');
+    if (verb) {
+      verb.disabled = false;
+      verb.textContent = '启动隧道';
+    }
+  }, 300);
+};
+actions.remoteStop = () => {
+  remotePreview.running = false;
+  document.querySelector('[data-remote-config]').hidden = false;
+  document.querySelector('[data-remote-running]').hidden = true;
+};
+actions.remoteRetry = () => {
+  const toggle = document.querySelector('[data-remote-enabled]');
+  if (!toggle.checked) toggle.click();
+  toggle.focus();
+  toggle.scrollIntoView({ block: 'center' });
+};
+actions.showTunnelConfig = () => {
+  const toggle = document.querySelector('[data-remote-enabled]');
+  if (!toggle.checked) toggle.click();
+  if (remotePreview.running) actions.remoteStop();
+  const token = document.querySelector('[data-host-secret="apiToken"]');
+  token.focus();
+  token.scrollIntoView({ block: 'center' });
+};
+document.addEventListener('input', event => {
+  const element = event.target;
+  if (element.matches('[data-host-secret]')) {
+    const key = element.dataset.hostSecret;
+    remotePreview[key] = element.value;
+    if (key === 'apiToken') {
+      const configured = element.value.trim().length > 0;
+      document.querySelector('[data-remote-manual]').hidden = configured;
+      const heading = [...document.querySelector('[data-domain-label]').querySelectorAll('*')]
+        .find(node => node.childElementCount === 0 && node.textContent.startsWith('公网域名'));
+      if (heading) heading.textContent = configured ? '公网域名' : '公网域名（可选）';
+    }
+  }
+  if (element.matches('[data-host-domain]')) remotePreview.domain = element.value.trim();
+});
+document.addEventListener('change', event => {
+  const element = event.target;
+  if (element.matches('[data-remote-enabled]')) {
+    remotePreview.enabled = element.checked;
+    if (!element.checked && remotePreview.running) actions.remoteStop();
+    document.querySelector('[data-remote-service]').hidden = !element.checked;
+    document.querySelector('[data-remote-tunnel]').hidden = !element.checked;
+    document.querySelector('[data-remote-service-status]').textContent = element.checked ? '已开启' : '已关闭';
+  }
+  if (element.matches('select[aria-label="沙盒项目"]')) {
+    const noProject = element.value === '无项目';
+    document.querySelector('[data-sandbox-content]').hidden = noProject;
+    document.querySelector('[data-sandbox-workspace]').hidden = noProject;
+    document.querySelector('[data-sandbox-empty]').hidden = !noProject;
+  }
+  if (element.closest('[data-sandbox-content]') && Object.hasOwn(sandboxModes, element.value)) {
+    sandboxMode = element.value;
+    document.querySelector('[data-sandbox-mode-description]').innerHTML = row('当前权限', sandboxModes[sandboxMode], '');
+    document.querySelector('[data-sandbox-status]').innerHTML =
+      row(sandboxMode === '完全访问' ? '完全访问：免执行审批，黑名单仍生效' : '命令沙箱已启用（Seatbelt）', '', '<span class="status">可用</span>');
+  }
+});
+
+const pages = {
+  general: ['外观与语言', '为这台设备选择主题、显示语言与界面动效。', '◐', generalPage],
+  providers: ['供应商与模型', '管理模型接入、凭据和可选模型。', '◇', providersPage],
+  agents: ['Agents', '设置子代理和浏览器角色的系统默认值。', '◎', agentsPage],
+  sandbox: ['沙盒与权限', '为当前项目管理执行权限和读写规则。', '⬡', sandboxPage],
+  remote: ['远程遥控', '管理局域网访问和 Cloudflare 公网隧道。', '◉', remotePage],
+  system: ['系统信息', '查看版本与本机配置位置。', '≡', systemPage]
+};
+let activePage = 'general';
+let activeDialog;
+let statusTimer;
+const themeNames = { '浅色': 'light', '深色': 'dark', '纯黑': 'black' };
+let theme = '深色';
+let motion = '标准动效';
+let language = '跟随系统';
+
+function showStatus(message) {
+  const status = $('#status');
+  status.textContent = message;
+  status.hidden = false;
+  clearTimeout(statusTimer);
+  statusTimer = setTimeout(() => { status.hidden = true; }, 2100);
+}
+
+function selectSegment(control, value) {
+  control.value = value;
+  for (const option of control.querySelectorAll('[data-choice]')) {
+    option.setAttribute('aria-pressed', String(option.dataset.choice === value));
+  }
+}
+
+function renderPage() {
+  const [title, description, , render] = pages[activePage];
+  const provider = activePage === 'providers' && arProviderScreen === 'detail' ? arSelectedProvider : null;
+  $('#content').innerHTML = `<header class="page-header"><h2 tabindex="-1">${escapeHtml(provider?.name || title)}</h2><p>${escapeHtml(provider?.protocol || description)}</p></header>${render()}`;
+  for (const tab of document.querySelectorAll('[data-page]')) {
+    if (tab.dataset.page === activePage) tab.setAttribute('aria-current', 'page');
+    else tab.removeAttribute('aria-current');
+  }
+  if (activePage === 'general') {
+    selectSegment($('#content [aria-label="主题"]'), theme);
+    selectSegment($('#content [aria-label="界面动效"]'), motion);
+    $('#content select[aria-label="显示语言"]').value = language;
+  }
+}
+
+function openPage(page, focus = false) {
+  activePage = page;
+  if (page === 'providers') arProviderScreen = 'list';
+  $('#settings-search').value = '';
+  renderPage();
+  if (focus) $('.page-header h2').focus();
+}
+
+function openDialog(id) {
+  const config = dialogs[id];
+  if (!config) return;
+  const dialog = $('#setting-dialog');
+  activeDialog = config;
+  $('#dialog-title').textContent = config.title;
+  $('#dialog-body').innerHTML = typeof config.content === 'function' ? config.content() : (config.content || '');
+  $('#dialog-confirm').textContent = config.confirm || '完成';
+  if (!dialog.open) dialog.showModal();
+}
+
+function searchSettings(term) {
+  const query = term.trim().toLocaleLowerCase();
+  if (!query) {
+    renderPage();
+    return;
+  }
+  const hits = [];
+  for (const [page, [title, description, , render]] of Object.entries(pages)) {
+    const preview = document.createElement('template');
+    preview.innerHTML = render();
+    const matches = Array.from(preview.content.querySelectorAll('.row-title, .group-head h3, summary, .btn, option, .field label, .provider-entry strong'))
+      .map(node => node.textContent.trim()).filter(text => text.toLocaleLowerCase().includes(query));
+    if (page === 'providers' && 'api key 密钥 凭据 端点'.includes(query)) matches.push('端点与 API Key');
+    if (`${title} ${description}`.toLocaleLowerCase().includes(query) || matches.length) {
+      hits.push(row(title, [...new Set(matches)].slice(0, 5).join(' · ') || description,
+        button('打开', `page:${page}`)));
+    }
+  }
+  $('#content').innerHTML = `<header class="page-header"><h2>搜索设置</h2></header>${group('搜索结果', hits.join('') || row('未找到匹配的设置', '试试「模型」「语言」或「权限」。'))}`;
+}
+
+$('#navigation').innerHTML = Object.entries(pages).map(([page, [title, , icon]]) =>
+  `<button class="nav-button" type="button" data-page="${page}"><span class="nav-icon" aria-hidden="true">${icon}</span>${title}</button>`).join('');
+$('#settings-search').addEventListener('input', event => searchSettings(event.target.value));
+document.addEventListener('click', event => {
+  const tab = event.target.closest('[data-page]');
+  if (tab) {
+    openPage(tab.dataset.page, true);
+    return;
+  }
+  const choice = event.target.closest('[data-choice]');
+  if (choice) {
+    const control = choice.closest('.segment');
+    selectSegment(control, choice.dataset.choice);
+    control.dispatchEvent(new Event('change', { bubbles: true }));
+    return;
+  }
+  const trigger = event.target.closest('[data-action]');
+  if (!trigger) return;
+  const action = trigger.dataset.action;
+  if (action.startsWith('dialog:')) openDialog(action.slice(7));
+  else if (action.startsWith('page:')) openPage(action.slice(5), true);
+  else if (action === 'close-dialog') $('#setting-dialog').close();
+  else if (actions[action]) actions[action](trigger);
+});
+document.addEventListener('change', event => {
+  const control = event.target;
+  if (activePage !== 'general' || !control.closest('#content')) return;
+  switch (control.getAttribute('aria-label')) {
+    case '主题':
+      theme = control.value;
+      document.documentElement.dataset.theme = themeNames[theme];
+      break;
+    case '界面动效':
+      motion = control.value;
+      document.documentElement.dataset.motion = motion === '减弱动效' ? 'reduced' : 'standard';
+      break;
+    case '显示语言':
+      language = control.value;
+      showStatus('已选择显示语言');
+      break;
+  }
+});
+$('#dialog-form').addEventListener('submit', event => {
+  event.preventDefault();
+  if (activeDialog?.onConfirm?.($('#setting-dialog')) === false) return;
+  $('#setting-dialog').close();
+});
+renderPage();
+</script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+<resources>
+    <string name="ar_execution_approval_tool">Tool: %1$s</string>
+    <string name="ar_execution_approval_reason">Reason: %1$s</string>
+    <string name="ar_execution_approval_command">Command</string>
+    <string name="ar_execution_approval_paths">Affected paths</string>
+    <string name="ar_execution_approval_unknown_access">Requested access: %1$s</string>
+    <string name="ar_execution_approval_failed">Could not submit the execution approval. Try again.</string>
+</resources>

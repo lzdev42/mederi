@@ -1,0 +1,8 @@
+<resources>
+    <string name="ar_execution_approval_tool">工具：%1$s</string>
+    <string name="ar_execution_approval_reason">原因：%1$s</string>
+    <string name="ar_execution_approval_command">执行命令</string>
+    <string name="ar_execution_approval_paths">涉及路径</string>
+    <string name="ar_execution_approval_unknown_access">申请的权限范围：%1$s</string>
+    <string name="ar_execution_approval_failed">执行审批未提交，请重试。</string>
+</resources>

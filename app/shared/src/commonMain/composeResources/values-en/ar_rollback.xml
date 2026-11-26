@@ -1,0 +1,9 @@
+<resources>
+    <string name="ar_rollback_begin">Roll back and edit</string>
+    <string name="ar_rollback_editing">Editing an earlier message</string>
+    <string name="ar_rollback_hint">Sending will rewind the conversation after this message.</string>
+    <string name="ar_rollback_cancel">Cancel rollback</string>
+    <string name="ar_rollback_submit">Roll back and send</string>
+    <string name="ar_rollback_submitting">Submitting…</string>
+    <string name="ar_rollback_failed">Submission failed. Your edits are saved for retry or cancellation.</string>
+</resources>

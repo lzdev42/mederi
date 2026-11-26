@@ -8,6 +8,8 @@ import xyz.mederi.core.i18n.customAppLocale
 import xyz.mederi.ui.appstate.LocalAppState
 import xyz.mederi.theme.AppTheme
 import xyz.mederi.ui.MainScreen
+import xyz.mederi.ui.aeroui.ArMainScreen
+import xyz.mederi.ui.aeroui.ArScreenRoute
 
 @Composable
 fun App() {
@@ -23,7 +25,11 @@ fun App() {
 
     AppTheme(themeMode = theme, reducedMotion = reducedMotion) {
         AppEnvironment {
-            MainScreen()
+            // 原 UI（阶段性保留）：
+            // MainScreen()
+
+            // 新 Aero UI（MVI 架构，默认从主页 Home 启动）：
+            ArMainScreen()
         }
     }
 }

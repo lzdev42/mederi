@@ -1,0 +1,11 @@
+<resources>
+    <string name="ar_dock_browser_address">输入网址</string>
+    <string name="ar_dock_browser_back">返回</string>
+    <string name="ar_dock_browser_forward">前进</string>
+    <string name="ar_dock_browser_reload">刷新</string>
+    <string name="ar_dock_browser_empty">没有可显示的页面</string>
+    <string name="ar_dock_terminal_title">终端</string>
+    <string name="ar_dock_terminal_preview">模拟会话</string>
+    <string name="ar_dock_terminal_command">输入命令并按回车</string>
+    <string name="ar_dock_terminal_close">收起终端</string>
+</resources>

@@ -1,0 +1,8 @@
+<resources>
+    <string name="ar_dock_status">%1$s · %2$s · %3$s ready</string>
+    <string name="ar_dock_files">Resources</string>
+    <string name="ar_dock_terminal">Terminal</string>
+    <string name="ar_dock_browser">Browser</string>
+    <string name="ar_dock_turn_diff">Turn changes · %1$d files</string>
+    <string name="ar_dock_resize">Resize right panel</string>
+</resources>

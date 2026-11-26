@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ar_dock_files_tab">Resources</string>
+    <string name="ar_dock_changes_tab">Changes · %1$d</string>
+    <string name="ar_dock_no_files">No resources to preview</string>
+    <string name="ar_dock_no_changes">No file changes</string>
+    <string name="ar_dock_file_view">Resource viewer</string>
+    <string name="ar_dock_diff_view">Diff review</string>
+    <string name="ar_dock_view_diff">View diff</string>
+    <string name="ar_dock_close_tool">Close tool</string>
+</resources>

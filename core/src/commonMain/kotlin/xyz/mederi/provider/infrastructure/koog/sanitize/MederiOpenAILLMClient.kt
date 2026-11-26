@@ -49,9 +49,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 import ai.koog.agents.core.tools.ToolDescriptor
-import kotlin.time.Duration
-import kotlin.time.Duration.Companion.minutes
-import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 import xyz.mederi.config.MederiIdentity
 import xyz.mederi.debug.DebugLog
@@ -59,6 +56,7 @@ import xyz.mederi.debug.StreamCloseDiagnostics
 import xyz.mederi.debug.StreamTimingLog
 import xyz.mederi.debug.StreamTrace
 import xyz.mederi.http.SseIdleTimeoutException
+import xyz.mederi.http.SSE_IDLE_TIMEOUT
 import xyz.mederi.infrastructure.koog.JsonRecordKind
 import xyz.mederi.infrastructure.koog.requireToolCallArguments
 import xyz.mederi.tools.patch.ApplyPatchProtocol
@@ -148,19 +146,6 @@ class MederiOpenAILLMClient(
         (prompt.params as? OpenAIChatParams)
             ?.let { p -> promptCacheKey(prompt)?.let { p.copy(promptCacheKey = it) } }
             ?: prompt.params
-
-    companion object {
-        /**
-         * SSE 空闲超时：连续这么久没收到**任何一行**（含 keep-alive 注释行 `: ping` /
-         * `: OPENROUTER PROCESSING` 等）就停止等待当前请求。
-         *
-         * 语义：只要 SSE 还在吐数据（哪怕两帧之间卡几十秒、哪怕一次推理跑一两个小时），
-         * 就永远不超时；只有连接真正没数据到达才计时。Koog/Ktor 的 requestTimeout 和
-         * socketTimeout 已在 [xyz.mederi.http.MederiHttpClientFactory] 禁用（设为 0），
-         * 这里是我们自己的唯一超时判定。
-         */
-        val SSE_IDLE_TIMEOUT: Duration = 180.seconds
-    }
 
     /**
      * 最近一次流式请求的关闭诊断——`onCompletion` 写入，[xyz.mederi.koog.TurnExecutor] 断流时读取。

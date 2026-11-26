@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ar_dock_files_tab">资源</string>
+    <string name="ar_dock_changes_tab">变更 · %1$d</string>
+    <string name="ar_dock_no_files">没有可预览的资源</string>
+    <string name="ar_dock_no_changes">当前没有文件变更</string>
+    <string name="ar_dock_file_view">资源查看器</string>
+    <string name="ar_dock_diff_view">变更审阅</string>
+    <string name="ar_dock_view_diff">查看 Diff</string>
+    <string name="ar_dock_close_tool">关闭工具</string>
+</resources>

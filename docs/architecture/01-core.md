@@ -791,7 +791,7 @@ classDiagram
         % 覆盖 Koog 默认 client 的兼容性修复
         % reasoning_content + vLLM `reasoning` 别名; Ktor SSE 自建解析
         % Responses API 全套自实现(delta 事件→StreamFrame)
-        % SSE 自计空闲超时: SSE_IDLE_TIMEOUT=180s 无任何行（含 keep-alive）则取消本次请求
+        % SSE 自计空闲超时: SSE_IDLE_TIMEOUT=5min 无任何行（含 keep-alive）则取消本次请求
     }
     class RetryableLLMClient {
         +settingsProvider=null(默认: 自动重试开+LlmRetryConfig区间, 实时读)
@@ -864,7 +864,7 @@ classDiagram
         +userAgent: String  % @Volatile, 装配层注入(MederiConfig.userAgent)
         % 出站 HTTP 唯一工厂: 统一注入 User-Agent 身份头(权威覆盖同名头)
         % 禁用 Koog/Ktor requestTimeout+socketTimeout(0): 超长推理不被总时限切断
-        % 连接死亡超时由 MederiOpenAILLMClient.SSE_IDLE_TIMEOUT 自计
+        % 连接死亡超时由 OpenAI 与 Google 流式接收端共用 5 分钟 SSE_IDLE_TIMEOUT
         % 禁止在其他位置直接 HttpClientFactoryResolver.resolve()
     }
     class ApiKeyResolver {
@@ -922,7 +922,7 @@ classDiagram
 
 **apply_patch wire 协议（2026-10）**：`MederiOpenAILLMClient` 在官方 `https://api.openai.com` Responses 请求里把 `apply_patch` 声明为 `type=custom` + 固定 Codex Lark grammar，其他工具仍 function；兼容端点与 Chat Completions 保持普通 function `{patch:string}`。`SanitizedResponsesOutputItem.input` / `SanitizedResponsesStreamEvent.input` 承接 custom 输入，`SanitizedResponsesAPIResponse.status` 检查非流式完整性；非流式整 DTO 编码，流式 custom input delta 经 serializer 编码桥逐片发 Koog 工具参数，按 output index 独立聚合 custom/function 参数，正文或另一工具交错不会提前截断；UTF-16 高代理半字暂存至下一片，确保逐帧 UTF-8 安全；done 时收尾/检查一致性。后续请求从 Koog 统一 JSON 参数恢复 `custom_tool_call.input`，工具结果写 `custom_tool_call_output`；普通工具结果写 `function_call_output`，不丢弃工具反馈；assistant 历史正文用 `output_text`。调用 ID 保持一致。详见 `docs/apply-patch.md`。
 
-**出站 HTTP 唯一工厂**（`…/http/MederiHttpClientFactory.kt`）：`MederiHttpClientFactory`（object，实现 `KoogHttpClient.Factory`）是所有 Koog 链路出站请求（LLM 对话 / models.dev 目录 / MCP registry / 模型列表拉取）的唯一创建入口，`create()` 统一注入 `User-Agent` 身份头（`Mederi/<version> (<os> <os-version>; <arch>)`，值来自 `MederiConfig.userAgent`，由装配层注入）。**硬性规则：禁止在其他位置直接 `HttpClientFactoryResolver.resolve()`**——KoogClientFactory（LLM 三客户端）、ProviderManagerImpl.fetchRemoteModels、ModelCatalog.fetch、OfficialRegistrySource.withClient 均已切换。**超时策略（2026-09）**：Koog/Ktor 默认 requestTimeout=15min / socketTimeout=15min 是"从发请求/首帧起算的总时限"，超长推理（30min+）会被切断（本质在约束 AI 处理时长）。本工厂将两者置 0（禁用），`MederiOpenAILLMClient` 在等待首行及后续行时使用 `SSE_IDLE_TIMEOUT`（180 秒）。每收到一行（含 keep-alive 注释行）即重置计时，连续无行达到阈值则取消请求。
+**出站 HTTP 唯一工厂**（`…/http/MederiHttpClientFactory.kt`）：`MederiHttpClientFactory`（object，实现 `KoogHttpClient.Factory`）是所有 Koog 链路出站请求（LLM 对话 / models.dev 目录 / MCP registry / 模型列表拉取）的唯一创建入口，`create()` 统一注入 `User-Agent` 身份头（`Mederi/<version> (<os> <os-version>; <arch>)`，值来自 `MederiConfig.userAgent`，由装配层注入）。**硬性规则：禁止在其他位置直接 `HttpClientFactoryResolver.resolve()`**——KoogClientFactory（LLM 三客户端）、ProviderManagerImpl.fetchRemoteModels、ModelCatalog.fetch、OfficialRegistrySource.withClient 均已切换。**超时策略（2026-09）**：Koog/Ktor 默认 requestTimeout=15min / socketTimeout=15min 是"从发请求/首帧起算的总时限"，超长推理（30min+）会被切断（本质在约束 AI 处理时长）。本工厂禁用两者，OpenAI 与 Google 流式客户端共用 `SSE_IDLE_TIMEOUT`（5 分钟），从请求发起后开始等待下一次 SSE 活动。OpenAI 收到原始行时重置；Google 收到 Ktor SSE 事件时重置，两者都计入 keep-alive 注释。
 
 **传输异常识别（2026-11）**：`RetryableLLMClient.isTransientError` 在既有网络类型/词标之外，沿 Koog/LLMClientException 的 cause 链识别 `EOFException` 与 `ClosedChannelException`（含异步关闭子类）；首帧前读取提前结束/通道关闭按临时传输失败退避重试，主/子代理共用。明确的 HTTP 鉴权/参数/余额拒绝仍优先，不能因内层 IO 异常被覆盖。首帧后仍原样抛出并保留已消费输出，不重放请求或整项子任务。
 
@@ -938,7 +938,7 @@ classDiagram
 - 任何路径不允许假流式（禁止"非流式拿全量再转帧"）。
 - 系统永不自动写存量模型元数据（refresh 只同步列表）；两处同步（refresh 与 autoSetup）只能喂不同输入（endpoint 有无），合并规则改 ModelMerge 一处 + ModelMergeTest 穷举组合。
 
-**跨包相关类**：`…/http/SseIdleTimeoutException`（SSE 空闲超时异常类型，`MederiOpenAILLMClient` 连续 180 秒未收到 SSE 行时抛出）；`…/metadata/ModelCatalogParser.kt`（models.dev 目录解析：`parseModelsDevResponse` → CatalogIndex、`toModelMetadata` / `toReasoningLevelOrNull` 等，供 ModelCatalog 刷新）；`…/provider/domain/model/ReasoningEffort`（常量对象 NONE/MINIMAL/LOW/MEDIUM/HIGH/XHIGH/MAX——推理档位 wire 值字符串常量）。
+**跨包相关类**：`…/http/SseIdleTimeoutException`（SSE 空闲超时异常类型，OpenAI 与 Google 流式路径连续 5 分钟未收到 SSE 活动时抛出）；`…/metadata/ModelCatalogParser.kt`（models.dev 目录解析：`parseModelsDevResponse` → CatalogIndex、`toModelMetadata` / `toReasoningLevelOrNull` 等，供 ModelCatalog 刷新）；`…/provider/domain/model/ReasoningEffort`（常量对象 NONE/MINIMAL/LOW/MEDIUM/HIGH/XHIGH/MAX——推理档位 wire 值字符串常量）。
 
 ## 10. MCP（`…/mcp/`）
 
@@ -1254,7 +1254,7 @@ ToolFactory 将 BATCH 加入 FS_TOOL_NAMES，按本角色和本次 toolNames 构
 
 ### Google 原生生成适配（2026-11-06）
 
-`provider/infrastructure/koog/google/MederiGoogleLLMClient.kt` 复用 Koog 的请求模型及 `MederiHttpClientFactory`。KoogParamsBuilder 将显式 `minimal` 交给适配器放入 `generationConfig.thinkingConfig`，流式和非流式请求一致。Gemini 流式、非流式及多候选响应的 `usageMetadata.cachedContentTokenCount` 映射为 `cachedTokens`。流式在收完用量尾帧后发出 End，多个用量片段逐字段保留最后已报告值。Google SSE 工具调用的原始 thoughtSignature 按调用匹配为 Koog 的加密推理标记，消息合并保留标记边界，下一轮由 Koog 将签名与对应工具调用一起回送。Google 的 promptFeedback 拦截及流内 error 保留原始响应体。缺结束帧保留可用的分块计数、responseId 与原异常，归为可恢复断流，责任方未知。
+`provider/infrastructure/koog/google/MederiGoogleLLMClient.kt` 复用 Koog 的请求模型及 `MederiHttpClientFactory`。KoogParamsBuilder 将显式 `minimal` 交给适配器放入 `generationConfig.thinkingConfig`，流式和非流式请求一致。Gemini 流式、非流式及多候选响应的 `usageMetadata.cachedContentTokenCount` 映射为 `cachedTokens`。流式在收完用量尾帧后发出 End，多个用量片段逐字段保留最后已报告值。Google SSE 工具调用的原始 thoughtSignature 按调用匹配为 Koog 的加密推理标记，消息合并保留标记边界，下一轮由 Koog 将签名与对应工具调用一起回送。Google 的 promptFeedback 拦截及流内 error 保留原始响应体。GoogleHttpClient 从共享工厂的 Ktor 客户端收取原生 SSE 事件，在过滤注释、retry 和无数据事件前应用 5 分钟空闲阈值。超时或取消会关闭该请求，包含尚未收到响应头的情况。缺结束帧保留可用的分块计数、responseId 与原异常，归为可恢复断流，责任方未知。
 
 ### 本地 SSE 等待超时的 Continue 恢复（2026-11-05）
 

@@ -12,3 +12,9 @@ class JsPlatform : Platform {
 }
 
 actual fun getPlatform(): Platform = JsPlatform()
+
+actual val isDesktopPlatform: Boolean = false
+
+actual val isMacPlatform: Boolean = false
+
+actual val isDomTextInput: Boolean = true

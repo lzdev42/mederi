@@ -1,6 +1,7 @@
 package xyz.mederi.provider.infrastructure.koog.google
 
 import ai.koog.prompt.Prompt
+import ai.koog.prompt.executor.clients.google.GoogleClientSettings
 import ai.koog.prompt.executor.clients.google.GoogleLLMClient
 import ai.koog.prompt.llm.LLMCapability
 import ai.koog.prompt.llm.LLMProvider
@@ -19,6 +20,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import xyz.mederi.debug.ErrorCollector
+import xyz.mederi.http.SseIdleTimeoutException
 import xyz.mederi.infrastructure.koog.toAssistantMessageSafe
 import xyz.mederi.provider.domain.model.Provider
 import xyz.mederi.provider.domain.model.ProviderType
@@ -27,14 +29,19 @@ import xyz.mederi.provider.domain.model.ReasoningParameter
 import xyz.mederi.provider.infrastructure.koog.KoogClientFactory
 import xyz.mederi.provider.infrastructure.koog.KoogParamsBuilder
 import xyz.mederi.tools.BatchTool
+import java.io.OutputStream
 import java.net.InetSocketAddress
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 
 class GoogleNativeTransportTest {
     private val model = LLModel(LLMProvider.Google, "gemma-4-31b-it",
@@ -47,12 +54,18 @@ class GoogleNativeTransportTest {
             ReasoningParameter(levels = mapOf(ReasoningLevel.NONE to "minimal")), maxTokens = 300),
     )
 
-    private data class Reply(val body: String, val streaming: Boolean = true)
+    private data class Reply(
+        val body: String = "",
+        val streaming: Boolean = true,
+        val beforeHeaders: () -> Unit = {},
+        val writeStream: ((OutputStream) -> Unit)? = null,
+    )
     private data class Request(val path: String, val query: String?, val body: JsonObject)
     private val complete = """{"candidates":[{"content":{"role":"model","parts":[{"text":"Done"}]},"finishReason":"STOP"}]}"""
 
     private suspend fun withClient(
         vararg replies: Reply,
+        sseIdleTimeout: Duration? = null,
         block: suspend (GoogleLLMClient, LinkedBlockingQueue<Request>) -> Unit,
     ) {
         val pending = LinkedBlockingQueue(replies.toList())
@@ -63,6 +76,13 @@ class GoogleNativeTransportTest {
                 val request = exchange.requestBody.bufferedReader().use { it.readText() }
                 requests.add(Request(exchange.requestURI.path, exchange.requestURI.query, Json.parseToJsonElement(request).jsonObject))
                 val reply = pending.remove()
+                reply.beforeHeaders()
+                if (reply.writeStream != null) {
+                    exchange.responseHeaders.set("Content-Type", "text/event-stream")
+                    exchange.sendResponseHeaders(200, 0)
+                    reply.writeStream(exchange.responseBody)
+                    return@createContext
+                }
                 val body = if (reply.streaming) {
                     exchange.responseHeaders.set("Content-Type", "text/event-stream")
                     reply.body.lineSequence().joinToString("") { "data: $it\n\n" }
@@ -78,8 +98,13 @@ class GoogleNativeTransportTest {
             }
         }
         server.start()
-        val provider = Provider("google", "Test Google", ProviderType.GOOGLE, "http://127.0.0.1:${server.address.port}/v1beta")
-        val client = KoogClientFactory.createGoogleClient(provider, "test-key")
+        val baseUrl = "http://127.0.0.1:${server.address.port}"
+        val client = if (sseIdleTimeout == null) {
+            val provider = Provider("google", "Test Google", ProviderType.GOOGLE, "$baseUrl/v1beta")
+            KoogClientFactory.createGoogleClient(provider, "test-key")
+        } else {
+            MederiGoogleLLMClient("test-key", GoogleClientSettings(baseUrl = baseUrl, defaultPath = "v1beta/models"), sseIdleTimeout)
+        }
         try { withTimeout(10_000) { block(client, requests) } }
         finally { client.close(); server.stop(0) }
     }
@@ -190,5 +215,72 @@ class GoogleNativeTransportTest {
             assertEquals("UNKNOWN", diagnostic.responsibleParty)
             assertTrue(diagnostic.networkErrorMessage.orEmpty().contains("chunks=1, responseId=fixture-response"))
         }
+    }
+
+    @Test
+    fun nativeStreamTimesOutAfterReceivingPartialOutput() = runBlocking {
+        val releaseResponse = CountDownLatch(1)
+        val partial = """{"candidates":[{"content":{"role":"model","parts":[{"text":"Partial"}]}}]}"""
+        val stalled = Reply(writeStream = { body ->
+            body.writeEvent("data: $partial")
+            releaseResponse.await(5, TimeUnit.SECONDS)
+        })
+
+        withClient(stalled, sseIdleTimeout = 800.milliseconds) { client, _ ->
+            try {
+                val received = mutableListOf<StreamFrame>()
+                val failure = assertFailsWith<Exception> {
+                    client.executeStreaming(prompt, model, tools).collect { received.add(it) }
+                }
+                assertEquals("Partial", received.filterIsInstance<StreamFrame.TextDelta>().single().text)
+                assertLocalIdleTimeout(failure)
+            } finally {
+                releaseResponse.countDown()
+            }
+        }
+    }
+
+    @Test
+    fun nativeStreamTimesOutWhileWaitingForHeaders() = runBlocking {
+        val releaseResponse = CountDownLatch(1)
+        val stalled = Reply(complete, beforeHeaders = { releaseResponse.await(5, TimeUnit.SECONDS) })
+
+        withClient(stalled, sseIdleTimeout = 600.milliseconds) { client, _ ->
+            try {
+                val failure = assertFailsWith<Exception> { client.executeStreaming(prompt, model, tools).toList() }
+                assertLocalIdleTimeout(failure)
+            } finally {
+                releaseResponse.countDown()
+            }
+        }
+    }
+
+    @Test
+    fun nativeKeepAliveCommentsResetTheIdleTimeoutWithoutEmittingFrames() = runBlocking {
+        val active = Reply(writeStream = { body ->
+            repeat(8) {
+                body.writeEvent(": keep-alive")
+                Thread.sleep(160)
+            }
+            body.writeEvent("data: $complete")
+        })
+
+        withClient(active, sseIdleTimeout = 800.milliseconds) { client, _ ->
+            val frames = client.executeStreaming(prompt, model, tools).toList()
+            assertEquals(listOf("Done"), frames.filterIsInstance<StreamFrame.TextDelta>().map { it.text })
+            assertEquals("STOP", frames.filterIsInstance<StreamFrame.End>().single().finishReason)
+        }
+    }
+
+    private fun OutputStream.writeEvent(line: String) {
+        write("$line\n\n".encodeToByteArray())
+        flush()
+    }
+
+    private fun assertLocalIdleTimeout(failure: Throwable) {
+        val diagnostic = ErrorCollector.extractDiagnostics(failure)
+        assertTrue(generateSequence(failure) { it.cause }.any { it is SseIdleTimeoutException }, diagnostic.causeChain.joinToString("\n"))
+        assertEquals(ErrorCollector.FailureMode.PREMATURE_CLOSE, diagnostic.failureMode)
+        assertEquals("SseIdleTimeout", diagnostic.networkErrorType)
     }
 }

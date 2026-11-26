@@ -162,6 +162,12 @@ Store 层（纯持久化，可注入）   ProviderStore / ProjectStore / Session
   默认 values/（中文）+ values-en/（英文），新增文案必须同时进两份，禁止在 Composable 硬编码用户可见文案
   （内容性数据如 AgentOption.name 除外）；未来语言预留：拉丁化满语 values-mnc-Latn/（暂不启用；传统满文竖排不适合软件 UI，不做）
 - **线程边界（AiCore 实现层，2026-11）**：core/UI 分离是模块+契约分离，协程上下文会穿透契约边界——桥层（MederiAiCore / ServerAiCore）对外返回的 Flow 一律 `flowOn(非 Main)`（JVM 源集用 `Dispatchers.IO`，commonMain 用 `Dispatchers.Default`）；suspend API 内做 O(N) 映射、JSON 编解码、文件遍历、子进程调用的一律 `withContext(非 Main)` 包裹；core 层禁止新增「非 suspend 的阻塞 IO」公开函数（文件/子进程遍历要么 suspend+IO，要么只在受控上下文内部调用）；UI 线程只做 Compose 状态写入与组合，不做数据加工。
+- **Aero UI（ArUI，包 `xyz.mederi.ui.aeroui`）架构规范（2026-11）**：严格遵循 **MVI 架构**（宏观业务状态由单一不可变 `ArWorkspaceUiState` + sealed `ArWorkspaceIntent` + Reducer 纯函数驱动；瞬态交互如打字草稿、弹窗显隐保持局部 Composable 自治），严禁退化为多状态碎片化或方法直接平铺的松散 MVVM。全部遵循「真架构与真流水线，以 Fake Repository 注入高仿真数据」，确保未来零修改直连真实 AiCore。
+- **ArUI 开发期约定（2026-11，硬性）**：ArUI 是**开发中的新功能**——ViewModel 与 View 层是真实实现（非 mock），唯数据源为 Fake Repository（假 API）：其用法与 core 真 API 完全同构（接口签名一致），仅类名不同，将来直接替换类名即直连真实 AiCore。
+  - **改动边界**：开发期只允许改 Fake Repository 与 ArUI 两个区域，**禁止触碰现有 UI 与 core**——开发中的功能不得影响现有功能。
+  - **API 演进方向**：ArUI 本质是新功能，Fake Repository 会随新功能**增改 API**（按新需求增删方法/调整签名）；最终成型后，**依据 Fake Repository 定型的 API 反向修改 core**（把定型 API 落到 AiCore 契约四处同步），而不是反向让假 API 迁就 core 现状。
+  - **可随时回退**：实例化 ArUI 的位置保持可一键切回原 UI（只换实例化入口，不破坏任何现有功能）；ArUI 开发期间现有 UI 的功能零破坏。
+  - 定型前的重构/标准化任务不得破坏此注入结构（Fake Repository 接口不得与真 API 用法分叉）。
 
 ## 5.5 执行沙盒与审批模式
 
