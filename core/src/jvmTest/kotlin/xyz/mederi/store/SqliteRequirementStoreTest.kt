@@ -43,7 +43,7 @@ class SqliteRequirementStoreTest {
             driver.execute(null, "PRAGMA user_version = 7", 0)
             Mederi.migrateDataDb(driver)
 
-            assertEquals(8, driver.readUserVersion())
+            assertEquals(9, driver.readUserVersion())
             assertTrue(driver.objectExists("table", "requirements"), "requirements 表应被 v8 迁移创建")
             assertTrue(driver.objectExists("table", "requirement_revisions"), "requirement_revisions 表应被 v8 迁移创建")
             assertTrue(driver.objectExists("index", "idx_requirements_project"), "requirements 索引应被创建")
@@ -61,9 +61,9 @@ class SqliteRequirementStoreTest {
             assertTrue(driver.objectExists("index", "idx_requirements_project"))
             assertTrue(driver.objectExists("index", "idx_requirement_revisions_req"))
 
-            // 迁移幂等路径：user_version 0 → 8，CREATE IF NOT EXISTS 不报错。
+            // 迁移幂等路径：user_version 0 → 9，CREATE IF NOT EXISTS 不报错。
             Mederi.migrateDataDb(driver)
-            assertEquals(8, driver.readUserVersion())
+            assertEquals(9, driver.readUserVersion())
         }
     }
 

@@ -21,12 +21,15 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import compose.icons.FeatherIcons
+import compose.icons.feathericons.Check
+import compose.icons.feathericons.Copy
 import compose.icons.feathericons.File
 import compose.icons.feathericons.X
 import mederi.app.shared.generated.resources.Res
@@ -35,6 +38,7 @@ import mederi.app.shared.generated.resources.ar_dock_close_tool
 import mederi.app.shared.generated.resources.ar_dock_diff_view
 import mederi.app.shared.generated.resources.ar_dock_file_view
 import mederi.app.shared.generated.resources.ar_dock_reader
+import mederi.app.shared.generated.resources.dock_copy_full
 import org.jetbrains.compose.resources.stringResource
 import xyz.emuci.inkcompose.RenderStyle
 import xyz.mederi.ui.aeroui.ArArtifactItem
@@ -49,6 +53,8 @@ import xyz.mederi.ui.aeroui.components.ArSurface
 import xyz.mederi.ui.aeroui.mvi.ArWorkspaceIntent
 import xyz.mederi.ui.aeroui.theme.ArDimens
 import xyz.mederi.ui.aeroui.theme.LocalArColors
+import xyz.mederi.ui.components.atoms.CopyFeedbackScope
+import xyz.mederi.ui.components.atoms.rememberCopyFeedback
 
 private sealed interface ArDockPaneContent {
     data class File(val path: String?, val diff: Boolean) : ArDockPaneContent
@@ -85,6 +91,14 @@ internal fun ArDockToolPane(
         null -> return
     }
     val colors = LocalArColors.current
+    val documentState = dock.readerDocument
+    val readerArtifact = dock.readerArtifact
+    val readerText: String? = when {
+        documentState is ArDocumentReaderState.Content -> documentState.markdown
+        readerArtifact != null -> readerArtifact.content
+        else -> null
+    }
+    val copyFeedback = rememberCopyFeedback()
     val title = when (content) {
         ArDockPaneContent.Browser -> Res.string.ar_dock_browser
         ArDockPaneContent.Reader -> Res.string.ar_dock_reader
@@ -106,6 +120,18 @@ internal fun ArDockToolPane(
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                 )
+                if (content is ArDockPaneContent.Reader && !readerText.isNullOrBlank()) {
+                    val copyText = readerText
+                    CopyFeedbackScope(copyFeedback) { copied ->
+                        ArIconButton(
+                            icon = if (copied) FeatherIcons.Check else FeatherIcons.Copy,
+                            contentDescription = stringResource(Res.string.dock_copy_full),
+                            onClick = { copyFeedback.copy(copyText) },
+                            tint = if (copied) colors.accentStrong else colors.textMuted,
+                            modifier = Modifier.testTag("ar-dock-reader-copy"),
+                        )
+                    }
+                }
                 ArIconButton(
                     icon = FeatherIcons.X,
                     contentDescription = stringResource(Res.string.ar_dock_close_tool),

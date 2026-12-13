@@ -33,10 +33,9 @@ import xyz.mederi.tools.subagent.SubagentRunner
  *
  * 锁定两条装配分支：
  * - 助理会话（isAssistantSession=true）：工具面 = 仅 SUBAGENT + ASK_USER，无任何工作工具。
- * - WORKER 角色（subagentRole=WORKER）：完整工作模式（写/执行/plan/spawn/todo/verify），无 ask_user。
  *
  * 对照组锁定既有角色零回归：EXECUTOR 无 WRITE_PLAN；主代理（subagentRole=null）工具面集合
- * 与改动前逐名一致（含 ASK_USER）。
+ * 逐名锁定（含 ASK_USER 与 MCP 懒加载入口 mcp_catalog/mcp_call）。
  */
 class AssistantToolFactoryTest {
 
@@ -118,18 +117,7 @@ class AssistantToolFactoryTest {
     }
 
     @Test
-    fun workerRole_toolFace_fullCapabilitiesWithoutAskUser() {
-        val worker = build(subagentRole = SubagentRole.WORKER).toolNames()
-        // WORKER = 完整工作模式主 agent 化身：写/执行/web/plan/spawn/todo/verify 全有
-        listOf(
-            ToolName.BASH, ToolName.READ_FILE, ToolName.WRITE_FILE, ToolName.WRITE_PLAN,
-            ToolName.SUBAGENT, ToolName.UPDATE_TODO, ToolName.VERIFY_SUBTASK, ToolName.QUERY_PLANS
-        ).forEach {
-            assertTrue(it.value in worker, "WORKER tool face must contain ${it.value}")
-        }
-        // D5：WORKER 无 ask_user（澄清是助理的职责）
-        assertFalse(ToolName.ASK_USER.value in worker, "WORKER must NOT have ask_user")
-
+    fun mainAgentAndExecutor_toolFace_locked() {
         // 对照组：EXECUTOR 无计划/验证工具（既有语义不变）
         val executor = build(subagentRole = SubagentRole.EXECUTOR).toolNames()
         assertFalse(ToolName.WRITE_PLAN.value in executor, "EXECUTOR must NOT have write_plan")
@@ -144,8 +132,8 @@ class AssistantToolFactoryTest {
                 "web_search", "web_fetch", "list_processes", "stop_process", "update_todo",
                 "ask_user", "write_plan", "generate_spec", "write_log", "converge_plan",
                 "query_plans",
-                "verify_subtask", "subagent", "office_read", "office_write",
-                "batch"
+                "verify_subtask", "subagent", "office_read", "office_write", "batch",
+                "mcp_catalog", "mcp_call"
             ),
             main,
             "main agent tool face must be unchanged"
@@ -159,26 +147,10 @@ class AssistantToolFactoryTest {
         assertTrue(prompt.lowercase().contains("delegat"), "must direct delegation")
         assertTrue(prompt.contains("SPAWN"), "must mention SPAWN")
         assertTrue(prompt.contains("SPAWN_RESEARCHER"), "must mention SPAWN_RESEARCHER")
-        assertTrue(prompt.contains("SPAWN_WORKER"), "must mention SPAWN_WORKER")
         assertTrue(prompt.lowercase().contains("executor"), "must mention the executor role")
         assertTrue(prompt.lowercase().contains("researcher"), "must mention the researcher role")
-        assertTrue(prompt.lowercase().contains("worker"), "must mention the worker role")
         // 含糊先澄清：助理有 ask_user
         assertTrue(prompt.contains("ask_user"), "assistant must clarify via ask_user")
     }
 
-    @Test
-    fun forSubagentWorker_declaresAutonomyAndSandboxInheritance() {
-        val prompt = SystemPrompts.forSubagent(SubagentRole.WORKER)
-        // D3：自治执行 + 沙盒继承 + 计划免审批
-        assertTrue(prompt.lowercase().contains("autonomous"), "worker must declare autonomy")
-        assertTrue(prompt.contains("andbox"), "worker must declare sandbox")
-        assertTrue(
-            prompt.lowercase().contains("auto-approved") || prompt.lowercase().contains("no approval"),
-            "worker must state plan approval is exempt"
-        )
-        // D5：WORKER 无 ask_user——不得引导提问
-        assertFalse(prompt.contains("use ask_user"), "worker must not steer toward ask_user")
-        assertFalse(prompt.lowercase().contains("ask the user"), "worker must not steer toward asking the user")
-    }
 }

@@ -16,6 +16,7 @@ import xyz.emuci.markdown.parser.ast.Figure
 import xyz.emuci.markdown.renderer.DefaultMarkdownImage
 import xyz.emuci.markdown.renderer.LocalImageRenderer
 import xyz.emuci.markdown.renderer.LocalMarkdownTheme
+import xyz.emuci.markdown.renderer.LocalOnImageClick
 import xyz.emuci.markdown.renderer.MarkdownImageData
 import xyz.emuci.markdown.renderer.internal.core.model.FigureBlockModel
 import xyz.emuci.markdown.renderer.internal.layout.model.LayoutFigureBlockModel
@@ -55,6 +56,7 @@ internal fun RenderFigureBlockModel(
 ) {
     val theme = LocalMarkdownTheme.current
     val customRenderer = LocalImageRenderer.current
+    val imageClick = LocalOnImageClick.current
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -72,7 +74,10 @@ internal fun RenderFigureBlockModel(
         if (customRenderer != null) {
             customRenderer(imageData, Modifier)
         } else {
-            DefaultMarkdownImage(data = imageData)
+            DefaultMarkdownImage(
+                data = imageData,
+                onClick = imageClick?.let { handler -> { handler(imageData) } },
+            )
         }
 
         // 渲染 figcaption（标题）

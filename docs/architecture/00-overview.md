@@ -19,10 +19,10 @@ mederi/                                  ← git 仓库根 = /Users/liuzhe/Proje
 │       ├── http/                        ← HTTP 客户端工厂（MederiHttpClientFactory/SseIdleTimeoutException）
 │       ├── plan/                        ← 计划系统（Plan/PlanStore/Notebook/审批）
 │       ├── workspace/                   ← 工作区管理（Git Worktree驱动、快照恢复、VerifiedWorkspaceRoot、包含规则、双向Handoff、崩溃恢复、环境脚本）
-│       ├── mcp/{servers,engine,market}/ ← MCP 配置管理 + 内核引擎（McpConnector）+ MCP 市场
+│       ├── mcp/{servers,engine,market}/ ← MCP 配置管理 + 内核引擎（McpConnector；目录只读、连接按服务名懒加载）+ MCP 市场；懒加载工具面 tools/McpLazyTools（mcp_catalog/mcp_call）
 │       ├── provider/                    ← Provider 领域模型 + Koog client 适配
 │       ├── metadata/                    ← models.dev 模型目录（ModelCatalog）
-│       ├── prompt/                      ← 系统提示词（骨架 SystemPrompts + 素材 PromptGuides + 通用 GeneralPrompts + 编码 CodingPrompts）
+│       ├── prompt/                      ← 系统提示词（SystemPrompts profile×section 注册表：静态骨架→skills→AGENTS.md→动态段；MCP 目录段/活跃计划段/EnvironmentInfoProvider / SteeringPrompt；工具用法归工具描述）
 │       ├── question/                    ← ask_user 挂起-恢复机制
 │       ├── config/ debug/               ← 配置容器/路径/迁移审批；调试日志/进程监控
 │       └── sqldelight/{config,data}/    ← 双库 schema（.sq）

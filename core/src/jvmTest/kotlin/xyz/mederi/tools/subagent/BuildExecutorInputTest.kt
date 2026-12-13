@@ -14,7 +14,7 @@ import kotlin.test.assertTrue
  *
  * 验证：
  * - EXECUTOR：Task / Briefing（如有）/ Spec 组装成 `# Active Plan` 段（缺失字段省略对应段落）；
- * - 非 EXECUTOR 角色（RESEARCHER / WORKER）经统一通道返回 null；
+ * - 非 EXECUTOR 角色（RESEARCHER / BROWSER_*）经统一通道返回 null；
  * - 首条 User 触发句不再把整份 spec/briefing 重复塞进 User 消息。
  */
 class BuildExecutorInputTest {
@@ -57,7 +57,6 @@ class BuildExecutorInputTest {
     @Test
     fun nonExecutorRoles_viaUnifiedChannel_returnNull() {
         assertNull(SubagentRunnerImpl.buildSubagentActivePlan(SubagentRole.RESEARCHER, "t", "b", "s"))
-        assertNull(SubagentRunnerImpl.buildSubagentActivePlan(SubagentRole.WORKER, "t", "b", "s"))
     }
 
     // ── buildExecutorInput：简洁触发句，不重复 spec/briefing/task ─────────────────────────

@@ -24,6 +24,8 @@ import xyz.emuci.markdown.runtime.MarkdownDirectiveRegistry
 internal val LocalOnLinkClick = compositionLocalOf<((String) -> Unit)?> { null }
 internal val LocalOnFootnoteClick = compositionLocalOf<((String) -> Unit)?> { null }
 internal val LocalOnFootnoteBackClick = compositionLocalOf<((String) -> Unit)?> { null }
+internal val LocalOnImageClick = compositionLocalOf<((MarkdownImageData) -> Unit)?> { null }
+internal val LocalOnDiagramClick = compositionLocalOf<((String) -> Unit)?> { null }
 
 /**
  * 文档引用，通过 [compositionLocalOf] 在组件树中传递。
@@ -55,6 +57,8 @@ internal enum class DiagramHostRoute {
 internal class DiagramHostRegistry {
     private val heights = HashMap<Long, Float>()
     private val heightsMutex = CacheMutex()
+    // 结构图源码折叠状态按 hostKey 保存；用 StateMap 让读取它的 Composable 自动重组。
+    private val codeExpanded = mutableStateMapOf<Long, Boolean>()
 
     fun cachedHeightPx(hostKey: Long): Float? = heightsMutex.withLock { heights[hostKey] }
 
@@ -65,7 +69,14 @@ internal class DiagramHostRegistry {
         }
     }
 
+    fun isCodeExpanded(hostKey: Long): Boolean = codeExpanded[hostKey] == true
+
+    fun setCodeExpanded(hostKey: Long, expanded: Boolean) {
+        codeExpanded[hostKey] = expanded
+    }
+
     fun reset() {
+        // 只清高度缓存：流式结束时不要把用户已展开的源码栏收起来。
         heightsMutex.withLock {
             heights.clear()
         }
@@ -95,6 +106,8 @@ internal fun ProvideRendererContext(
     onFootnoteBackClick: ((String) -> Unit)? = null,
     footnoteNavigationState: FootnoteNavigationState? = null,
     imageContent: MarkdownImageRenderer? = null,
+    onImageClick: ((MarkdownImageData) -> Unit)? = null,
+    onDiagramClick: ((String) -> Unit)? = null,
     config: MarkdownConfig = MarkdownConfig.Default,
     codeTheme: CodeTheme? = null,
     isStreaming: Boolean = false,
@@ -110,6 +123,8 @@ internal fun ProvideRendererContext(
     val currentOnLinkClick = rememberUpdatedState(onLinkClick)
     val currentOnFootnoteClick = rememberUpdatedState(onFootnoteClick)
     val currentOnFootnoteBackClick = rememberUpdatedState(onFootnoteBackClick)
+    val currentOnImageClick = rememberUpdatedState(onImageClick)
+    val currentOnDiagramClick = rememberUpdatedState(onDiagramClick)
     val stableOnLinkClick: (String) -> Unit = remember {
         { url: String -> currentOnLinkClick.value?.invoke(url) }
     }
@@ -118,6 +133,12 @@ internal fun ProvideRendererContext(
     }
     val stableOnFootnoteBackClick: (String) -> Unit = remember {
         { label: String -> currentOnFootnoteBackClick.value?.invoke(label) }
+    }
+    val stableOnImageClick: (MarkdownImageData) -> Unit = remember {
+        { data: MarkdownImageData -> currentOnImageClick.value?.invoke(data) }
+    }
+    val stableOnDiagramClick: (String) -> Unit = remember {
+        { source: String -> currentOnDiagramClick.value?.invoke(source) }
     }
     LaunchedEffect(isStreaming) {
         if (!isStreaming) {
@@ -129,6 +150,9 @@ internal fun ProvideRendererContext(
         LocalOnLinkClick provides stableOnLinkClick,
         LocalOnFootnoteClick provides stableOnFootnoteClick,
         LocalOnFootnoteBackClick provides stableOnFootnoteBackClick,
+        // 未提供回调时保持 local 为 null：下游借此完全跳过 clickable/testTag，DOM 与旧版一致。
+        LocalOnImageClick provides if (onImageClick == null) null else stableOnImageClick,
+        LocalOnDiagramClick provides if (onDiagramClick == null) null else stableOnDiagramClick,
         LocalRendererDocument provides document,
         LocalImageRenderer provides imageContent,
         LocalMarkdownConfig provides config,

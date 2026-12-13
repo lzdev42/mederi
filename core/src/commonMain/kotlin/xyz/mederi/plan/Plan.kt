@@ -21,7 +21,7 @@ enum class VerifyStatus { PASS, PARTIAL, FAIL }
 /**
  * 验证失败的根因轴（2026-09-24 重构，替代旧现象轴 MISSING/PARTIAL/CONTRADICTS/UNREQUESTED）。
  *
- * 判定顺序是硬性的：**先核实现、实现无误再核计划**（见 PromptGuides 的验证纪律）。
+ * 判定顺序是硬性的：**先核实现、实现无误再核计划**（见系统提示词的验证纪律）。
  * - [IMPLEMENTATION]：spec 说得清楚，执行没做到 → 追加补救子任务（converge_plan）后重执行
  * - [PLAN]：实现照 spec 做到了，但计划本身的逻辑/验证方法/预期站不住 → 追加修订
  */

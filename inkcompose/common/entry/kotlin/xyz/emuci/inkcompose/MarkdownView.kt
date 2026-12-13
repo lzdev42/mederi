@@ -15,6 +15,7 @@ import xyz.emuci.latex.renderer.model.LatexConfig
 import xyz.emuci.latex.renderer.model.LatexTheme
 import xyz.emuci.markdown.renderer.Markdown
 import xyz.emuci.markdown.renderer.MarkdownConfig
+import xyz.emuci.markdown.renderer.MarkdownImageData
 import xyz.emuci.markdown.renderer.MarkdownTheme
 import xyz.emuci.markdown.parser.ast.Document
 import xyz.emuci.markdown.parser.ast.FencedCodeBlock
@@ -51,6 +52,8 @@ import xyz.emuci.vtext.VTextView
  * @param latexConfig LaTeX 行为配置(仅 [RenderType.LATEX] 单独渲染时生效;在 Markdown 内的 LaTeX 由 markdownConfig 控制)
  * @param diagramTheme 图表主题（仅 [RenderType.MERMAID] 单独渲染时生效）
  * @param onLinkClick 链接点击回调(仅 Markdown 模式生效)
+ * @param onImageClick 图片点击回调(仅 Markdown 模式生效；null 时不改动图片 DOM)
+ * @param onDiagramClick 结构图点击回调，参数为图表源码(仅 Markdown 模式生效；null 时不改动图表 DOM)
  * @param enableSelection 是否启用文本选择（Markdown/Text/Code 模式）
  * @param selectionMenuActions 完整菜单数组，默认复制和粘贴；空数组不显示菜单
  * @param onPasteRequested 宿主粘贴回调，负责读取剪贴板并写入输入目标；未提供时粘贴禁用
@@ -73,6 +76,8 @@ fun MarkdownView(
     latexConfig: LatexConfig = LatexConfig(),
     diagramTheme: DiagramTheme = DiagramTheme.Default,
     onLinkClick: ((String) -> Unit)? = null,
+    onImageClick: ((MarkdownImageData) -> Unit)? = null,
+    onDiagramClick: ((String) -> Unit)? = null,
     enableSelection: Boolean = true,
     selectionMenuActions: List<SelectionMenuAction> = listOf(SelectionMenuAction.Copy, SelectionMenuAction.Paste),
     enableScrollOverride: Boolean? = null,
@@ -106,6 +111,8 @@ fun MarkdownView(
                     isStreaming = isStreaming,
                     enableScroll = false,
                     enableSelection = enableSelection,
+                    onImageClick = onImageClick,
+                    onDiagramClick = onDiagramClick,
                     selectionMenuActions = selectionMenuActions,
                     onPasteRequested = onPasteRequested,
                 )
@@ -130,6 +137,8 @@ fun MarkdownView(
                         enableScroll = enableScrollOverride,
                         enableSelection = enableSelection,
                         onLinkClick = onLinkClick,
+                        onImageClick = onImageClick,
+                        onDiagramClick = onDiagramClick,
                         selectionMenuActions = selectionMenuActions,
                         onPasteRequested = onPasteRequested,
                     )
@@ -147,6 +156,8 @@ fun MarkdownView(
                             enableScroll = enableScroll,
                             enableSelection = enableSelection,
                             onLinkClick = onLinkClick,
+                            onImageClick = onImageClick,
+                            onDiagramClick = onDiagramClick,
                             selectionMenuActions = selectionMenuActions,
                             onPasteRequested = onPasteRequested,
                         )

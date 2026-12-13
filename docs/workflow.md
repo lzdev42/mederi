@@ -1,5 +1,8 @@
 # 工作流
 
+> ⚠ **已过时（2026-12）**：本文是旧版流程副本，规则一律以仓库根 `AGENTS.md` §5.5/§5.6 为准。
+> 文中「apply_patch 已注销」、`spawn_agent`/`spawn_researcher` 旧工具名、计划落项目 `.mederi/` 工作区等描述均已作废，仅作历史参考。
+>
 > 来源：`docs/sandbox-plan.md`（沙箱）、`AGENTS.md §5.5/§5.6`（执行沙盒与分诊流程）、
 > core 实现（`CommandSandbox` / `PlanApprovalRequester` / `PlanTools` / `SpawnAgentTool`）。
 

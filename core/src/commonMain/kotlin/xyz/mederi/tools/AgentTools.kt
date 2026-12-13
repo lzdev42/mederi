@@ -78,10 +78,12 @@ class AgentTools(
     inner class UpdateTodoTool : SimpleTool<UpdateTodoArgs>(
         argsType = typeToken<UpdateTodoArgs>(),
         name = ToolName.UPDATE_TODO.value,
-        description = "Replace the entire current todo list. One call sets the whole list (passing an empty " +
-            "list clears it); at most one item may be in_progress. Optional structured detail provides " +
-            "working memory for the active item. Use failed status when an item cannot be completed as planned, " +
-            "followed by adding a corrective todo item."
+        description = "Working memory and progress tracker. Replace the entire current todo list. One call sets " +
+            "the whole list (passing an empty list clears it); at most one item may be in_progress. When a todo " +
+            "list exists, work primarily through it: keep your attention on the active in_progress item. Each " +
+            "item has a title and optional structured detail (background, requirement, approach, scope, done, " +
+            "notes, attempts) as working memory for you. Use failed status when an item cannot be completed as " +
+            "planned, followed by adding a corrective todo item. Do not duplicate plan subtask progress in it."
     ) {
         override suspend fun execute(args: UpdateTodoArgs): String {
             if (sessionStore == null) {
@@ -311,10 +313,9 @@ class AgentTools(
         argsType = typeToken<AskUserArgs>(),
         name = ToolName.ASK_USER.value,
         description = "Ask the user one or more questions. Use this when you need clarification, " +
-            "confirmation, or a decision from the user. Supports multiple questions, " +
-            "multiple choice, and multi-select. " +
-            "Each option is a string. Example: " +
-            "{\"questions\":[{\"id\":\"q1\",\"prompt\":\"Which scope?\",\"options\":[\"A. Current session only — matches the workspace view\",\"B. All sessions — supports comparisons\"],\"multiSelect\":false}]}"
+            "confirmation, or a decision from the user. Investigate factual questions yourself; ask the user " +
+            "about decisions. Use concrete choices with a short rationale for each, at most 3 questions per " +
+            "call. Encode each option as a single string containing both the choice and its rationale."
     ) {
         override suspend fun execute(args: AskUserArgs): String {
             if (questionRequester == null) {

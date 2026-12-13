@@ -22,12 +22,6 @@ enum class SubagentAction {
     SPAWN,
     /** 派只读调研子代理（需要 task）。 */
     SPAWN_RESEARCHER,
-    /**
-     * 派 WORKER 子代理自治执行非平凡任务（task 必填 + briefing 可选，免 spec/planId）。
-     * WORKER = 任务级主 agent 化身（助理模式 D3）：自己分析/建计划/拆分/再派 EXECUTOR/RESEARCHER；
-     * 计划免审批（AUTONOMOUS）。WORKER 会话自身的 spawn 面不含本动作（不递归派 WORKER）。
-     */
-    SPAWN_WORKER,
     /** 查询子代理状态（需要 agentId）。 */
     STATUS,
     /** 停止子代理（需要 agentId）。 */
@@ -41,12 +35,11 @@ enum class SubagentAction {
 data class SubagentArgs(
     @LLMDescription("Operation to perform: SPAWN (delegate a self-contained execution task), " +
         "SPAWN_RESEARCHER (delegate a read-only investigation), " +
-        "SPAWN_WORKER (delegate a non-trivial task for autonomous execution — the worker analyzes, " +
-        "plans and dispatches on its own), STATUS/STOP (manage a previously spawned sub-agent).")
+        "STATUS/STOP (manage a previously spawned sub-agent).")
     val action: SubagentAction,
-    @LLMDescription("SPAWN / SPAWN_RESEARCHER / SPAWN_WORKER: task description for the sub-agent.")
+    @LLMDescription("SPAWN / SPAWN_RESEARCHER: task description for the sub-agent.")
     val task: String = "",
-    @LLMDescription("SPAWN / SPAWN_RESEARCHER / SPAWN_WORKER: optional extra context (known constraints, file paths).")
+    @LLMDescription("SPAWN / SPAWN_RESEARCHER: optional extra context (known constraints, file paths).")
     val briefing: String = "",
     @LLMDescription("SPAWN: optional approved plan ID. With subtaskIndex, the sub-agent executes the exact spec stored by generate_spec. Omit for ad-hoc execution (no plan needed).")
     val planId: String = "",
@@ -64,15 +57,13 @@ data class SubagentArgs(
  * - [SubagentAction.SPAWN]：委托 [SpawnAgentTool]（保留全部门禁：spec 必填、原子 IN_PROGRESS、
  *   PLAN_PROGRESS、session 动态模型读）。
  * - [SubagentAction.SPAWN_RESEARCHER]：委托 [SpawnResearcherTool]。
- * - [SubagentAction.SPAWN_WORKER]：委托 [spawnWorker]（[SpawnResearcherTool] 的 WORKER 变体）；
- *   [spawnWorker] 为 null（WORKER 会话装配）时本动作返回 Error——不递归派 WORKER。
  * - [SubagentAction.STATUS] / [SubagentAction.STOP]：委托 [SubagentManager.status] / stop。
  *
  * **无 WAIT**：子代理完成时经 eventBus 终态事件唤醒父 turn（TurnExecutor 合成
  * `<event_message>` 唤起新 turn）。SPAWN 后父 turn 正常结束，用户可继续对话；
  * 子代理完成时自动唤醒，结果摘要随 `<event_message>` 回到父上下文。
  *
- * 仅主代理注册（canSpawn）。返回值：SPAWN/SPAWN_RESEARCHER/SPAWN_WORKER → {agentId,status,modelName}；
+ * 仅主代理注册（canSpawn）。返回值：SPAWN/SPAWN_RESEARCHER → {agentId,status,modelName}；
  * STATUS/STOP → {agentId,status,progress,result,modelId,modelName,reasoningLevel}。
  */
 class SubagentTool(
@@ -81,29 +72,20 @@ class SubagentTool(
     private val manager: SubagentManager,
     /** 父会话 ID：STATUS 拦截轮询与 SPAWN 返回值 runningCount 都按本会话统计。 */
     private val parentSessionId: String,
-    /**
-     * SPAWN_WORKER 委派；null = 本会话无派 WORKER 能力。
-     * WORKER 是助理模式专属的角色（助理会话主代理的任务级化身，能自建计划）；
-     * 主工作会话与 WORKER 自身一律 null——SPAWN_WORKER 动作返回 Error 引导改用
-     * SPAWN / SPAWN_RESEARCHER。工具描述随 null 自动裁掉 SPAWN_WORKER 文案。
-     */
-    private val spawnWorker: SpawnResearcherTool? = null
 ) : SimpleTool<SubagentArgs>(
     argsType = typeToken<SubagentArgs>(),
     name = ToolName.SUBAGENT.value,
-    // SPAWN_WORKER 文案仅在助理会话（spawnWorker != null）出现——主工作代理看不到该能力。
-    description = ("Single tool to delegate and manage asynchronous sub-agents: SPAWN executes a " +
-        "self-contained task (planned spec or ad-hoc), SPAWN_RESEARCHER runs a read-only " +
-        "investigation" +
-        (if (spawnWorker != null)
-            ", SPAWN_WORKER dispatches a non-trivial task (multi-step, code work, or " +
-                "anything needing its own decomposition) to a full autonomous worker that analyzes, " +
-                "plans and executes by itself"
-        else "") +
-        ", and STATUS/STOP query or cancel a spawned sub-agent. " +
+    description = ("Single tool to delegate and manage asynchronous sub-agents. SPAWN: with " +
+        "planId+subtaskIndex the sub-agent executes the exact spec stored by generate_spec — task and " +
+        "briefing only identify the assignment and add NO implementation instructions. Without planId it " +
+        "executes task+briefing (any self-contained work). SPAWN_RESEARCHER runs a read-only " +
+        "investigation with no writes or commands" +
+        ". Delegation is optional and follows a normal cost judgment. Write task/briefing to be " +
+        "self-contained from what you already know: the goal, constraints, relevant file paths and facts, " +
+        "expected output, and completion checks — children do not inherit this conversation or AGENTS.md. " +
+        "STATUS/STOP query or cancel a spawned sub-agent; use STOP for suspected stalls or cancellation. " +
         "All dispatch actions are non-blocking and return an agentId immediately while the " +
-        "sub-agent runs in the background. $DISPATCH_END_TURN_GUIDANCE " +
-        "Use STOP to cancel a sub-agent if it seems stuck.")
+        "sub-agent runs in the background. $DISPATCH_END_TURN_GUIDANCE")
 ) {
     override suspend fun execute(args: SubagentArgs): String = when (args.action) {
         SubagentAction.SPAWN -> appendSpawnGuidance(
@@ -116,10 +98,6 @@ class SubagentTool(
                 SpawnResearcherArgs(task = args.task, briefing = args.briefing)
             )
         )
-        SubagentAction.SPAWN_WORKER ->
-            spawnWorker?.let { appendSpawnGuidance(it.execute(SpawnResearcherArgs(task = args.task, briefing = args.briefing))) }
-                ?: "Error: SPAWN_WORKER is not available in this session — the worker role belongs to " +
-                    "assistant mode. Use SPAWN (executor) or SPAWN_RESEARCHER (researcher) instead."
         SubagentAction.STATUS ->
             if (args.agentId.isBlank()) "Error: STATUS requires agentId (from a previous SPAWN)."
             // 轮询拦截：本会话仍有 RUNNING 子代理时，不返回实际状态——引导父代理结束 turn 等自动唤醒

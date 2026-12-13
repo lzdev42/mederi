@@ -81,8 +81,7 @@ class SessionSubagentConfigTest {
             assertFailsWith<MederiValidationException> { manager.set(role, SubagentModelConfig(), "a") }
             assertFailsWith<MederiValidationException> { manager.clear(role, "a") }
         }
-        // WORKER 于助理模式 D3 起支持会话级覆盖（sessionRole），故出现在列表里
-        assertEquals(setOf(SubagentRole.EXECUTOR, SubagentRole.RESEARCHER, SubagentRole.WORKER), manager.list("a").keys)
+        assertEquals(setOf(SubagentRole.EXECUTOR, SubagentRole.RESEARCHER), manager.list("a").keys)
         assertTrue(sessions.get("a")!!.subagentConfigs.isEmpty())
     }
 

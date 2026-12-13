@@ -76,7 +76,6 @@ class SubagentConfigApiImpl(
     private fun roleMetadata(role: SubagentRole): Pair<String, String> = when (role) {
         SubagentRole.EXECUTOR -> "执行器 (Executor)" to "负责执行计划中的具体子任务，拥有代码修改与命令执行权限"
         SubagentRole.RESEARCHER -> "研究员 (Researcher)" to "负责只读调研代码库与分析上下文，无写入与命令执行权限"
-        SubagentRole.WORKER -> "工作者 (Worker)" to "任务级自治执行：助理分配非平凡任务后自主分析、计划与拆分，可再派执行器/研究员；计划免审批"
         SubagentRole.BROWSER_OPERATOR ->
             "浏览器操作员 (Operator)" to "浏览器子代理的操作者（手和眼）：导航/点击/输入/滚动/截图，4-phase 循环驱动，负责页面物理操作与感知"
         SubagentRole.BROWSER_BRAIN ->

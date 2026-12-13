@@ -9,6 +9,7 @@ import xyz.emuci.markdown.parser.ast.Paragraph
 import xyz.emuci.markdown.renderer.DefaultMarkdownImage
 import xyz.emuci.markdown.renderer.LocalImageRenderer
 import xyz.emuci.markdown.renderer.LocalMarkdownTheme
+import xyz.emuci.markdown.renderer.LocalOnImageClick
 import xyz.emuci.markdown.renderer.MarkdownImageData
 import xyz.emuci.markdown.renderer.inline.InlineLayoutBlockText
 import xyz.emuci.markdown.renderer.inline.inlineNodesRevision
@@ -109,6 +110,7 @@ internal fun RenderMixedParagraphBlockModel(
 ) {
     val theme = LocalMarkdownTheme.current
     val customRenderer = LocalImageRenderer.current
+    val imageClick = LocalOnImageClick.current
 
     val segments = remember(inlineModel.identity.contentRevision) {
         splitParagraphSegments(inlineModel)
@@ -140,7 +142,10 @@ internal fun RenderMixedParagraphBlockModel(
                     if (customRenderer != null) {
                         customRenderer(imageData, Modifier)
                     } else {
-                        DefaultMarkdownImage(data = imageData)
+                        DefaultMarkdownImage(
+                            data = imageData,
+                            onClick = imageClick?.let { handler -> { handler(imageData) } },
+                        )
                     }
                 }
             }

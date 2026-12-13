@@ -8,68 +8,9 @@ import xyz.mederi.domain.model.AgentMode
 import xyz.mederi.domain.model.SubagentRole
 
 /**
- * 提示词分层拼装与编码纪律验证测试。
- * 验证通用原则与编码原则的 SSOT 拼装逻辑。
+ * 提示词骨架组装验证：工具用法已从静态提示词摘除，按 section/profile 拼装的角色边界仍需锁定。
  */
 class PromptCompositionTest {
-
-    /** 顺序断言统一入口：先断存在再比顺序，杜绝 indexOf 恒真（-1 < 正数）式空断言。 */
-    private fun assertOrdered(prompt: String, message: String, vararg sections: String) {
-        var prev = -1
-        for (section in sections) {
-            val idx = prompt.indexOf(section)
-            assertTrue(idx >= 0, "[$message] 段落缺失: \"$section\"（提示词与测试已漂移，先修漂移再谈顺序）")
-            assertTrue(idx > prev, "[$message] 段落顺序错误: \"$section\" 应在 index $prev 之后，实际 $idx")
-            prev = idx
-        }
-    }
-
-    @Test
-    fun onlyMainAgentPromptsRequireRepliesBeforeToolsAndUpdatesAfterAnnouncedSteps() {
-        val heading = "## Respond before acting"
-        AgentMode.entries.forEach { mode ->
-            val prompt = SystemPrompts.build(mode)
-            assertTrue(prompt.contains(heading))
-            assertTrue(prompt.contains("including one received while working"))
-            assertTrue(prompt.contains("before the next tool call"))
-            assertTrue(prompt.contains("report that outcome before moving on"))
-        }
-        listOf(SubagentRole.EXECUTOR, SubagentRole.RESEARCHER).forEach { role ->
-            assertFalse(SystemPrompts.forSubagent(role).contains(heading))
-        }
-    }
-
-    @Test
-    fun evidenceGuidanceReachesEveryTurnRoleWithoutDuplicatingIt() {
-        val prompts = AgentMode.entries.map { SystemPrompts.build(it) } +
-            listOf(SubagentRole.EXECUTOR, SubagentRole.RESEARCHER).map { SystemPrompts.forSubagent(it) }
-        val guidance = GeneralPrompts.EVIDENCE_AND_CAUSAL_REASONING
-        prompts.forEach { prompt ->
-            val start = prompt.indexOf(guidance)
-            assertTrue(start >= 0, "每个角色都应收到完整证据与因果推理引导")
-            assertEquals(-1, prompt.indexOf(guidance, start + guidance.length), "同一角色不重复挂载引导")
-            if (prompt.contains(GeneralPrompts.PRINCIPLES)) {
-                assertTrue(prompt.indexOf(GeneralPrompts.PRINCIPLES) < start)
-            }
-        }
-    }
-
-    @Test
-    fun mermaidRulesAppearAtMostOncePerPromptOutput() {
-        // SSOT：Mermaid 围栏规范唯一定义在 PromptGuides.MERMAID_GUIDELINES；
-        // 其他段落（如 OUTPUT_FORMAT 的 Delivery Surface）不得复述围栏规则，只做指针引用。
-        // 挂载与否是各配方的自由（EXECUTOR 不挂）；断言的是"挂了就不超过一份"。
-        val keySentence = "info string is exactly `mermaid`"
-        val prompts = AgentMode.entries.map { SystemPrompts.build(it) } +
-            listOf(SubagentRole.EXECUTOR, SubagentRole.RESEARCHER).map { SystemPrompts.forSubagent(it) }
-        prompts.forEach { prompt ->
-            val count = countOccurrences(prompt, keySentence)
-            assertTrue(
-                count <= 1,
-                "Mermaid 围栏规则句 \"$keySentence\" 在单份拼装输出中至多出现 1 次（MERMAID_GUIDELINES 为唯一来源），实际 $count 次"
-            )
-        }
-    }
 
     private fun countOccurrences(text: String, needle: String): Int {
         var count = 0
@@ -82,118 +23,171 @@ class PromptCompositionTest {
     }
 
     @Test
-    fun codeChangeTasksRequireSystematicReportArtifactWithScreenshots() {
-        // 代码改动任务完成 → 必须产出系统性汇报 artifact（reader 可打开），chat 只留简短结论
+    fun onlyMainAgentPromptsCarryCollaborationWorkflow() {
+        val heading = "# How You Work"
         AgentMode.entries.forEach { mode ->
             val prompt = SystemPrompts.build(mode)
-            assertTrue(
-                prompt.contains("## Systematic task report (code changes)"),
-                "主代理提示词应要求代码改动任务产出系统性汇报 artifact"
-            )
-            assertTrue(
-                prompt.contains("reader-openable"),
-                "系统性汇报必须是 reader 可打开的 artifact"
-            )
-            assertTrue(
-                prompt.contains("the delivery unit is chat text plus the systematic report artifact"),
-                "代码改动任务的交付单元 = chat 简短结论 + 系统性汇报 artifact"
-            )
-            assertTrue(
-                prompt.contains("collapsible work record"),
-                "汇报 artifact 属交付内容，不算可折叠工作记录（解 self-contained 冲突）"
-            )
-            assertTrue(
-                prompt.contains("expected vs observed value"),
-                "汇报须含期望值 vs 实际观察值的验证证据"
-            )
-            assertTrue(
-                prompt.contains("when the change involves UI and the target project can capture screenshots via test"),
-                "UI 截图规则应保留在系统性汇报要求中"
-            )
-            assertTrue(prompt.contains("why if they cannot be produced"), "截图无法产出须说明原因")
+            assertTrue(prompt.contains(heading))
+            assertTrue(prompt.contains("Restate your understanding in one or two sentences"))
+            assertTrue(prompt.contains("Discussion is the confirmation"))
+            assertTrue(prompt.contains("After execution, report in business language"))
         }
-        val executor = SystemPrompts.forSubagent(SubagentRole.EXECUTOR)
-        assertTrue(
-            executor.contains("the change involves UI and\nthe project can capture screenshots via test code"),
-            "EXECUTOR 汇报行应要求 UI 改动附带截图"
-        )
-        assertTrue(
-            executor.contains("exempt from the plan path's no-test rule"),
-            "截图要求须显式豁免计划路径的 no-test 禁令，解规则冲突"
-        )
+        listOf(SubagentRole.EXECUTOR, SubagentRole.RESEARCHER).forEach { role ->
+            assertFalse(SystemPrompts.forSubagent(role).contains(heading))
+        }
     }
 
     @Test
-    fun everyMainModeIncludesPlanApproachAndPreDispatchReview() {
-        AgentMode.entries.forEach { mode ->
-            val prompt = SystemPrompts.build(mode)
-            assertTrue(prompt.contains(PromptGuides.PLAN_OVERVIEW_GUIDE))
-            assertTrue(prompt.contains(PromptGuides.PLAN_APPENDIX_GUIDE))
-            assertTrue(prompt.contains(PromptGuides.SPEC_WRITING_GUIDE))
-            // "Mandatory pre-dispatch self-check" 段已随 a641663d 的 SPEC_WRITING_GUIDE 精简移除；
-            // 现行 spec 纪律锚点 = SPEC_WRITING_GUIDE 在 Plan Loop 步骤（含 generate_spec）之前。
-            assertOrdered(
-                prompt, "main prompt",
-                "# Spec Writing Guide — software Plan Loop only", "# Plan Loop — complex software development only"
+    fun evidenceGuidanceReachesReasoningRolesWithoutDuplicatingIt() {
+        val prompts = AgentMode.entries.map { SystemPrompts.build(it) } +
+            listOf(SubagentRole.EXECUTOR, SubagentRole.RESEARCHER).map { SystemPrompts.forSubagent(it) }
+        val anchor = "Support causal claims with inspected code"
+        prompts.forEach { prompt ->
+            assertEquals(1, countOccurrences(prompt, anchor), "每个推理角色都应收到一份证据与因果推理引导")
+        }
+    }
+
+    @Test
+    fun mermaidRulesAppearAtMostOncePerPromptOutput() {
+        // 渲染规则收敛到主代理骨架的 RENDERING 三行，其他段落不得重复。
+        val keySentence = "info string is exactly `mermaid`"
+        val prompts = AgentMode.entries.map { SystemPrompts.build(it) } +
+            listOf(SubagentRole.EXECUTOR, SubagentRole.RESEARCHER).map { SystemPrompts.forSubagent(it) }
+        prompts.forEach { prompt ->
+            assertTrue(
+                countOccurrences(prompt, keySentence) <= 1,
+                "Mermaid 围栏规则句在单份拼装输出中至多出现 1 次，实际 ${countOccurrences(prompt, keySentence)} 次"
             )
         }
     }
 
     @Test
-    fun allTurnRolesGroupReadyOperationsAndOnlyMainAgentsGroupPlanCalls() {
-        val mainPrompts = AgentMode.entries.map { SystemPrompts.build(it) }
+    fun mainSkeletonDoesNotMandateSystematicReportsButKeepsArtifactEnvelope() {
+        AgentMode.entries.forEach { mode ->
+            val prompt = SystemPrompts.build(mode)
+            assertFalse(prompt.contains("Systematic task report"))
+            assertFalse(prompt.contains("reader-openable"))
+            assertFalse(prompt.contains("the delivery unit is chat text plus the systematic report artifact"))
+            assertFalse(prompt.contains("collapsible work record"))
+            assertFalse(prompt.contains("expected vs observed value"))
+            assertTrue(prompt.contains("<mederi artifact title="), "长文档信封语法须迁入 COMMUNICATION")
+            assertTrue(prompt.contains("</mederi artifact>"))
+        }
+        val executor = SystemPrompts.forSubagent(SubagentRole.EXECUTOR).replace(Regex("\\s+"), " ")
+        assertTrue(
+            executor.contains("smoke-level only"),
+            "EXECUTOR 测试边界 = 冒烟级（能跑通不报错），不负责测试/验收"
+        )
+        assertTrue(
+            executor.contains("the parent verifies independently and does not trust claimed success"),
+            "EXECUTOR 须知：验收由父代理独立执行，不信任声称的成功"
+        )
+        assertFalse(
+            executor.contains("run the screenshot facility"),
+            "截图不是子代理职责，不得要求子代理跑截图设施"
+        )
+        AgentMode.entries.forEach { mode ->
+            val main = SystemPrompts.build(mode).replace(Regex("\\s+"), " ")
+            assertTrue(
+                main.contains("deliver the screenshots to the user") &&
+                    main.contains("directly in chat for changes that did not go through a plan"),
+                "主代理截图交付：未走计划的改动直接在对话里发，写报告时随报告"
+            )
+            assertTrue(
+                main.contains("omit them without explanation"),
+                "主代理不能截图时省略即可，不要求说明原因"
+            )
+            assertTrue(
+                main.contains("a subagent's report is a claim, not acceptance"),
+                "主代理不信任子代理结果：报告是声称，不是验收"
+            )
+            assertTrue(
+                main.contains("record success only from your own machine evidence"),
+                "验收只认主代理自己跑出的机器证据"
+            )
+            assertTrue(
+                main.contains("Screenshots:") &&
+                    main.contains("900x600") &&
+                    main.contains("gallery paragraph"),
+                "RENDERING 须承载截图排版（一段一图/显式尺寸/图集），对话与报告通用"
+            )
+            assertFalse(
+                main.contains("state why if they cannot be produced"),
+                "不得再要求为无法截图说明原因"
+            )
+        }
+    }
+
+    @Test
+    fun everyMainModeDeclaresItsApprovalPolicy() {
+        AgentMode.entries.forEach { mode ->
+            val prompt = SystemPrompts.build(mode)
+            assertTrue(prompt.contains("# Current Configuration"))
+            assertEquals(
+                mode == AgentMode.AUTONOMOUS,
+                prompt.contains("auto-approved"),
+                "只有 AUTONOMOUS 变体声明 auto-approved"
+            )
+        }
+        assertTrue(SystemPrompts.build(AgentMode.APPROVAL).contains("plans you create wait for user approval"))
+        assertTrue(SystemPrompts.build(AgentMode.AUTONOMOUS).contains("plans you create are auto-approved"))
+    }
+
+    @Test
+    fun explorationGuidanceIsWriterAware() {
         val subagentPrompts = listOf(SubagentRole.EXECUTOR, SubagentRole.RESEARCHER).map { SystemPrompts.forSubagent(it) }
-        (mainPrompts + subagentPrompts).forEach { prompt ->
+        subagentPrompts.forEach { prompt ->
             assertTrue(prompt.contains("put them in one batch and reason over the results"))
         }
-        // 写者专属操作纪律（普通并行调用/bash 合并）只挂可写角色；RESEARCHER 只读不挂
-        val writerPrompts = mainPrompts + listOf(SystemPrompts.forSubagent(SubagentRole.EXECUTOR))
-        writerPrompts.forEach { prompt ->
-            assertTrue(prompt.contains("Use ordinary parallel tool calls in the same response"))
-            assertTrue(prompt.contains("successful results and revisit only what is missing"))
-        }
+        val writerPrompt = SystemPrompts.forSubagent(SubagentRole.EXECUTOR)
+        assertTrue(writerPrompt.contains("Use ordinary parallel tool calls in the same response"))
+        assertTrue(writerPrompt.contains("successful results and revisit only what is missing"))
         val researcherPrompt = SystemPrompts.forSubagent(SubagentRole.RESEARCHER)
         assertFalse(researcherPrompt.contains("Use ordinary parallel tool calls in the same response"), "研究者无写工具，不应挂写者专属操作段")
         assertFalse(researcherPrompt.contains("one bash call"), "研究者无 shell，不应含 bash 合并调用指导")
         assertFalse(researcherPrompt.contains("Writing-capable agents must"), "研究者不承担地图维护义务段")
-        mainPrompts.forEach { prompt ->
-            assertTrue(prompt.contains("independent generate_spec calls together in one response"))
-            assertTrue(prompt.contains("Send write_plan alone and wait for specs"))
-        }
-        subagentPrompts.forEach { prompt ->
-            assertFalse(prompt.contains(PromptGuides.PLAN_TOOL_GUIDE))
+        AgentMode.entries.map { SystemPrompts.build(it) }.forEach { prompt ->
+            assertFalse(prompt.contains("put them in one batch and reason over the results"), "主代理骨架不再挂载探索策略")
+            assertFalse(prompt.contains("Use ordinary parallel tool calls in the same response"))
         }
     }
 
     @Test
-    fun requestCountPolicyReplacesSelectiveReadsForEveryTurnRole() {
+    fun requestCountPolicyAppliesToSubagentExplorationOnly() {
         for (enabled in listOf(false, true)) {
-            val prompts = AgentMode.entries.map { SystemPrompts.build(it, enabled) } +
-                listOf(SubagentRole.EXECUTOR, SubagentRole.RESEARCHER).map { SystemPrompts.forSubagent(it, enabled) }
-            prompts.forEach { prompt ->
-                assertEquals(enabled, prompt.contains("billing is dominated by request count"))
-                assertEquals(enabled, prompt.contains("Economize on requests, not on tokens"))
-                assertEquals(enabled, prompt.contains("Read together all files you can already locate"))
-                assertEquals(!enabled, prompt.contains("Use the project map and targeted searches to pick files and line ranges"))
-            }
-            // 写者专属段（含后台命令纪律）只挂可写角色；RESEARCHER 只读不挂
-            val writerPrompts = AgentMode.entries.map { SystemPrompts.build(it, enabled) } +
-                listOf(SystemPrompts.forSubagent(SubagentRole.EXECUTOR, enabled))
-            writerPrompts.forEach { prompt ->
-                assertTrue(prompt.contains("Keep background commands, overlapping writes, and dependencies out"))
+            listOf(SubagentRole.EXECUTOR, SubagentRole.RESEARCHER).map { SystemPrompts.forSubagent(it, enabled) }
+                .forEach { prompt ->
+                    assertEquals(enabled, prompt.contains("billing is dominated by request count"))
+                    assertEquals(enabled, prompt.contains("Economize on requests, not on tokens"))
+                    assertEquals(enabled, prompt.contains("Read together all files you can already locate"))
+                    assertEquals(!enabled, prompt.contains("Use the project map and targeted searches to pick files and line ranges"))
+                }
+            assertTrue(
+                SystemPrompts.forSubagent(SubagentRole.EXECUTOR, enabled)
+                    .contains("Keep background commands, overlapping writes, and dependencies out")
+            )
+            AgentMode.entries.map { SystemPrompts.build(it, enabled) }.forEach { prompt ->
+                assertFalse(prompt.contains("billing is dominated by request count"), "模式开关不再影响主代理骨架")
+                assertFalse(prompt.contains("Use the project map and targeted searches to pick files and line ranges"))
             }
         }
     }
 
     @Test
-    fun mainAgent_containsGeneralAndCodingPrinciples() {
+    fun mainAgent_containsSkeletonSections() {
         val prompt = SystemPrompts.build(AgentMode.APPROVAL)
-        assertTrue(prompt.contains("# General Principles"), "主代理应包含通用原则")
-        assertTrue(prompt.contains("# Coding Principles"), "主代理应包含编码原则")
-        assertTrue(prompt.contains("Fix root causes, never suppress symptoms"), "主代理应强化根因解决，严禁掩耳盗铃")
-        assertTrue(prompt.contains("Minimal surgical edits"), "主代理应包含最小化修改原则")
-        assertTrue(prompt.contains("# Input Verification"), "主代理应包含输入验证原则")
-        assertTrue(prompt.contains("do not correct"), "主代理应包含证据门槛——无证据不纠正")
+        assertTrue(prompt.contains("Mederi provides tools, conversation history, project rules, and task management."))
+        assertTrue(prompt.contains("Fix root causes, not symptoms"))
+        assertTrue(prompt.contains("Support causal claims with inspected code"))
+        assertTrue(prompt.contains("Before answering, think about what the user actually needs right now"))
+        assertTrue(prompt.contains("Explanations the user can see are written at the business level"))
+        assertTrue(prompt.contains("# How You Work"))
+        assertTrue(prompt.contains("# Rendering"))
+        assertTrue(prompt.contains("# Safety"))
+        assertFalse(prompt.contains("# Tool Guidelines"), "工具用法由工具描述承载")
+        assertFalse(prompt.contains("# Coding Principles"))
+        assertFalse(prompt.contains("# General Principles"))
+        assertFalse(prompt.contains("# Discussion & Execution"))
     }
 
     @Test
@@ -215,16 +209,21 @@ class PromptCompositionTest {
         assertTrue(prompt.contains("do not apply plan-only", ignoreCase = true))
         // 计划执行器不得自行发现编译命令——适用的命令由 spec 指定
         assertTrue(prompt.contains("do NOT discover or select a build command"), "Executor 不得自行发现编译命令")
-        assertFalse(prompt.contains("# General Principles"), "Executor 不应包含通用原则（主代理的）")
-        assertFalse(prompt.contains("# Coding Principles"), "Executor 不应包含编码原则（主代理的）")
+        assertFalse(prompt.contains("apply_patch"), "编辑器用法从提示词摘除，由工具描述承载")
         assertFalse(prompt.contains("do NOT transcribe"), "Executor 不应包含旧 spec 转录约束")
     }
 
     @Test
-    fun researcher_containsGeneralPrinciplesOnly() {
+    fun researcher_hasReadOnlyResearchSkeleton() {
         val prompt = SystemPrompts.forSubagent(SubagentRole.RESEARCHER)
-        assertTrue(prompt.contains("# General Principles"), "Researcher 应包含通用原则")
-        assertFalse(prompt.contains("# Coding Principles"), "只读 Researcher 不应包含编码原则")
-        assertFalse(prompt.contains("Minimal surgical edits"), "只读 Researcher 不应包含修改代码原则")
+        assertTrue(prompt.contains("Role: RESEARCH SUBAGENT"))
+        assertTrue(prompt.contains("# Research Assignment"))
+        assertTrue(prompt.contains("# Research Discipline"))
+        assertTrue(prompt.contains("Support causal claims with inspected code"))
+        assertTrue(prompt.contains("Return a concise Markdown report"))
+        assertFalse(prompt.contains("# Delivery Surface"))
+        assertFalse(prompt.contains("# Tool Guidelines"))
+        assertFalse(prompt.contains("# Coding Principles"))
+        assertFalse(prompt.contains("checkCommand"))
     }
 }

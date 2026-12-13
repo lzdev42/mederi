@@ -46,13 +46,20 @@ class ApplyPatchRegistrationTest {
 
     @Test
     fun mainAndExecutorLearnActualCallEnvelopeAndFailureRecovery() {
+        // 用法已从系统提示词迁移到 apply_patch 工具描述：描述必须教会信封与失败恢复。
+        val description = registry().getTool(ToolName.APPLY_PATCH.value).descriptor.description
+        assertTrue(description.contains("*** Begin Patch"))
+        assertTrue(description.contains("*** End Patch"))
+        assertTrue(description.contains("FREEFORM takes raw patch"))
+        assertTrue(description.contains("JSON object with a patch string"))
+        assertTrue(description.contains("re-read the reported file and correct the patch"))
+        assertTrue(description.contains("rollback/remaining changes before retrying"))
+        assertTrue(description.contains("never write the same paths concurrently"))
+
         val prompts = AgentMode.entries.map { SystemPrompts.build(it) } +
             SystemPrompts.forSubagent(SubagentRole.EXECUTOR)
         prompts.forEach {
-            assertTrue(it.contains("apply_patch:"))
-            assertTrue(it.contains("FREEFORM takes raw patch"))
-            assertTrue(it.contains("JSON object with a patch string"))
-            assertTrue(it.contains("remaining changes before retrying"))
+            assertFalse(it.contains("apply_patch:"))
         }
         assertFalse(SystemPrompts.forSubagent(SubagentRole.RESEARCHER).contains("apply_patch:"))
     }

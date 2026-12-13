@@ -42,9 +42,7 @@ import xyz.mederi.debug.ErrorSeverity
 import xyz.mederi.debug.StreamCloseDiagnostics
 import xyz.mederi.debug.StreamTimingLog
 import xyz.mederi.debug.StreamTrace
-import xyz.mederi.domain.model.AgentCapabilities
 import xyz.mederi.mcp.engine.McpConnector
-import xyz.mederi.mcp.engine.McpSession
 import xyz.mederi.provider.infrastructure.koog.retry.RetryableLLMClient
 import xyz.mederi.provider.infrastructure.koog.retry.resolveProviderRetrySettings
 import xyz.mederi.provider.infrastructure.koog.sanitize.MederiOpenAILLMClient
@@ -86,6 +84,7 @@ import xyz.mederi.store.ModelRequestStore
 import xyz.mederi.store.SessionStore
 import xyz.mederi.skills.SkillManager
 import xyz.mederi.tools.CustomToolRegistry
+import xyz.mederi.tools.McpLazyTools
 import xyz.mederi.tools.ToolFactory
 import xyz.mederi.tools.diff.TurnDiffTracker
 import xyz.mederi.tools.subagent.SubagentConfigManager
@@ -708,22 +707,23 @@ class TurnExecutor(
         // 助理主代理（sessionType 由 API 层创建会话时声明，助理模式 D8）用纯聊天委派提示词；
         // 主代理用完整提示词（含工作流段）。
         // 模式切换只读会话声明字段（sessionType），core 不按"属于哪个项目"猜模式（2026-12-09 用户裁定）。
-        // skills 分两层：目录清单按角色读中心化 AgentCapabilities 表（MAIN/RESEARCHER 不自动挂，
-        // EXECUTOR/WORKER/BROWSER 挂）；已激活 skill 的 SKILL.md 正文对所有角色一律注入——
-        // 那是 load_skill 的产出本体，关掉就破坏功能。
+        // skills 目录全员化：主代理 / EXECUTOR / RESEARCHER 一律挂，助理主代理纯聊天面排除；
+        // 已激活 skill 的 SKILL.md 正文对所有角色一律注入——那是 load_skill 的产出本体，关掉就破坏功能。
         val isAssistantMain = subagentRole == null && session.sessionType != SessionType.WORK
+        val isWorkingMain = subagentRole == null && session.sessionType == SessionType.WORK
         val basePrompt = when {
             subagentRole != null -> SystemPrompts.forSubagent(subagentRole, model.optimizeForRequestCount)
             isAssistantMain -> SystemPrompts.forAssistantMain()
             else -> SystemPrompts.build(agentMode, model.optimizeForRequestCount)
         }
-        val capabilities = AgentCapabilities.of(subagentRole)
-        val skillList = if (capabilities.injectSkillCatalog) {
+        val skillList = if (isAssistantMain) {
+            emptyList()
+        } else {
             runCatching { skills?.list() }.getOrElse { e ->
                 DebugLog.error("TurnExec", "加载 skills 列表失败（不阻塞 turn）: ${e.message}", e)
                 null
             }
-        } else emptyList()
+        }
         // 读会话已激活 skill 全文，注入系统提示词（不进对话历史，不参与压缩）；与目录开关无关。
         val activeFullTexts = session.activeSkills.mapNotNull { name ->
             runCatching { skills?.loadFullText(name) }
@@ -731,15 +731,13 @@ class TurnExecutor(
                 .getOrNull()
                 ?.let { name to it }
         }
-        val systemPromptWithSkills = SystemPrompts.withSkillsAndActive(
-            basePrompt, skillList.orEmpty(), activeFullTexts,
-            includeCatalog = capabilities.injectSkillCatalog
+        val systemPromptWithSkills = SystemPrompts.withSkillsForRole(
+            basePrompt, skillList.orEmpty(), activeFullTexts, isAssistantMain
         )
         // AGENTS.md 指令链注入（代码级自动读取）：git 根 → 项目目录浅→深。
         // 每轮重建（文件可能被用户/模型改过）；读取失败不阻塞 turn。
-        // 仅主代理（subagentRole == null）注入；子代理（executor/researcher）不注入——
-        // 项目规则由主代理在 spec 中编入。
-        val systemPromptBase = if (subagentRole == null) {
+        // 仅工作主代理注入；助理主代理是纯聊天面，子代理（executor/researcher）由任务/spec 携带约束。
+        val systemPromptBase = if (isWorkingMain) {
             runCatching {
                 SystemPrompts.withProjectRules(
                     systemPromptWithSkills,
@@ -763,13 +761,17 @@ class TurnExecutor(
         // 通道按角色填充（当前仅 EXECUTOR 非空，其余角色 null 不添加内容），且子代理不挂 todo。
         // 两者共用 SystemPrompts.dynamicSuffix 入口，保持"动态段永远在静态骨架之后"的缓存不变量；
         // 谁排在动态段末尾由 composeSystemPrompt 的 planLast 决定（子代理把 Spec 压在最后）。
-        val effectiveActivePlan = if (subagentRole == null) activePlanContent else subagentActivePlan
-        val effectiveActiveTodo = if (subagentRole == null) activeTodoContent else null
+        val effectiveActivePlan = when {
+            subagentRole != null -> subagentActivePlan
+            isWorkingMain -> activePlanContent
+            else -> null
+        }
+        val effectiveActiveTodo = if (isWorkingMain) activeTodoContent else null
         val planTodoSuffix = SystemPrompts.dynamicSuffix(effectiveActivePlan, effectiveActiveTodo)
-        // 看板尾部注入：仅主代理（subagentRole == null）。非 DONE 条目一行摘要 + DONE 计数 footer，
+        // 看板尾部注入：仅工作主代理（助理主代理是纯聊天面）。非 DONE 条目一行摘要 + DONE 计数 footer，
         // 非空才拼；不注入活跃对话/会话列表（活跃对话是给人看的）。生成失败空串不阻塞 turn
         // （AGENTS.md 加载失败不阻塞先例）。
-        val kanbanSuffix = if (subagentRole == null && requirementManager != null) {
+        val kanbanSuffix = if (isWorkingMain && requirementManager != null) {
             val rm = requirementManager
             runCatching { rm.formatOpenKanbanPrompt(session.projectId) }.getOrElse { e ->
                 DebugLog.error("TurnExec", "看板提示词生成失败（不阻塞 turn）: ${e.message}", e)
@@ -778,7 +780,15 @@ class TurnExecutor(
         } else ""
         // 跨会话可见性：每轮从项目计划根重读非终态计划，拼在看板之后、环境之前；
         // 内存模式 planStore == null → 空串（诚实跳过，不伪造项目数据）。
-        val activePlansSuffix = xyz.mederi.prompt.ActivePlansSuffix.forProject(planStore)
+        val activePlansSuffix = if (isWorkingMain) xyz.mederi.prompt.ActivePlansSuffix.forProject(planStore) else ""
+        // MCP 目录段（状态段）：只读 store，不连接、不列工具；主代理 / EXECUTOR / RESEARCHER 注入，助理排除。
+        // 读取失败不阻塞 turn（与 AGENTS.md / 看板同例）。
+        val mcpCatalogServers = runCatching { mcpConnector?.catalog() }
+            .onFailure { e -> DebugLog.error("TurnExec", "加载 MCP 目录失败（不阻塞 turn）: ${e.message}", e) }
+            .getOrNull()
+            .orEmpty()
+            .map { SystemPrompts.McpCatalogEntry(it.name, it.description) }
+        val mcpCatalogSuffix = SystemPrompts.mcpCatalogSuffix(mcpCatalogServers, isAssistantMain)
         val stoppedTasks = backgroundTaskManager.consumeStoppedForSession(sessionId)
         val envSuffix = EnvironmentInfoProvider.build(commandSandbox, projectDirs, stoppedTasks, sandboxSettings, artifactDirectory = artifactDir)
         val systemPrompt = SystemPrompts.composeSystemPrompt(
@@ -787,6 +797,7 @@ class TurnExecutor(
             environment = envSuffix,
             planTodo = planTodoSuffix,
             activePlans = activePlansSuffix,
+            mcpCatalog = mcpCatalogSuffix,
             // 子代理：Spec 是唯一需求来源，排在系统提示词最后；主代理保持 计划/看板/活跃计划 → 环境。
             planLast = subagentRole != null,
         )
@@ -1595,21 +1606,10 @@ class TurnExecutor(
             HistoryStoreChatHistoryProvider(historyStore, diagnostics, toolTimings, includeImages = model.supportsImages)
         )
 
-        var mcpSession: McpSession? = null
+        // MCP 懒加载后端：每 turn 一个实例，连接按需建立并按服务名缓存，finally 统一关闭。
+        // 不再在装配阶段预连所有 MCP server，也不再把 MCP schema 整包并入工具表。
+        val mcpLazyTools = McpLazyTools(mcpConnector)
         try {
-            // 单个 MCP 服务的失败反馈给模型，已建立的连接由 finally 统一关闭。
-            if (AgentCapabilities.of(subagentRole).inheritMcp) {
-                mcpSession = try {
-                    mcpConnector?.openSession()
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    DebugLog.error("TurnExec", "openSession MCP 失败: ${e.message}", e)
-                    null
-                }
-            }
-            val turnSystemPrompt = SystemPrompts.withMcpConnectionFailures(systemPrompt, mcpSession?.connectionFailures.orEmpty())
-
             // 统一经 ApiKeyResolver 解析（显式归属命中→写记忆 / 记忆 / 默认 key 三级兜底；
             // 全无则抛 IllegalStateException，不静默伪装成功）
             val resolvedKey = apiKeyResolver.resolve(provider.id, apiKeyId)
@@ -1694,14 +1694,14 @@ class TurnExecutor(
                 subagentRole = subagentRole,
                 // 助理会话（sessionType 由 API 层创建会话时声明，助理模式 D2）纯聊天工具面：仅 SUBAGENT + ASK_USER。
                 // 模式只读声明字段，core 不按项目归属猜模式（2026-12-09 用户裁定）；
-                // subagentRole!=null（如 WORKER 子代理）必须排除。
+                // subagentRole!=null（子代理）必须排除。
                 isAssistantSession = subagentRole == null && session.sessionType != SessionType.WORK,
                 planApprovalRequester = planApprovalRequester,
                 planStore = planStore,
                 notebook = notebook,
                 commandSandbox = commandSandbox,
                 sessionStore = sessionStore,
-                mcpTools = mcpSession?.tools ?: emptyList(),
+                mcpLazyTools = mcpLazyTools,
                 customTools = customTools,
                 agentsDiscovery = agentsDiscovery,
                 onFileTouched = onFileTouched,
@@ -1730,7 +1730,7 @@ class TurnExecutor(
                 llmClient = llmClient,
                 model = model,
                 reasoningLevel = reasoningLevel,
-                systemPrompt = turnSystemPrompt,
+                systemPrompt = systemPrompt,
                 toolRegistry = toolRegistry,
                 historyProvider = historyProvider,
                 toolTimings = toolTimings,
@@ -1904,12 +1904,10 @@ class TurnExecutor(
             planApprovalRequesters.remove(sessionId)?.cancelAll()
             // 注销会话级 diff 注册（子代理改动合并入口），防止泄漏与跨 turn 误归并
             xyz.mederi.tools.diff.ParentDiffRegistry.unregister(sessionId)
-            if (mcpSession != null) {
-                try {
-                    mcpSession.close()
-                } catch (e: Exception) {
-                    DebugLog.error("TurnExec", "关闭 MCP 连接失败: ${e.message}", e)
-                }
+            try {
+                mcpLazyTools.closeAll()
+            } catch (e: Exception) {
+                DebugLog.error("TurnExec", "关闭按需 MCP 连接失败: ${e.message}", e)
             }
 
         }
@@ -2518,7 +2516,7 @@ class TurnExecutor(
                 appendLine(result)
             }
             // 注意：这里只写状态事实（role/reportPath/summary），不得追加任何指令/警告行——
-            // 指令统一由静态系统提示词承载（PromptGuides.SUBAGENT_REPORT_VERIFICATION），
+            // 指令统一由静态系统提示词承载，
             // 动态注入只挂状态（AGENTS §5.6）。
             append("</event_message>")
         }

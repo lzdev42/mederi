@@ -33,6 +33,7 @@ fun ArAssistantBubble(
     Column(modifier = modifier.fillMaxWidth()) {
         ArMarkdown(
             content = msg.content,
+            isStreaming = msg.isStreaming,
             enableScrollOverride = false
         )
 

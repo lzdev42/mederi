@@ -107,7 +107,7 @@ class FileSystemTools(
     inner class ReadFileTool : SimpleTool<ReadFileArgs>(
         argsType = typeToken<ReadFileArgs>(),
         name = ToolName.READ_FILE.value,
-        description = "Read a local file and return its text content, starting at offset (1-based) up to max_lines lines. Each line is prefixed by its 1-based line number as `<line>: <content>`. The prefix is for reference and is not part of file content. The result reports the returned line range and the next offset when more remain."
+        description = "Read a local file and return its text content, starting at offset (1-based, default 1) up to max_lines lines. max_lines=0 removes the line limit. Each line is prefixed by its 1-based line number as `<line>: <content>`. The prefix is for reference and is not part of file content; do not copy line-number prefixes into edits. The result reports the returned line range and the next offset when more remain — use that next offset to continue a truncated read."
     ) {
         override suspend fun execute(args: ReadFileArgs): String {
             require(args.path.isNotBlank()) {
@@ -150,7 +150,7 @@ class FileSystemTools(
     inner class WriteFileTool : SimpleTool<WriteFileArgs>(
         argsType = typeToken<WriteFileArgs>(),
         name = ToolName.WRITE_FILE.value,
-        description = "Write content to a file, creating it (and parent directories) if absent, overwriting it if present."
+        description = "Write content to a file, creating it (and parent directories) if absent. This creates or overwrites the WHOLE file: the content fully replaces any existing content."
     ) {
         override suspend fun execute(args: WriteFileArgs): String {
             val (file, grant) = resolveForWrite(args.path, mustExist = false, mustBeFile = true, tool = "write_file")
@@ -176,7 +176,7 @@ class FileSystemTools(
     inner class EditFileTool : SimpleTool<EditFileArgs>(
         argsType = typeToken<EditFileArgs>(),
         name = ToolName.EDIT_FILE.value,
-        description = "Replace original text in an existing file. original must be UNIQUE in the file — multiple matches are rejected (provide more context). replace_all=true replaces every occurrence."
+        description = "Replace original text in an existing file. original must match exactly and must be UNIQUE in the file — multiple matches are rejected, so add surrounding context for ambiguous matches. replace_all=true replaces every occurrence."
     ) {
         override suspend fun execute(args: EditFileArgs): String {
             validate(args.original.isNotEmpty()) { "original must not be empty" }
@@ -331,7 +331,7 @@ class FileSystemTools(
     inner class ListDirectoryTool : SimpleTool<ListDirectoryArgs>(
         argsType = typeToken<ListDirectoryArgs>(),
         name = ToolName.LIST_DIRECTORY.value,
-        description = "List files and subdirectories in a directory. Empty path = project root."
+        description = "List files and subdirectories in a directory, absolute or relative to the project root. An empty path lists the project root."
     ) {
         override suspend fun execute(args: ListDirectoryArgs): String {
             val dirPath = if (args.path.isBlank()) allowedDirectories.first() else args.path

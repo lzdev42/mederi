@@ -49,6 +49,8 @@ import xyz.emuci.markdown.runtime.MarkdownDirectivePipeline
  * @param footer Markdown 内容后方插槽，会和正文处于同一滚动容器中
  * @param imageContent 自定义图片渲染组件，null 则使用默认占位渲染
  * @param onLinkClick 链接点击回调
+ * @param onImageClick 图片点击回调；null 时不给图片附加点击行为（默认）
+ * @param onDiagramClick 结构图点击回调，参数为图表源码；null 时不给图表附加点击行为（默认）
  * @param directivePlugins Markdown 指令插件列表，用于接入输入转换器和 directive 自定义渲染器
  */
 @Composable
@@ -66,6 +68,8 @@ fun Markdown(
     footer: (@Composable () -> Unit)? = null,
     imageContent: MarkdownImageRenderer? = null,
     onLinkClick: ((String) -> Unit)? = null,
+    onImageClick: ((MarkdownImageData) -> Unit)? = null,
+    onDiagramClick: ((String) -> Unit)? = null,
     directivePlugins: List<MarkdownDirectivePlugin> = emptyList(),
     selectionMenuActions: List<SelectionMenuAction> = listOf(SelectionMenuAction.Copy, SelectionMenuAction.Paste),
     onPasteRequested: (() -> Unit)? = null,
@@ -97,6 +101,8 @@ fun Markdown(
             footer = footer,
             imageContent = imageContent,
             onLinkClick = onLinkClick,
+            onImageClick = onImageClick,
+            onDiagramClick = onDiagramClick,
             directiveRegistry = directiveRegistry,
             selectionMenuActions = selectionMenuActions,
             onPasteRequested = onPasteRequested,
@@ -118,6 +124,8 @@ fun Markdown(
  * @param footer Markdown 内容后方插槽，会和正文处于同一滚动容器中
  * @param imageContent 自定义图片渲染组件，null 则使用默认占位渲染
  * @param onLinkClick 链接点击回调
+ * @param onImageClick 图片点击回调；null 时不给图片附加点击行为（默认）
+ * @param onDiagramClick 结构图点击回调，参数为图表源码；null 时不给图表附加点击行为（默认）
  * @param directivePlugins Markdown 指令插件列表，用于接入 directive 自定义渲染器
  */
 @Composable
@@ -135,6 +143,8 @@ fun Markdown(
     footer: (@Composable () -> Unit)? = null,
     imageContent: MarkdownImageRenderer? = null,
     onLinkClick: ((String) -> Unit)? = null,
+    onImageClick: ((MarkdownImageData) -> Unit)? = null,
+    onDiagramClick: ((String) -> Unit)? = null,
     directivePlugins: List<MarkdownDirectivePlugin> = emptyList(),
     selectionMenuActions: List<SelectionMenuAction> = listOf(SelectionMenuAction.Copy, SelectionMenuAction.Paste),
     onPasteRequested: (() -> Unit)? = null,
@@ -154,6 +164,8 @@ fun Markdown(
         footer = footer,
         imageContent = imageContent,
         onLinkClick = onLinkClick,
+        onImageClick = onImageClick,
+        onDiagramClick = onDiagramClick,
         directiveRegistry = directiveRegistry,
         selectionMenuActions = selectionMenuActions,
         onPasteRequested = onPasteRequested,

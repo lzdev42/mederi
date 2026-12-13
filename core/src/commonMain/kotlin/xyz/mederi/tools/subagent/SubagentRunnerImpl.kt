@@ -43,8 +43,8 @@ import java.util.UUID
  *
  * 在内存中创建临时 Session 和 HistoryStore，使用独立的 [TurnExecutor] 运行单 turn。
  * 子 Agent 使用 AUTONOMOUS agentMode。
- * 子 Agent 是否继承 MCP / skills 由中心化 [xyz.mederi.domain.model.AgentCapabilities] 表
- * 决定（runTurn 内部据此开关），本类只负责把父级注入的 [mcpConnector] / [skills] 传递下去。
+ * MCP / skills 对所有工作角色一律可用（懒加载 + 目录清单），本类只负责把父级注入的
+ * [mcpConnector] / [skills] 传递下去。
  * 所有异常都在内部 catch 并转换为错误信息字符串返回，不会抛到父 Agent。
  */
 class SubagentRunnerImpl(
@@ -66,7 +66,7 @@ class SubagentRunnerImpl(
     private val modelRequestStore: ModelRequestStore = InMemoryModelRequestStore(),
     private val usageEventBus: MutableSharedFlow<MederiEvent>? = null,
     private val usageOwnerSessionId: String? = null,
-    /** 软件工作目录下的项目数据根，转交子代理 TurnExecutor / WORKER 的 PlanStore。 */
+    /** 软件工作目录下的项目数据根，转交子代理 TurnExecutor 的 PlanStore。 */
     private val projectsDir: java.io.File? = null,
     /** 父级注入的 artifact 物化器：报告全文提取后才调用，子代理自己的 TurnExecutor 不重复挂。 */
     private val artifactMaterializer: ArtifactMaterializer? = null,
@@ -149,23 +149,12 @@ class SubagentRunnerImpl(
             projectsDir = projectsDir,
         )
 
-        // WORKER 计划落隐藏项目（助理模式 D6b）：WORKER 可能自建计划再派 EXECUTOR，
-        // 报告/touched files 以隐藏项目 id 对应的计划根为准（与 WORKER 自身 TurnExecutor
-        // 用的 PlanStore 一致）；未注入 projectsDir 时回落传入 planStore。
-        val effectivePlanStore = if (role == SubagentRole.WORKER && projectsDir != null) {
-            PlanStore(
-                ProjectManager.ASSISTANT_PROJECT_ID,
-                xyz.mederi.config.MederiPaths.projectPlansRoot(projectsDir, ProjectManager.ASSISTANT_PROJECT_ID)
-            )
-        } else planStore
-
         // 统一子代理 `# Active Plan` 通道：所有角色经同一分发函数按角色填充（当前仅 EXECUTOR 非空）。
         // 挂载于系统提示词（压缩中原样保留），首条 User 消息只发简洁触发句。
         val subagentActivePlan = buildSubagentActivePlan(role, task, briefing, plan)
 
         val inputText = when (role) {
             SubagentRole.EXECUTOR -> buildExecutorInput(task, briefing, plan)
-            SubagentRole.WORKER -> buildWorkerInput(task, briefing)
             SubagentRole.RESEARCHER -> buildResearcherInput(task, briefing)
             SubagentRole.BROWSER_OPERATOR,
             SubagentRole.BROWSER_BRAIN ->
@@ -211,7 +200,7 @@ class SubagentRunnerImpl(
                     // 继承父 Agent 选定 key：子代理与父代理同供应商，用同一把 key
                     apiKeyId = apiKeyId
                 ),
-                // 子代理标记：切换系统提示词与能力表（AgentCapabilities），工具集按角色裁剪
+                // 子代理标记：切换系统提示词，工具集按角色裁剪
                 subagentRole = role,
                 // 统一 `# Active Plan` 通道：按角色填充（当前仅 EXECUTOR 非空），挂到系统提示词
                 subagentActivePlan = subagentActivePlan
@@ -245,7 +234,7 @@ class SubagentRunnerImpl(
                 ?: "[subagent completed with no response]"
             // 落盘报告：有 planId+planStore 时写盘并返回摘要+路径（减少父上下文 token），
             // 否则全文回灌（无 plan 上下文的 researcher 保持原行为）。
-            val report = persistReportAndReturnSummary(fullText, role, planId, executorSubtaskIndex, effectivePlanStore)
+            val report = persistReportAndReturnSummary(fullText, role, planId, executorSubtaskIndex, planStore)
             // 顺序不变量：先用完整正文落报告/生成返回摘要，再摘 artifact。
             // 子代理自己的 TurnExecutor 不挂 materializer，避免父报告拿到 DocumentRef 而非正文。
             val artifactProjectId = projectId.takeIf { it.isNotBlank() }
@@ -279,9 +268,9 @@ class SubagentRunnerImpl(
                 executionJob.cancelAndJoin()
             }
             // 无论成功/失败/取消，都把已写入的文件清单 flush 回 PlanStore——agent 丢失后父代理可据此恢复/查越界。
-            if (planId != null && executorSubtaskIndex != null && effectivePlanStore != null && touchedFiles.isNotEmpty()) {
+            if (planId != null && executorSubtaskIndex != null && planStore != null && touchedFiles.isNotEmpty()) {
                 val files = touchedFiles.toList()
-                effectivePlanStore.updatePlan(planId) { p ->
+                planStore.updatePlan(planId) { p ->
                     p.copy(subtasks = p.subtasks.map { st ->
                         if (st.index == executorSubtaskIndex) st.copy(executorTouchedFiles = (st.executorTouchedFiles + files).distinct())
                         else st
@@ -339,9 +328,6 @@ class SubagentRunnerImpl(
                     append(fullText.take(800))
                 }
             }
-            // WORKER：自治任务的最终汇报——向助理（父）回报结果与证据，全文回灌（父上下文用）。
-            // WORKER 不自带 planId（ad-hoc 派工），其自建的计划产物已落在隐藏项目 planStore。
-            SubagentRole.WORKER -> fullText
             SubagentRole.BROWSER_OPERATOR, SubagentRole.BROWSER_BRAIN -> fullText
         }
     }
@@ -352,7 +338,7 @@ class SubagentRunnerImpl(
          * （SubagentRunnerImpl → TurnExecutor → SystemPrompts.dynamicSuffix）。
          *
          * 当前仅 EXECUTOR 把 Task / Briefing（如有）/ Spec 组装成 `# Active Plan` 段内容；
-         * 其余角色（RESEARCHER / WORKER / BROWSER_*）一律返回 null——不添加任何内容，
+         * 其余角色（RESEARCHER / BROWSER_*）一律返回 null——不添加任何内容，
          * 但仍走同一通道（`subagentActivePlan = null`）。后续扩展只需在对应角色分支补内容。
          */
         internal fun buildSubagentActivePlan(
@@ -363,7 +349,6 @@ class SubagentRunnerImpl(
         ): String? = when (role) {
             SubagentRole.EXECUTOR -> buildExecutorActivePlan(task, briefing, spec)
             SubagentRole.RESEARCHER,
-            SubagentRole.WORKER,
             SubagentRole.BROWSER_OPERATOR,
             SubagentRole.BROWSER_BRAIN -> null
         }
@@ -399,23 +384,6 @@ class SubagentRunnerImpl(
             } else {
                 // Ad-hoc 路径：Task/Briefing 挂在 # Active Plan，无 Spec
                 "Execute the assigned task following the Task and Briefing (if provided) under # Active Plan."
-            }
-        }
-
-        /**
-         * 组装 WORKER 输入文本（纯函数，供实际派工与测试共用）。
-         *
-         * task 原文 + 助理 briefing + 一句自治执行上下文。WORKER 的自治执行细节（自己分析、
-         * 建不建计划、派谁干、计划免审批、回报证据）全部在系统提示词
-         * [xyz.mederi.prompt.SystemPrompts.forSubagent] 的 WORKER 分支中，此处不重复——避免两处漂移。
-         */
-        internal fun buildWorkerInput(task: String, briefing: String?): String {
-            return buildString {
-                append(task)
-                if (!briefing.isNullOrBlank()) {
-                    append("\n\nAdditional info from the assistant:\n")
-                    append(briefing)
-                }
             }
         }
 

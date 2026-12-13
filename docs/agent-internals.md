@@ -27,8 +27,7 @@
 
 **系统环境注入**：`EnvironmentInfoProvider` 每轮将时间、shell/沙箱和项目目录等环境事实追加到系统提示词动态后缀；用户消息不重复携带整份环境快照。
 
-**提示词拼装**：`core/prompt/SystemPrompts.kt` 是骨架（身份/原则/工具清单/工作流拼接），
-`core/prompt/PromptGuides.kt` 是教程素材库（SANDBOX_USAGE 等）——新主题在此加常量往骨架拼。
+**提示词拼装**：`core/prompt/SystemPrompts.kt` 用 profile × section 注册表拼装协作骨架（身份/诚实/证据/沟通/业务与技术分层/工作流/模式/渲染/安全）；工具用法不在骨架里，由工具描述承载。`PromptGuides`/`GeneralPrompts`/`CodingPrompts` 已退役。
 
 ## 2. 分诊流程的角色与上下文挂载
 
@@ -40,7 +39,10 @@
 | Researcher | 眼睛：只读深度调研，输出完整报告，不做决定、不写文件 | read_file + list_directory（+ MCP 工具） | 一次任务即死 |
 | Executor | 执行已确认任务：计划路径照 spec 执行，5 类 SPEC_FEEDBACK 回报阻塞，适用构建检查由 spec 指定；ad-hoc 路径按 task+briefing 完成任意交付并适当核验，不强套编译/禁测试规则 | 全套（无 plan/spawn/verify/ask_user）+ MCP 工具 + skills 提示词注入 | 一次任务即死 |
 
-> **代理继承策略中心化（硬性）**：主/子代理"是否继承 MCP / 注入 skills"一律读 `AgentCapabilities`（domain/model/AgentCapabilities.kt）这张**唯一表**——`MAIN(false,false)`（2026-12-09 成本裁定：主代理每 turn 不开 MCP 会话、不自动挂 skills 目录清单；`load_skill("?")` 按需发现）/ `EXECUTOR(false,true)`（不继承 MCP：执行器只写代码；保留 skills 目录清单）/ `RESEARCHER(false,false)`（不继承 MCP、不注入目录清单：只读调研）/ `WORKER(true,true)`（助理模式任务级主代理化身）。TurnExecutor 开 MCP 会话、SystemPrompts 注入 skills **目录清单**都只查此表；已激活 skill 的 SKILL.md 正文对所有角色一律注入，**禁止**在别处再写 `subagentRole == EXECUTOR` 之类的散装判断。新增子代理角色 = `SubagentRole` 加值 + `AgentCapabilities` 加行 + `of()` 加分支，其余装配自动生效。
+> **工具面与状态段注入（2026-12 v1 重构后，`AgentCapabilities` 能力表已退役删除）**：不存在"是否继承 MCP / 注入 skills"的中心化布尔表；注入范围由装配点按角色直接判定。
+> - **MCP 懒加载**：工具面仅 `mcp_catalog` / `mcp_call` 两个固定工具（`tools/McpLazyTools.kt`），连接按服务名首用即开、同 turn 复用、turn 末统一关闭，工具 schema 永不并入工具表；`# MCP Servers` 目录段由 `SystemPrompts.mcpCatalogSuffix` 从 store 只读拼装（服务名 + 配置说明，不连接、不列工具），注入工作主代理 / EXECUTOR / RESEARCHER，助理纯聊天面排除。
+> - **skills 目录**：`SystemPrompts.withSkillsForRole` 对全部工作角色（主代理 / EXECUTOR / RESEARCHER）常驻清单，助理排除；已激活 skill 的 SKILL.md 全文对所有角色一律注入（那是 `load_skill` 的产出本体，关掉会破坏功能）。
+> - **AGENTS.md**：仅工作主代理注入，子代理由 task/spec 携带约束。
 
 ### 上下文挂载（防失忆，方案A 2026-09-24）
 

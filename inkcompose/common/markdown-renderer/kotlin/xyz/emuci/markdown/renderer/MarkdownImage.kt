@@ -1,5 +1,7 @@
 package xyz.emuci.markdown.renderer
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -9,10 +11,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import xyz.emuci.inkcompose.InkImage
 
@@ -94,6 +98,7 @@ internal val LocalImageRenderer = compositionLocalOf<MarkdownImageRenderer?> { n
 internal fun DefaultMarkdownImage(
     data: MarkdownImageData,
     modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
 ) {
     val alignment = when (data.align?.lowercase()) {
         "left" -> Alignment.CenterStart
@@ -101,6 +106,18 @@ internal fun DefaultMarkdownImage(
         else -> Alignment.Center
     }
     val density = androidx.compose.ui.platform.LocalDensity.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val imageModifier = if (onClick != null) {
+        Modifier
+            .testTag("ink-md-image-click")
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            )
+    } else {
+        Modifier
+    }
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -110,7 +127,7 @@ internal fun DefaultMarkdownImage(
         InkImage(
             model = data.url,
             contentDescription = data.altText.ifEmpty { data.title },
-            modifier = Modifier
+            modifier = imageModifier
                 .applyImageSize(data.width, data.height)
                 .onGloballyPositioned { coordinates ->
                     val widthDp = with(density) { coordinates.size.width.toDp() }

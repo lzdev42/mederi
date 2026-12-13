@@ -57,6 +57,7 @@ tasks.named<Test>("jvmTest") {
     outputs.file(layout.buildDirectory.file("paths-guard-observations.json"))
     outputs.file(layout.buildDirectory.file("project-plans-observations.json"))
     outputs.file(layout.buildDirectory.file("plan-suffix-observations.json"))
+    outputs.file(layout.buildDirectory.file("tool-descriptions-observations.json"))
 }
 
 sqldelight {

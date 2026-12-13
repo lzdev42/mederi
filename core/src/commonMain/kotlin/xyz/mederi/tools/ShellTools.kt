@@ -17,6 +17,41 @@ import xyz.mederi.tools.sandbox.ProcessRegistry
  */
 private const val BROWSER_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
+/** Execution permissions tutorial migrated from the former system-prompt guide into the bash tool description. */
+private val SANDBOX_USAGE = """
+# Execution permissions
+
+Each project has two execution permission modes, independent of plan approval and AgentMode.
+Only the user can change the project mode; never edit configuration files to bypass it.
+
+- NEEDS_APPROVAL (default): file writes within project/temp/explicit writable roots run
+  directly. Protected metadata/configuration paths and outside writes require approval
+  for this exact tool call. File tools request it automatically before changing anything.
+- Commands use macOS Seatbelt or Linux bubblewrap plus seccomp. Networking is disabled;
+  protected paths remain read-only. Missing or broken backends block execution, never
+  silently fall back to unsandboxed execution. Windows has no restricted backend yet.
+- FULL_ACCESS: commands and file writes do not ask for execution approval. Explicit
+  project path and command denials still apply. Plan approvals and ask_user remain independent.
+
+Project denied paths forbid both reading and writing, including in FULL_ACCESS or an
+approved sandbox="off" call; approval cannot override them. Command rules are static argv
+prefixes, with deny taking precedence. An allowed prefix skips elevation approval but
+does not relax sandbox="default". Pipes, redirection and expansions cannot match an allow
+rule; when deny rules exist, split complex shell syntax into individual static commands.
+
+For a command that needs networking, use bash(sandbox="network"). For a command that
+must write protected/outside paths or cannot work inside the sandbox, use
+bash(sandbox="off"). In NEEDS_APPROVAL these requests wait for one-time user approval;
+they do not change the project mode or whitelist. Rejection is not permission to try an
+equivalent bypass. verify_subtask accepts the same sandbox parameter for its own stored
+verification command. Never infer sandbox failure from a nonzero exit alone.
+Build caches outside the writable roots are not implicitly writable. Web search/fetch
+are independent read-only HTTP tools, not grants of network permission to commands.
+
+On macOS, use stop_process to stop mederi-started processes: sandboxed kill/pkill cannot
+send the required cross-process signals. Never stop processes not started by Mederi.
+""".trimIndent()
+
 internal expect fun ProcessBuilder.withSystemRuntimePath(): ProcessBuilder
 
 /**
@@ -252,7 +287,12 @@ class ShellTools(
     inner class BashTool : SimpleTool<BashArgs>(
         argsType = typeToken<BashArgs>(),
         name = ToolName.BASH.value,
-        description = "Execute a shell command in the given working directory (empty cwd = project root) and return its stdout and stderr. In Needs Approval mode, writes are restricted to project/temp/explicit writable roots and command networking is disabled. Use sandbox=network or sandbox=off to request a one-time permission grant. Set background=true for long-running commands (compilation, tests, servers) — runs in background, you get notified with output when done, and can continue working meanwhile. Set compilation=true for build/compile commands — concurrent compiles from parallel subagents queue per-project (one at a time) instead of colliding; waiting does not count against timeout_seconds. Default background=false blocks until the command finishes."
+        description = "Execute a shell command in the given working directory (empty cwd = project root) and return its stdout and stderr. " +
+            "Use sandbox=network or sandbox=off to request a one-time permission grant. " +
+            "Set background=true for long-running commands (compilation, tests, servers) — runs in background, you get notified with output when done, and can continue working meanwhile; track/stop your processes with list_processes/stop_process. " +
+            "Set compilation=true for build/compile commands — concurrent compiles from parallel subagents queue per-project (one at a time) instead of colliding; waiting does not count against timeout_seconds. " +
+            "set_timer schedules reminders or later checks. " +
+            "Default background=false blocks until the command finishes.\n\n" + SANDBOX_USAGE
     ) {
         override suspend fun execute(args: BashArgs): String {
             if (args.background && backgroundTaskManager != null) {
@@ -345,7 +385,10 @@ class ShellTools(
         name = ToolName.WEB_SEARCH.value,
         description = "Search the web via Bing. Returns structured results: title, URL, snippet for each hit. " +
             "Read-only: no POST/PUT/DELETE, no file writes. Use for finding documentation, API references, " +
-            "release notes, and current information."
+            "release notes, and current information. Search snippets are leads, not full-page evidence: " +
+            "use web_search first to locate sources, then web_fetch to read the promising pages and confirm " +
+            "what a page actually says before citing it. Independent read-only HTTP tool, not a grant of " +
+            "network permission to shell commands."
     ) {
         override suspend fun execute(args: WebSearchArgs): String {
             val query = args.query.trim()
@@ -408,7 +451,10 @@ class ShellTools(
         argsType = typeToken<WebFetchArgs>(),
         name = ToolName.WEB_FETCH.value,
         description = "Fetch a URL via HTTP GET and return cleaned text content. Strips scripts, styles, SVG, " +
-            "and HTML tags to return readable text. Read-only: no POST/PUT/DELETE, no file writes."
+            "and HTML tags to return readable text. Read-only: no POST/PUT/DELETE, no file writes. " +
+            "Use to read a specific page (docs, release notes, search results) and verify your findings " +
+            "reflect the current state of the art; read the page rather than trusting a search snippet. " +
+            "Independent read-only HTTP tool, not a grant of network permission to shell commands."
     ) {
         override suspend fun execute(args: WebFetchArgs): String {
             val url = args.url.trim()

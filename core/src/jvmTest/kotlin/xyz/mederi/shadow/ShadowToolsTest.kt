@@ -73,7 +73,6 @@ class ShadowToolsTest {
             setOf("shadow_status", "shadow_log", "shadow_show", "shadow_diff", "shadow_restore"),
             mainRegistry.tools.map { it.descriptor.name }.filter { it.startsWith("shadow_") }.toSet(),
         )
-        assertEquals(5, registry(SubagentRole.WORKER).shadowToolCount(), "WORKER must have shadow tools")
         assertEquals(5, registry(SubagentRole.EXECUTOR).shadowToolCount(), "EXECUTOR must have shadow tools")
     }
 

@@ -96,13 +96,63 @@ internal val WRITE_PLAN_ARGS_STRUCTURE: String = """
 }
 """.trimIndent()
 
+/** Judgment-level spec-writing guide migrated from the former system-prompt guide into generate_spec. */
+private val SPEC_WRITING_GUIDE = """
+# Spec Writing Guide — software Plan Loop only
+
+The executor receives the stored spec, not the parent's conversation or AGENTS.md. The spec encodes
+the decisions and context the main agent established during analysis — it is NOT a second investigation
+pass. Avoid re-reading code to write the spec; reference what analysis already found. Give the executor
+as much useful context as you already have from investigation.
+
+## What the spec contains
+
+- **Core problem / root cause**: what's wrong or what's needed, and why. The executor fixes the cause,
+  not a symptom.
+- **Decided approach**: the implementation logic the main agent has already chosen. The executor follows
+  it — do not re-decide what's already decided.
+- **Requirement architecture**: which components this change touches, how data/control flows through them.
+  Enough for the executor to navigate — not a line-level blueprint. Reference the files and code regions
+  analysis already identified.
+- **Key decisions and constraints**: non-obvious choices the main agent made (cross-component trade-offs,
+  project rules relevant to this task, traps to avoid). Encode a decision if it requires system-level
+  understanding the executor lacks, or if getting it wrong causes expensive rework. Leave local,
+  verifiable details to the executor.
+- **Contract cases**: behavior-level assertions pinned by the parent at plan time. The spec lists
+  their contract case IDs (the parent runs verification via verify_subtask), not the executor.
+  The executor never authors or edits its own acceptance checks; if the task legitimately
+  requires changing test or check files, say so explicitly in the spec — any undeclared such
+  change fails acceptance.
+
+## What the spec does NOT contain
+
+- Exact signatures, line-level changes, imports, syntax — the executor reads files and writes code.
+- A re-verification of every path/signature — analysis already established the facts; the spec references
+  them, it does not re-derive them. If a fact is uncertain, mark it; the executor verifies against actual
+  code and reports SPEC_FEEDBACK(vs-reality) if it contradicts.
+- The executor's implementation details — those are the executor's job. The spec defines the approach and
+  constraints; the executor fills in the mechanical realization.
+
+## Build checks and boundaries
+
+Supply the applicable build/compile command and working directory. If compilation is inapplicable, state
+why and specify an appropriate non-test check. Plan test verification belongs to the parent via
+verify_subtask; the executor runs the build check but does NOT run tests.
+The executor may run the subtask checkCommand as a self-check to iterate before reporting; the
+parent's own run remains the sole authority.
+
+Resolve material choices before delegation; do not leave business semantics as "handle reasonably".
+Replacing an existing spec requires reason and preserves the prior version. This guide does not apply
+to ad-hoc non-software assignments.
+""".trimIndent()
+
 class PlanTools(
     private val sessionId: String,
     private val agentMode: AgentMode,
     private val planStore: PlanStore,
     /**
-     * 计划审批请求器。WORKER（助理模式 D3/D6）免审批——AUTONOMOUS 自动批准路径下
-     * [requestApproval] 不可达，故可为 null；APPROVAL 模式下为 null 属装配缺陷，
+     * 计划审批请求器。AUTONOMOUS 自动批准路径下 [requestApproval] 不可达；
+     * APPROVAL 模式下为 null 属装配缺陷，
      * 到达审批路径时报错而非静默批准。
      */
     private val planApprovalRequester: PlanApprovalRequester?,
@@ -356,14 +406,22 @@ class PlanTools(
         name = ToolName.WRITE_PLAN.value,
         description = "Software-development workflow only; not for browser, research, office, or document tasks, " +
             "even when temporary scripts are used. Resolve substantive decisions via ask_user first; " +
-            "leave openQuestions empty. Submit a plan for the current session. Without planId: " +
+            "leave openQuestions empty. Record only an agreed solution: a flowing goal, a concrete approach " +
+            "(behavior, data flow, call chain, or algorithm), independently verifiable subtasks, and linked " +
+            "contract cases (input -> observation point -> expected result). No unresolved defaults and no " +
+            "PRD or User Review Required sections. Each subtask carries a cases array and a checkCommand; " +
+            "cases use expectedExact, or expectedMin/expectedMax, and the plan has a baselines array. " +
+            "Without planId: " +
             "submits the complete plan as a NEW plan (a fresh id; existing plans are never touched — " +
             "to revise the session's active plan you must pass its planId explicitly). With planId: revises the existing plan in place — only provide fields " +
-            "you want to change, blank/empty fields keep their existing values. Every revision requires " +
-            "revisionSummary, increments version, and returns to PENDING_APPROVAL for re-approval. " +
-            "Approval mode waits for the user. When a plan is created for a kanban card, pass " +
-            "kanbanCardId (the card must exist); omit it only for plans not tied to a card. " +
-            "Arguments format: " + WRITE_PLAN_ARGS_STRUCTURE
+            "you want to change, blank/empty fields keep their existing values. Every revision requires a " +
+            "one-line revisionSummary (what changed), increments version, and returns to PENDING_APPROVAL " +
+            "for re-approval. Approval mode waits for the user; AUTONOMOUS auto-approves. Execution-status-only " +
+            "writes neither increment the version nor create a revision file. " +
+            "Approved plans are tamper-proof: never edit projects/<projectId>/plans/<planId>/plan.json directly " +
+            "via bash or scripts — only write_plan updates plan files. " +
+            "When a plan is created for a kanban card, pass " +
+            "kanbanCardId (the card must exist); omit it only for plans not tied to a card."
     ) {
         override suspend fun execute(args: WritePlanArgs): String {
             // 绑定卡片必须真实存在；缺看板能力时默认校验恒 false，绝不静默接受假绑定。
@@ -673,10 +731,9 @@ class PlanTools(
     inner class GenerateSpecTool : SimpleTool<GenerateSpecArgs>(
         argsType = typeToken<GenerateSpecArgs>(),
         name = ToolName.GENERATE_SPEC.value,
-        description = "Generate the detailed implementation spec for ONE subtask of an APPROVED plan, " +
-            "grounded in the actual codebase (read the real files first: function names, signatures, " +
-            "data structures must match reality). Call this before executing a subtask, directly or via an " +
-            "optional subagent — and re-call it (with reason=) to CORRECT the spec whenever verification shows " +
+        description = "Generate the implementation spec for ONE subtask of an APPROVED plan; the executor " +
+            "reads files and fills in signatures and syntax. Call it before executing the subtask, directly " +
+            "or via an optional subagent — and re-call it (with reason=) to CORRECT the spec whenever verification shows " +
             "the spec itself is wrong. Corrections are append-only: the full old spec text is preserved " +
             "in the audit trail (specChanges). The spec is stored per (planId, subtaskIndex); " +
             "make the spec reference this subtask's contract case IDs and the same test class as its " +
@@ -686,7 +743,7 @@ class PlanTools(
             "subagent(SPAWN) will execute exactly this spec. The executor does NOT guess — the spec is " +
             "its sole source of implementation requirements. Include an applicable build/compile check, " +
             "or explain why compilation is inapplicable and specify a non-test check. " +
-            "Do NOT include test-running steps; you test via verify_subtask."
+            "Do NOT include test-running steps; you test via verify_subtask.\n\n" + SPEC_WRITING_GUIDE
     ) {
         override suspend fun execute(args: GenerateSpecArgs): String {
             val plan = planStore.load(args.planId)

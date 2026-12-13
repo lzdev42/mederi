@@ -106,8 +106,8 @@ classDiagram
 | `MessageRole` | `SYSTEM, USER, ASSISTANT, SUMMARY` | SUMMARY=压缩标记消息（UI 可见，prompt 压缩节点） |
 | `MessageStatus` | `PROCESSING, COMPLETED, ERROR` | 消息状态 |
 | `AgentMode` | `APPROVAL, AUTONOMOUS` | 工具集完全一致，唯一区别=计划批准者 |
-| `SubagentRole` | `EXECUTOR, RESEARCHER, WORKER, BROWSER_OPERATOR, BROWSER_BRAIN` | EXECUTOR=全工具（无 plan/spawn/verify/ask_user/todo/web，2026-12-09 起不继承 MCP）；RESEARCHER=只读 read_file/list_directory + web_search/web_fetch（不继承 MCP、不注入 skills）；**WORKER=任务级主 agent 化身（助理模式 2026-12，D3/D5/D6，仅助理会话可派）**：完整工作模式（写/执行/web/plan/spawn/todo），计划免审批（AUTONOMOUS 自动批准，planApprovalRequester 可为 null）、无 ask_user，可再派 EXECUTOR/RESEARCHER；**主工作会话与 WORKER 自身均不装配 spawnWorker（2026-12-09 用户裁定：主工作代理不应有派 worker 的能力，spawnWorker 仅 isAssistantSession 装配，SPAWN_WORKER 返回 Error 引导改用 SPAWN/SPAWN_RESEARCHER，工具描述随 null 裁掉该能力文案）**；计划产物落隐藏项目 assistant（`projects/assistant/plans/`，SubagentRunnerImpl 对 WORKER 用 `PlanStore("assistant", MederiPaths.projectPlansRoot(projectsDir, "assistant"))`）；SystemPrompts.forSubagent(WORKER) 专属自治提示词；**BROWSER_OPERATOR/BROWSER_BRAIN=浏览器操作配置专属角色（2026-09-23）**：仅用于设置页为其配独立模型/推理档（AgentConfigCard 图标 Globe），BrowserTaskManager 后台派发时按角色解析（operator/brain 各建 llmCaller）；实际执行走 BrowserTaskManager 后台，不经 turn 子代理路径（SystemPrompts.forSubagent/SubagentRunnerImpl 对这两角色抛 IllegalStateException） |
-| `AgentCapabilities` | `MAIN, EXECUTOR, RESEARCHER, BROWSER, WORKER`（每值含 `inheritMcp` / `injectSkillCatalog`） | **中心化继承策略唯一表**：MAIN(false,false)（2026-12-09 成本裁定：主代理不开 MCP 会话、不自动挂 skills 目录清单；已激活 skill 正文仍对所有角色注入，`load_skill("?")` 按需发现） / **EXECUTOR(false,true)（2026-12-09 起不继承 MCP——执行器只写代码；保留 skills 目录清单）/ RESEARCHER(false,false)（不继承 MCP、不注入目录清单——只读调研，web 经内置 web_search/web_fetch）** / **BROWSER(true,true)**（2026-09-23：浏览器操作角色，of() 映射 BROWSER_OPERATOR/BROWSER_BRAIN，实际不经 turn 执行）/ **WORKER(true,true)**（2026-12：助理模式 D3，任务级主 agent 化身继承 MCP 与 skills 目录清单）。`of(subagentRole?)` 映射；TurnExecutor 开 MCP 会话与注入 skills 目录清单都只读此表（已激活 skill 的 SKILL.md 正文不受开关影响，所有角色一律注入）。**新增子代理=SubagentRole 加值 + 本表加一行 + of 加一个分支** |
+| `SubagentRole` | `EXECUTOR, RESEARCHER, BROWSER_OPERATOR, BROWSER_BRAIN` | EXECUTOR=执行型（全量文件/命令工具，无 plan/spawn/verify/converge/ask_user/todo；只读调研另走 RESEARCHER；MCP 走懒加载工具面）；RESEARCHER=只读调研（read_file/list_directory + web_search/web_fetch，无写/命令/计划工具）；**BROWSER_OPERATOR/BROWSER_BRAIN=浏览器操作配置专属角色（2026-09-23）**：仅用于设置页为其配独立模型/推理档，BrowserTaskManager 后台派发时按角色解析；实际执行走 BrowserTaskManager 后台，不经 turn 子代理路径（`SystemPrompts.forSubagent` 对这两角色抛 IllegalStateException）。**WORKER 已于 2026-12 v1 重构删除**（不再有任务级主 agent 化身角色与 SPAWN_WORKER 派发）；工具面与状态段注入范围改由装配点按角色直接判定，见 §13 状态注入矩阵。 |
+| `AgentCapabilities`（**已删除**） | — | 中心化布尔能力表（`inheritMcp`/`injectSkillCatalog`）已退役删除；MCP 改为目录常驻 + 工具/连接懒加载（`tools/McpLazyTools`），skills 目录清单对全部工作角色常驻、助理纯聊天面排除，判定逻辑收敛在 `SystemPrompts.withSkillsForRole` / `mcpCatalogSuffix` 与 ToolFactory 角色裁剪，不再有中心表。 |
 | `ModelOrigin` | `FETCHED, MANUAL` | FETCHED=端点拉取；MANUAL=手动添加；两者均允许用户编辑 |
 | `TodoStatus` | `PENDING, IN_PROGRESS, COMPLETED, CANCELLED, FAILED`（wire 小写；update_todo 允许 FAILED 状态用于纠错 todo 模式：当任务无法按计划完成时标记 FAILED，随后新建纠错 todo 继续推进） | |
 | `PlanStatus` | `PENDING_APPROVAL, APPROVED, IN_PROGRESS, COMPLETED, VOIDED` | VOIDED = 作废（voidActivePlans，双文件移入 plans-voided/）；终态 = COMPLETED 或 VOIDED。**作废留痕（2026-12-12）**：Plan.voidedAt/voidReason 随作废写入 plan.json（新建取代点名新计划 id、approveDraft 取代点名批准计划、跨 turn 拒绝点名用户拒绝；旧 plan.json 解码为 null 不造默认值）——「何时、被什么作废」永久可查 |
@@ -119,7 +119,7 @@ classDiagram
 | `ProviderType` | `OPENAI_CHAT, OPENAI_RESPONSES, GOOGLE` | |
 | `ProviderAuthentication` | `API_KEY, CHATGPT_OAUTH` | 认证方式与协议独立；旧 Provider payload 缺失时为 API_KEY |
 | `ReasoningLevel` | `NONE, MINIMAL, LOW, MEDIUM, HIGH, XHIGH, MAX` | |
-| `ToolName` | `READ_FILE, WRITE_FILE, EDIT_FILE, LIST_DIRECTORY, APPLY_PATCH, BASH, WEB_SEARCH, WEB_FETCH, UPDATE_TODO, ASK_USER, GET_CONTEXT_REMAINING, NEW_CONTEXT, WRITE_PLAN, GENERATE_SPEC, WRITE_LOG, CONVERGE_PLAN, QUERY_PLANS, VERIFY_SUBTASK, SUBAGENT, SPAWN_AGENT, SPAWN_RESEARCHER, AGENT_STATUS, STOP_AGENT, BROWSER, RUN_BROWSER_TASK, BROWSER_TASK_STATUS, STOP_BROWSER_TASK, BROWSER_INFO, OFFICE_READ, OFFICE_WRITE, LIST_PROCESSES, STOP_PROCESS, KANBAN_TOOL（2026-12 看板，operation 分流 list/get/list_done/add/update/report，无 delete）, SET_TIMER` | 内置工具名称字符串枚举（`@Serializable`，wire 对应小写蛇形字符串，含 `val value: String` 与伴生 `fromValue(value)`）；`CREATE_PLAN` / `UPDATE_VERIFICATION` / `UPDATE_VERIFY` 已删 |
+| `ToolName` | `READ_FILE, WRITE_FILE, EDIT_FILE, LIST_DIRECTORY, APPLY_PATCH, BASH, WEB_SEARCH, WEB_FETCH, UPDATE_TODO, ASK_USER, GET_CONTEXT_REMAINING, NEW_CONTEXT, WRITE_PLAN, GENERATE_SPEC, WRITE_LOG, CONVERGE_PLAN, QUERY_PLANS, VERIFY_SUBTASK, SUBAGENT, SPAWN_AGENT, SPAWN_RESEARCHER, AGENT_STATUS, STOP_AGENT, BROWSER, RUN_BROWSER_TASK, BROWSER_TASK_STATUS, STOP_BROWSER_TASK, BROWSER_INFO, OFFICE_READ, OFFICE_WRITE, LIST_PROCESSES, STOP_PROCESS, KANBAN_TOOL（2026-12 看板，operation 分流 list/get/list_done/add/update/report，无 delete）, SET_TIMER, SHADOW_STATUS/SHADOW_LOG/SHADOW_SHOW/SHADOW_DIFF/SHADOW_RESTORE, MCP_CATALOG, MCP_CALL（2026-12 v1：MCP 懒加载固定工具面）` | 内置工具名称字符串枚举（`@Serializable`，wire 对应小写蛇形字符串，含 `val value: String` 与伴生 `fromValue(value)`）；`CREATE_PLAN` / `UPDATE_VERIFICATION` / `UPDATE_VERIFY` 已删 |
 
 ### 2.3 关键 data class 字段（穷尽）
 
@@ -277,7 +277,7 @@ suspend fun uninstall(name: String)                    // 删除根目录下对�
 | `McpServerApi` | install(mcpServersJson) / list / getJson / update / setEnabled / delete / **discover(name)** / verify / **verifyAll** / verifyConfig | 无 DTO 转换；list 返回带缓存 status 的 McpServerInfo |
 | `McpMarketApi` | search(query,cursor,pageSize) / detail(id) / installOptions(detail) / installConfig(detail,...) / installConfig(id,...) | |
 | `SkillApi` | list / getRootDirectory / setRootDirectory(path) / install(url) / uninstall(name) | UI 薄触发；下载/解压/删除全在 core（`SkillManagerImpl`） |
-| `SubagentConfigApi` | list(sessionId?) / get(role,sessionId?) → SubagentRoleConfigDto / update(role, request,sessionId?) / getGlobalSettings(sessionId?) / updateGlobalSettings(request,sessionId?) / clear(role,sessionId) / clearGlobalSettings(sessionId) | 系统设置提供默认值；EXECUTOR/RESEARCHER/WORKER 支持会话覆盖与恢复默认（§3.5，WORKER 于助理模式 2026-12 加入；API list() 的 UI 角色清单仍只含 EXECUTOR/RESEARCHER）。角色 DTO 包含 role/displayName/description/modelId?/modelName?/reasoningLevel?/apiKeyId?/isInheriting/usesDefault；全局 DTO 包含 maxConcurrentAgents/usesDefault；usesDefault 表示会话无覆盖。browser 角色保留系统配置。 |
+| `SubagentConfigApi` | list(sessionId?) / get(role,sessionId?) → SubagentRoleConfigDto / update(role, request,sessionId?) / getGlobalSettings(sessionId?) / updateGlobalSettings(request,sessionId?) / clear(role,sessionId) / clearGlobalSettings(sessionId) | 系统设置提供默认值；EXECUTOR/RESEARCHER 支持会话覆盖与恢复默认（§3.5）；API list() 的 UI 角色清单仍只含 EXECUTOR/RESEARCHER。角色 DTO 包含 role/displayName/description/modelId?/modelName?/reasoningLevel?/apiKeyId?/isInheriting/usesDefault；全局 DTO 包含 maxConcurrentAgents/usesDefault；usesDefault 表示会话无覆盖。browser 角色保留系统配置。 |
 
 SessionApi 同文件 DTO：`AgentConfig(agentMode, aiModel=null, reasoningLevel=null)`、`CreateSessionRequest(agentConfig, projectId, title="", env)`、`RenameSessionRequest(title)`、`SendMessageRequest(agentConfig, parts: List<MessagePart>, apiKeyId: String?=null, messageId: String?=null)`——`apiKeyId` 为本次消息携带的选定 key ID（null=未指定）；user/steer/rollback 轮显式携带并写入 `ApiKeyResolver` 进程级记忆，内部消息轮（计划批准执行/事件唤醒续轮）经 `apiKeyResolver.currentKeyId(providerId)` 从记忆取回；统一由 `ApiKeyResolver.resolve(providerId, apiKeyId)` 解析（显式归属通过→记忆→默认 key），消费端拿 `ResolvedApiKey.value`（详见本节 ApiKeyResolver 段）；`RawMessageRecord(seq, messageId?, role, payload, createdAt, modelId?, durationMs?, finishReason?, status?)`、`MessageSummary(seq, messageId?, role, content, createdAt)`（HistoryStore.kt 内）。
 
@@ -286,7 +286,7 @@ SessionApi 同文件 DTO：`AgentConfig(agentMode, aiModel=null, reasoningLevel=
 **`SubagentModelConfig`**（`…/model/SubagentModelConfig.kt`，package 实为 `xyz.mederi.domain.model`）：`modelId: String?`（null=继承父会话模型）、`reasoningLevel: ReasoningLevel?`（null=继承父档位）、`apiKeyId: String?`（子代理 API Key 策略：null=继承父会话选定 key；具体 keyId=指定 key；`API_KEY_ROTATION_ID`（`xyz.mederi.provider`，值 `"__rotate__"`）=轮询）、派生值 `isInheriting`（三者均 null）。
 
 **`SubagentConfigManager(settingsStore, providerManager, sessionStore)`**：
-- `get(role, sessionId: String?=null)` / `list(sessionId: String?=null)`：无会话时读系统默认；有会话时仅 EXECUTOR/RESEARCHER/WORKER 允许覆盖（WORKER 于助理模式 2026-12 加入 sessionRole）。角色无覆盖 entry 时动态读取系统默认，有 entry 时完整使用该配置（null 字段继承父会话，不再次合并系统默认）。浏览器角色始终使用系统设置，不参与会话覆盖。配置 JSON 损坏时抛 `MederiValidationException`（cause 为原始解析异常，镜像 SandboxManager；2026-11 起不再静默回默认配置）。
+- `get(role, sessionId: String?=null)` / `list(sessionId: String?=null)`：无会话时读系统默认；有会话时仅 EXECUTOR/RESEARCHER 允许覆盖。角色无覆盖 entry 时动态读取系统默认，有 entry 时完整使用该配置（null 字段继承父会话，不再次合并系统默认）。浏览器角色始终使用系统设置，不参与会话覆盖。配置 JSON 损坏时抛 `MederiValidationException`（cause 为原始解析异常，镜像 SandboxManager；2026-11 起不再静默回默认配置）。
 - `set(role, config, sessionId: String?=null)` / `clear(role, sessionId: String?=null)`：全局完全继承配置删除 settings key；会话 set 即使三字段为 null 仍保留 entry（显式继承父会话），clear 才删除 entry 恢复系统默认。会话读改写由 Mutex 串行，独立 Store 写入不覆盖 compose state。会话配置 browser 角色写入/清除抛 MederiValidationException；不存在会话抛 MederiNotFoundException。
 - `resolve(role, fallbackModel, fallbackReasoning, sessionId: String?=null): (AIModel, ReasoningLevel)`：会话覆盖 > 系统默认 > 父会话；选定模型通过 ProviderManager 查询，模型被删时回落父模型。
 - `getMaxConcurrentSubagents(sessionId: String?=null)` / `setMaxConcurrentSubagents(count, sessionId: String?=null)` / `clearMaxConcurrentSubagents(sessionId)`：会话可空值覆盖系统默认，clear 恢复默认；count 必须 >=1。无系统值时内置默认 2。
@@ -346,7 +346,7 @@ SessionApi 同文件 DTO：`AgentConfig(agentMode, aiModel=null, reasoningLevel=
 - 每次写后发 `EventType.REQUIREMENTS_CHANGED`（sessionId=当前会话或空串，payload=`projectId`，tryEmit）。
 - **卡片汇报（2026-12 KD0）**：`Requirement.reports: List<RequirementReportEntry>`（title/content/createdAt/sessionId?，旧 payload 无 reports 键解码为空列表，append-only）；Manager `addReport(cardId, title, content, sessionId?)` 对空白 title/content 硬拒绝、追加修订行（note `report added: <title>`，changedFields=["reports"]）并发 `REQUIREMENTS_CHANGED`；`kanban_tool` 新增 report 操作（cardId/title/content，sessionId 可选）——无计划的直接改动完成后必须留汇报。
 - **人工验收（2026-12 KD1）**：`Requirement.review: RequirementReview?`（`status` = NONE/APPROVED/REJECTED 字符串、`reviewer`、`reviewedAt` ISO 串、`rejectionReason?`；null = 未审批，旧 payload 无键解码为 null，不新增 RequirementStatus 值）；`RequirementSummary` 同步带 review 投影。Manager 新增 `approveRequirement(id, reviewer)`（仅 DONE 可裁决，落 APPROVED + 修订行 note `human review approved`）与 `rejectRequirement(id, reviewer, reason)`（原因空白抛 `MederiValidationException` 且零写入，状态回 BACKLOG + review=REJECTED，原因原文进 review 与修订行 note `human review rejected: <reason>`）；两条进 DONE 写路径（AI `update` / UI `updateStatus`）统一在 Manager 清空 review，改动后必须重新验收。全部经 `insertRevision` 留痕、发 `REQUIREMENTS_CHANGED`。**验收=用户裁决，不进 AI 工具面**：`KanbanTools` 只在 list/get 只读输出 review 状态（list 中文标签未审批/已审批/已驳回 + 原因首行，get 带原因原文），operation 枚举仍无 approve/reject；通过/驳回只经契约/AiCore 桥。
-- **AI 暴露（2026-12 子任务 1）**：`KanbanTools(projectId, manager)`（`…/tools/KanbanTools.kt`）→ 单一 `kanban_tool`（operation 分流 list/get/list_done/add/update/report，**无 delete**——删除仅 UI 人工）；projectId 由 ToolFactory 从当前 session 隐式注入；输出 JSON（@Serializable DTO）；list 只出概要（不含 summary/detail），get 出全量+修订记录；update 的 revisionNote 缺失/空白时工具层返回错误说明不落库。门禁面 canKanban = 主代理 + WORKER（`!isSubagent && !isAssistantSession && projectId != null && requirementManager != null`）。尾部注入：`SystemPrompts.composeSystemPrompt(base, kanbanSuffix, envSuffix, planTodoSuffix, planLast = subagentRole != null, activePlans = ActivePlansSuffix.forProject(planStore))`，kanbanSuffix = `formatOpenKanbanPrompt(session.projectId)`（仅主代理 subagentRole==null 且 manager 非空，非空才拼，生成失败空串不阻塞；不注入活跃对话/会话列表）。装配链 Mederi.create(`kanban`) → SessionManagerImpl(`requirementManager`) → TurnExecutor → ToolFactory。
+- **AI 暴露（2026-12 子任务 1）**：`KanbanTools(projectId, manager)`（`…/tools/KanbanTools.kt`）→ 单一 `kanban_tool`（operation 分流 list/get/list_done/add/update/report，**无 delete**——删除仅 UI 人工）；projectId 由 ToolFactory 从当前 session 隐式注入；输出 JSON（@Serializable DTO）；list 只出概要（不含 summary/detail），get 出全量+修订记录；update 的 revisionNote 缺失/空白时工具层返回错误说明不落库。门禁面 canKanban = 主代理（`!isSubagent && !isAssistantSession && projectId != null && requirementManager != null`）。尾部注入：`SystemPrompts.composeSystemPrompt(base, kanbanSuffix, envSuffix, planTodoSuffix, planLast = subagentRole != null, activePlans = ActivePlansSuffix.forProject(planStore), mcpCatalog = mcpCatalogSuffix)`，kanbanSuffix = `formatOpenKanbanPrompt(session.projectId)`（仅工作主代理 subagentRole==null && sessionType==WORK 且 manager 非空；compose 统一加 `"\n\n# Open Kanban Items\n\n"` 前缀解决粘连，非空才拼，生成失败空串不阻塞；不注入活跃对话/会话列表）。装配链 Mederi.create(`kanban`) → SessionManagerImpl(`requirementManager`) → TurnExecutor → ToolFactory。
 
 **跨会话可见（2026-12 ST3）**：`…/prompt/ActivePlansSuffix.kt` 每 turn 从 `PlanStore.allPlans()` 重读项目内 `PENDING_APPROVAL/APPROVED/IN_PROGRESS` 计划，逐行 `#<id> <title> | <status> | <one-line summary>`，经 `SystemPrompts.activePlansSuffix` 以 `composeSystemPrompt(activePlans=...)` 拼在看板之后、环境之前（子代理仍以 Spec/Active Plan 末位），空列表与内存模式均不输出。`…/tools/QueryPlansTool.kt` 的只读 `query_plans`（projectId 由 ToolFactory 隐式注入）经 `allPlansIncludingArchived()` 返回全部状态（含归档/作废）的 id/标题/状态/vN/摘要；write_plan 不另加防重复检查。契约观测 `core/src/jvmTest/kotlin/xyz/mederi/koog/ActivePlanSuffixContractTest.kt` → `core/build/plan-suffix-observations.json`。
 
@@ -505,7 +505,7 @@ classDiagram
     class SubagentRunnerImpl {
         +run(task, briefing, plan?, role, directories, aiModel, reasoningLevel, projectId, parentSessionId, apiKeyId?, planId?, executorSubtaskIndex?, planStore?) String
         % 内存 InMemory store + 独立 TurnExecutor，等终态事件取最后 ASSISTANT
-        % 注入 mcpConnector + skills（父 TurnExecutor 透传）；继承开关=AgentCapabilities 表
+        % 注入 mcpConnector + skills（父 TurnExecutor 透传）；MCP 走 McpLazyTools 懒加载，skills 目录按角色判定
         % 子代理 TurnExecutor 构造时设 onTurnDiff 回调：结束时把 TurnDiff 经 ParentDiffRegistry.mergeInto 合并进父 turn 的 diffTracker
         % executorPlanId/subtaskIndex 非 null 时把 touched files flush 到 Subtask.executorTouchedFiles
         % 传入 scope=继承调用方协程上下文（CoroutineScope(coroutineContext + SupervisorJob())）——
@@ -550,7 +550,7 @@ classDiagram
 - **sendMessage 流程**：`sendMessage` → 失败置 ERROR + 经 `ErrorCollector.collect` 收集（分类/堆栈/cause 链/诊断报告入内存历史 + DebugLog）→ 发 MESSAGE_ERROR（rich payload）再上抛 → `sendMessageInternal`：
   1. RUNNING 校验 → 读 project → `planStoreForProjectOrNull(session.projectId)`（`projectsDir == null` 的纯内存模式返回 null，不抛）/ `Notebook(listOf(project.directory))` → `planStore?.loadBySession(sessionId)` 组装 activePlanContent（null → 整段跳过，对话与子代理照常；`Current: Subtask N` 指针 + Progress；**spec 只挂活跃子任务**：IN_PROGRESS 优先否则 nextPending）
   2. activeTodoContent（仅无活跃 Plan 时，互斥防两份进度真理源）
-   3. `SystemPrompts.build(...)` 或 `SystemPrompts.forSubagent(...)`；`AgentCapabilities.of(subagentRole).injectSkillCatalog` 为真时经 `SystemPrompts.withSkillsAndActive(basePrompt, skills.list(), activeFullTexts, includeCatalog=...)` 追加已安装 skills 目录清单段（EXECUTOR + WORKER + BROWSER；MAIN/RESEARCHER 不自动挂），已激活 skill 全文对所有角色一律注入；随后仅主代理经 `SystemPrompts.withProjectRules(prompt, agentsFileLoader.loadInstructionChain(project.directory))` 追加 AGENTS.md 指令链段（子代理由任务/spec 携带约束；读取失败不阻塞 turn，见 §7.4）
+   3. `SystemPrompts.build(...)` / `SystemPrompts.forSubagent(...)` / `SystemPrompts.forAssistantMain()` 渲染 profile 静态骨架 → `SystemPrompts.withSkillsForRole(base, skills.list(), activeFullTexts, isAssistantMain)`：工作主代理 / EXECUTOR / RESEARCHER 常驻 skills 目录清单，助理纯聊天面排除；已激活 skill 全文对所有角色一律注入 → 仅工作主代理（sessionType==WORK）经 `SystemPrompts.withProjectRules(prompt, agentsFileLoader.loadInstructionChain(project.directory))` 追加 AGENTS.md 指令链段（助理主代理是纯聊天面；子代理由任务/spec 携带约束；读取失败不阻塞 turn，见 §7.4）
   4. 解析 effectiveModel/effectiveReasoningLevel + activeApiKeyId（= `request.apiKeyId`）→ 回写 `sessionStore.updateAgentConfig`（含会话级 apiKeyId，null = 该供应商默认 key）
   5. **durable-first**：`buildUserMessage`（原文入库，不附带文本隐藏标记；环境与时间信息在系统提示词 `EnvironmentInfoProvider`）→ `historyStore.append`（用户消息先落库）
   6. 置 RUNNING → PlanApprovalRequester 入 map → `scope.launch { runTurn(...) }`
@@ -601,26 +601,28 @@ token 估算统一入口（真实值优先，估算兜底）：`estimateTokens/c
 ```text
 FS_TOOL_NAMES      = [READ_FILE, WRITE_FILE, EDIT_FILE, APPLY_PATCH, LIST_DIRECTORY, BASH]   # 主代理/EXECUTOR 可写；RESEARCHER 无 apply_patch
 AGENT_TOOL_NAMES   = [UPDATE_TODO, ASK_USER]          # get_context_remaining / new_context 已实现未开放
-PLAN_TOOL_NAMES    = [WRITE_PLAN, GENERATE_SPEC, WRITE_LOG, CONVERGE_PLAN, QUERY_PLANS]   # 2026-12 ST3 加只读 query_plans（主代理 + WORKER；内存模式替身返回诚实错误）
+PLAN_TOOL_NAMES    = [WRITE_PLAN, GENERATE_SPEC, WRITE_LOG, CONVERGE_PLAN, QUERY_PLANS]   # 2026-12 ST3 加只读 query_plans（仅主代理；内存模式替身返回诚实错误）
 SUBAGENT_TOOL_NAMES= [SUBAGENT]   # 6→1 单一入口（2026-09），action 分流封装原 spawn_agent/spawn_researcher/agent_status/stop_agent（wait_agent 已删 2026-09-25，子代理完成自动唤醒），仅主代理
 BROWSER_TASK_TOOL_NAMES= [BROWSER]   # 4→1 单一入口（2026-09），action 分流封装原 run_browser_task/browser_task_status/stop_browser_task/browser_info，仅主代理
 OFFICE_TOOL_NAMES      = [OFFICE_READ, OFFICE_WRITE]  # Office 文档读写，主代理 + EXECUTOR
 VERIFY_TOOL_NAMES  = [VERIFY_SUBTASK]
 PROCESS_TOOL_NAMES = [LIST_PROCESSES, STOP_PROCESS]   # 宿主侧进程管理，主代理 + EXECUTOR
-RESEARCHER_TOOL_NAMES= [WEB_SEARCH, WEB_FETCH]   # 仅 RESEARCHER 子代理（curl HTTP GET 只读网络搜索/抓取，isResearcher 时注册），主代理/EXECUTOR 不注册
-KANBAN_TOOL_NAMES  = [KANBAN_TOOL]   # 2026-12 看板单一入口，operation 分流 list/get/list_done/add/update/report（无 delete），主代理 + WORKER（canKanban，见 §3.7）
-ALL_TOOL_NAMES     = FS + AGENT + PLAN + VERIFY + SUBAGENT + BROWSER_TASK + OFFICE + PROCESS + RESEARCHER_TOOL_NAMES + KANBAN   # List<ToolName>，无 SUBAGENT_MGMT（已并入 subagent）
+WEB_TOOL_NAMES     = [WEB_SEARCH, WEB_FETCH]   # 主代理 + RESEARCHER（curl HTTP GET 只读网络搜索/抓取，isResearcher || !isSubagent 时注册），EXECUTOR 不注册
+KANBAN_TOOL_NAMES  = [KANBAN_TOOL]   # 2026-12 看板单一入口，operation 分流 list/get/list_done/add/update/list_done/report（无 delete），仅主代理（canKanban，见 §3.7）
+SHADOW_TOOL_NAMES  = [SHADOW_STATUS, SHADOW_LOG, SHADOW_SHOW, SHADOW_DIFF, SHADOW_RESTORE]   # 主代理 + EXECUTOR
+MCP_TOOL_NAMES     = [MCP_CATALOG, MCP_CALL]   # 2026-12 v1 MCP 懒加载固定工具面，主代理 + EXECUTOR/RESEARCHER（助理纯聊天面排除）
+ALL_TOOL_NAMES     = FS + AGENT + PLAN + VERIFY + SUBAGENT + BROWSER_TASK + OFFICE + PROCESS + WEB + KANBAN + SHADOW + MCP   # List<ToolName>，无 SUBAGENT_MGMT（已并入 subagent）
 ```
 
-`build(toolNames: List<ToolName> = ALL_TOOL_NAMES, directories, sessionId, historyStore, eventBus, modelContextWindow, newContextWindowFlag, diffTracker?, subagentManager?, browserTaskService?, aiModel?, reasoningLevel?, projectId?, questionRequester?, agentMode=AUTONOMOUS, subagentRole?, isAssistantSession=false, planApprovalRequester?, planStore?, notebook?, commandSandbox?, sessionStore?, mcpTools, agentsDiscovery?, apiKeyId?, onFileTouched?, subagentConfigManager?, customTools, requirementManager?（2026-12 看板，null = kanban_tool 不注册）): ToolRegistry`（`apiKeyId` 继承父会话选定 key；`onFileTouched` 由 SubagentRunnerImpl 挂起收集执行器文件改动；`subagentConfigManager` 供 spawn 时按角色解析独立模型；**`isAssistantSession`（助理模式 2026-12 D2）：助理会话纯聊天工具面——最终只留 SUBAGENT + ASK_USER（按既有判定构建后过滤），且跳过 batch 与 MCP/自定义旁路合并；TurnExecutor.runTurn 传 `subagentRole == null && session.projectId == "assistant"`，WORKER 子代理（临时会话 projectId 也 = assistant）被 subagentRole!=null 排除**）
+`build(toolNames: List<ToolName> = ALL_TOOL_NAMES, directories, sessionId, historyStore, eventBus, modelContextWindow, newContextWindowFlag, diffTracker?, subagentManager?, browserTaskService?, aiModel?, reasoningLevel?, projectId?, questionRequester?, agentMode=AUTONOMOUS, subagentRole?, isAssistantSession=false, planApprovalRequester?, planStore?, notebook?, commandSandbox?, sessionStore?, agentsDiscovery?, apiKeyId?, onFileTouched?, subagentConfigManager?, customTools, requirementManager?（2026-12 看板，null = kanban_tool 不注册）, mcpLazyTools?（2026-12 v1：McpLazyTools 实例，null 时两个 MCP 工具仍注册但如实报错）, shadowRepoService?（影子仓库，null 不注册）): ToolRegistry`（`apiKeyId` 继承父会话选定 key；`onFileTouched` 由 SubagentRunnerImpl 挂起收集执行器文件改动；`subagentConfigManager` 供 spawn 时按角色解析独立模型；**`isAssistantSession`（助理模式 D2）：助理会话纯聊天工具面——最终只留 SUBAGENT + ASK_USER（按既有判定构建后过滤），且跳过 batch 与 MCP/自定义旁路合并；TurnExecutor.runTurn 传 `subagentRole == null && session.sessionType != WORK`（isAssistantMain）**）
 
-**裁剪规则**：RESEARCHER 只给 read_file/list_directory/web_search/web_fetch（只读网络搜索/抓取）；web_search/web_fetch 注册条件 = `isResearcher || !isSubagent`（主代理 + RESEARCHER + WORKER，EXECUTOR 不注册）；子代理（isSubagent）无 plan/spawn/verify/ask_user/todo 工具——**WORKER 例外（助理模式 2026-12）：`isWorker` 不计入 `isSubagent`，WORKER 拥有完整工作模式（canWrite/canExecute/canPlan/canSpawn/canTodo 均真），canPlan 与 planApprovalRequester 解耦（`isWorker || planApprovalRequester != null`，PlanTools.requester 可空，APPROVAL 模式不可达时 null 返回 Error），canAskUser 显式排除 WORKER**；主代理 canPlan/canSpawn/canAskUser/canTodo 依赖相应依赖项非空。浏览器任务工具（`browser`，action=RUN/STATUS/STOP/INFO）**仅主代理**，且 `browserTaskService != null` 才注册——子代理（含 BROWSER agent）不派发浏览器任务。
+**裁剪规则**：RESEARCHER 只给 read_file/list_directory/web_search/web_fetch（只读网络搜索/抓取）；web_search/web_fetch 注册条件 = `isResearcher || !isSubagent`（主代理 + RESEARCHER，EXECUTOR 不注册）；子代理（isSubagent = `subagentRole != null`）无 plan/spawn/verify/ask_user/todo 工具，EXECUTOR 保留全量写/执行工具；主代理 canPlan/canSpawn/canAskUser/canTodo 依赖相应依赖项非空。MCP 的 `mcp_catalog`/`mcp_call` 对所有角色默认注册（助理纯聊天面由 assistantKeep 裁掉），连接与 schema 由 `mcpLazyTools` 按需提供。浏览器任务工具（`browser`，action=RUN/STATUS/STOP/INFO）**仅主代理**，且 `browserTaskService != null` 才注册——子代理（含 BROWSER agent）不派发浏览器任务。
 
-**纯内存模式的计划工具（2026-12 ST2a）**：`planCapabilityRequested = !isSubagent && (isWorker || planApprovalRequester != null)`；有 store 时照旧装配 `PlanTools`/`VerifyTools`，`planStore == null`（无 configDir）时改注册 `…/tools/UnavailablePlanTools.kt` 的同名同 schema 替身，调用一律返回 `Error: 当前运行模式未启用计划持久化（无项目数据根）`（统一文案常量 `…/plan/PlanStorageUnavailable.kt`），不落盘、不假成功；ST3 的只读 `query_plans` 同样注册替身返回该错误（不返回空列表冒充"项目没有计划"）。`sessionPlanStore(sessionId)` 在内存模式抛 `MederiValidationException`（验收入口；人工签认 2026-12-12 退役），跨 turn `resumeApprovedPlan` 直接返回 false。契约观测：`core/src/jvmTest/kotlin/xyz/mederi/plan/MemoryModePlanStorageTest.kt` → `core/build/memmode-plan-observations.json`（`MEMORY_PLAN_TOOL_HONEST_ERROR`）。
+**纯内存模式的计划工具（2026-12 ST2a）**：`planCapabilityRequested = !isSubagent && planApprovalRequester != null`；有 store 时照旧装配 `PlanTools`/`VerifyTools`，`planStore == null`（无 configDir）时改注册 `…/tools/UnavailablePlanTools.kt` 的同名同 schema 替身，调用一律返回 `Error: 当前运行模式未启用计划持久化（无项目数据根）`（统一文案常量 `…/plan/PlanStorageUnavailable.kt`），不落盘、不假成功；ST3 的只读 `query_plans` 同样注册替身返回该错误（不返回空列表冒充"项目没有计划"）。`sessionPlanStore(sessionId)` 在内存模式抛 `MederiValidationException`（验收入口；人工签认 2026-12-12 退役），跨 turn `resumeApprovedPlan` 直接返回 false。契约观测：`core/src/jvmTest/kotlin/xyz/mederi/plan/MemoryModePlanStorageTest.kt` → `core/build/memmode-plan-observations.json`（`MEMORY_PLAN_TOOL_HONEST_ERROR`）。
 
 **CustomToolRegistry（全局注册表，`…/tools/CustomToolRegistry.kt`）**：全局 object 注册表（仿 `BrowserRegistry` 模式，见 §7.3），UI 层进程内自定义工具注入点。
 - API：`register(name, factory: () -> ToolBase<*,*>)`（同名幂等覆盖，重连时刷新实例）/ `unregister(name)` / `buildAll(): List<ToolBase<*,*>>`（每个注册名调用工厂、每轮产出新实例）/ `clear()`（测试用）/ `names()`（排序，调试/UI 展示用）/ `isEmpty()`；实现 = `ConcurrentHashMap<String, () -> ToolBase<*,*>>`
-- 语义：UI 层在启动装配阶段（`MederiAiCore.initialize` / server 启动）register 工厂闭包，闭包捕获自身服务；TurnExecutor **每轮 turn** 调 `buildAll()` 收集（`runTurn` 内，经 `ToolFactory.build(customTools=…)` 传入）；在 `ToolFactory.build` 中与 `mcpTools` **并列旁路合并**（`customTools + mcpTools` → `externalTools`，非空时 `built + ToolRegistry{...}` 包一层）——**不参与 toolNames 角色裁剪**，工具描述由 Koog 自动发给 LLM
+- 语义：UI 层在启动装配阶段（`MederiAiCore.initialize` / server 启动）register 工厂闭包，闭包捕获自身服务；TurnExecutor **每轮 turn** 调 `buildAll()` 收集（`runTurn` 内，经 `ToolFactory.build(customTools=…)` 传入）；在 `ToolFactory.build` 中旁路合并（`isAssistantSession` 时为空否则 `customTools` → `externalTools`，非空时 `built + ToolRegistry{...}` 包一层）——**不参与 toolNames 角色裁剪**，工具描述由 Koog 自动发给 LLM（MCP 已改为 `MCP_TOOL_NAMES` 内的两个固定工具，走正常注册而非旁路）
 - 用途：不改 core 代码、从 UI 层进程内注入原生工具（区别于 MCP server 的跨进程注入）
 
 ### 7.2 各工具与安全模型
@@ -633,10 +635,10 @@ ALL_TOOL_NAMES     = FS + AGENT + PLAN + VERIFY + SUBAGENT + BROWSER_TASK + OFFI
 | `AgentTools.kt` | update_todo / ask_user（+未开放 get_context_remaining / new_context） | update_todo：校验 content 非空、至多 1 个 IN_PROGRESS；支持可选 7 字段 detail 工作记忆；允许 FAILED 状态（纠错 todo 模式）；落库 sessions.todos + TODO_UPDATED。ask_user 的 options 是字符串数组，每项把选项和理由写在同一个字符串里，执行时经 QuestionRequester.request 挂起，拒绝返回 "User declined..." |
 | `PlanTools.kt` | write_plan / generate_spec / write_log / converge_plan | 严格反序列化（2026-11 宽松 serializer 全部删除——错形交 kotlinx 原生报错，由 Koog GenericAgentEnvironment 把原始错误回喂模型自纠；`WritePlanTool.description` 挂 `WRITE_PLAN_ARGS_STRUCTURE` 全字段空值 JSON 结构常量，防错于源头）；write_plan：先 `voidActivePlans` 作废该会话全部非终态旧计划（逐一发 PLAN_PROGRESS(action=voided)）→ validatePlan 聚合校验（强制 approach/keyDecisions/changes/languageStack；不再强制 background/problemAnalysis/expectedOutcome/testMethod/inScope/successCriteria；businessLogic 不再必填，字段保留）→ PlanStore.save → APPROVAL 经 PlanApprovalRequester 挂起（subtasksJson 瘦身 wire 随事件，PlanWire.encodeSubtasksWire；spec/planDetail 全文不进 payload）（superseded/approved/rejected）→ notebook.append → emitPlanProgress（PLAN_PROGRESS：planId/action/subtasks，created 另带 title/summary/planPath、不携 planContent，不携带 todos）；AUTONOMOUS 自动 APPROVED。**无隐式命中（2026-12-11 req-804a375c）**：planId 空 = 永远新建独立计划（新 id，绝不触碰既有计划）；修订必须显式携带 planId（工具描述与 planId/revisionSummary 参数描述均已写明）。**批准请求门禁（2026-12-12 死挂修复）**：CREATE / UPDATE / converge_plan 三处调用点一律先判 `saved.status == PENDING_APPROVAL` 才 `requestApproval`；AUTONOMOUS 修订已被 submitDraft 直批 APPROVED，走 `emitPlanProgress("approved")` + `executionGuidance("Plan updated and auto-approved.")` 立即返回——此前 UPDATE 分支无条件请求批准，发出永远无法 resolve 的请求（approveDraft 只接受 PENDING_APPROVAL），工具永久挂起、会话卡「等待执行」（事故 sess_c30c9591；回归测试 `PlanValidationTest.autonomous revision never waits for approval`）。generate_spec：**updatePlan 原子写** Subtask.spec（brief 不动），并将当前子任务与计划标为 `IN_PROGRESS`（补齐直接执行路径的投影断点）；覆盖既有 spec 必须给 reason——完整旧 spec 文本追加进 Subtask.specChanges（append-only 审计，零销毁）；发 PLAN_PROGRESS("spec-generated", subtasks)。**对齐门禁（2026-12-11）**：写入前校验 spec 用词边界引用本子任务 case ID、且原样包含 checkCommand 的 `--tests '<类名>'` 类名（legacy 无 cases 时只查类名），错位（wrong subtaskIndex）直接返回 Error；**修正 = 执行态写入**（首次与修正统一走 `updatePlan`，不再 `submitDraft`/requestApproval），不翻版本、不落修订档、不触发计划重批；首次要求 spec 空、修正要求 spec 非空且 reason 非空，两路都拒绝 PENDING_APPROVAL 与 COMPLETED。**修订日志可见性（2026-12-11）**：修正调用的返回值回显既有修订日志（历次 reason + 时间戳，首次生成标注 initial generation）——spec 修订日志的真正受众是 AI 自己，防上下文压缩后遗忘「为什么改过」而形成 A→B→A 循环修订；日志与 plan/看板修订同构（AI 写 reason + 机制自动留存完整新旧 spec，append-only）。converge_plan：append-only 追加补救子任务（同 SubtaskArg 结构，含 cases/checkCommand）；当前仅无 cases 的 legacy 计划可追加，对有 cases 的契约计划直接返回 "approved scope is fixed"，要求按原 cases 修复重试或提交替换计划；**单一校验函数 validatePlan**（旧双体系的规则 1/3/4 已删）：approach/keyDecisions/changes/languageStack 必填、changes 逐字段检查、基线 id 唯一与必填、case id 全计划唯一、每子任务 cases≥1、2026-12-12 终裁 MANUAL case 一律拒绝（文案含 retired；仅存量解码容错）、BASELINE 必须引用已存在 baselineId、Exact 禁空泛值（PASS / ALL PASS / BUILD SUCCESSFUL / CHECK_PASS / BEHAVIOR_CHECK_PASS）、checkCommand 单条 ASCII 命令拒散文、GREENFIELD bootstrap 保留；聚合一次点名全部问题，修完重试 write_plan 一次。契约修订经 write_plan 同 ID 新版（revisionSummary / version+1 / PENDING_APPROVAL），`update_verify` 全链删除。**Args 数据类**：`WritePlanArgs`：`projectContext` / `userReviewRequired`（停用）/ `openQuestions`（兼容字段，新调用留空，实质决策先 ask_user）/ `researchNotes` / `appendix` / `subtasks` / `baselines`；`SubtaskArg`（write_plan 与 converge_plan 共用）：`name/planDetail/targetFiles/decisions/appendix` + `cases: List<ContractCaseArg>`（`id/kind/input/observationSource/detects` + 互斥的 `expectedExact` | `expectedMin`+`expectedMax` | `expectedCriteria`（legacy 形状）+ `baselineId/manual`（manual 为 legacy 字段，新计划恒 false）+ `checkCommand/checkCwd/checkTimeoutSeconds`（全部子任务必填）；`BaselineRecordArg`：`id/flow/measured/capturedAt/conditions`；`ConvergePlanArgs`：`remediationSubtasks`；`GenerateSpecArgs`：`spec` + `reason`（修正既有 spec 时必填）。**卡片绑定（2026-12 KD0）**：`WritePlanArgs.kanbanCardId` 可选（为卡片立计划必填）；CREATE/UPDATE 均经注入的 `cardExists`（ToolFactory 接 RequirementManager.getDetail）硬校验，不存在返回 `Error: kanban card not found: <id>`，UPDATE 留空保持原绑定；字段写入 plan.json，旧计划解码为 null。`PlanTools.plansForCard(projectId, cardId)`（及 companion 的 `plansForCard(planStore, projectId, cardId)` 直调入口）经 `allPlansIncludingArchived()` 返回该卡全部计划概要（含归档/作废），供契约层转调 |
 | `VerifyTools.kt` | verify_subtask(planId, subtaskIndex, status: PASS/PARTIAL/FAIL, evidence, rootCause?: IMPLEMENTATION/PLAN, remediation?) | **I/O 契约判定**：check 命令**无条件执行**（shellTools.runCommand，timeoutSeconds 默认 30、cwd 可配），stdout 必须是单个 JSON 对象 `{"caseId": 标量}`；机器按 filterNot{manual} 的机器 case 逐条比对 Exact（严格相等）/ Range（闭区间可单边）；Criteria 仅供存量解码。exit 非零 / JSON 解析失败 / 观测缺失 / 比对不符 → 机器 FAIL，声明 PASS 时**拒存 PASS 并落 FAIL**，逐 case expected/observed 摆桌要求重判；超时 / 缺命令 / 无 shell → inconclusive，不记录验证结果；机器全过而模型坚持非 PASS → 记非 PASS + `machineMismatch=true`（异常态，返回文本强制主代理如实告知用户）。2026-12-12 终裁：存量全 MANUAL（或无机器 case）子任务不执行命令，verify 直接置 COMPLETED 并在 verificationResult.evidence 注明「人工验收归看板」；cases 空且 verification 非空的 legacy 子任务返回"不可 verify，须 write_plan 重建计划"。PARTIAL/FAIL 必须给 rootCause（判定顺序硬性：先核实现再核计划）——IMPLEMENTATION → 修实现后按原 cases 重试（`converge_plan` 可直接追加补救子任务）；PLAN → `write_plan` 新版 I/O 契约 / `generate_spec` reason=（见 §8）。真实证据落盘：`commandOutput`（截断 4000 字符）/ `commandExitCode`（超时 null）与模型自述 evidence 分开存；PASS→COMPLETED、PARTIAL/FAIL→FAILED；**updatePlan 原子写入**验证结果+状态；全部 COMPLETED → plan 置 COMPLETED + `writeWalkthrough` + `planStore.archive`；发 PLAN_PROGRESS("verified", subtasks(瘦身 wire)/lastSubtaskIndex/lastSubtaskStatus/lastSubtaskRootCause) |
-| `subagent/SubagentTool.kt` | subagent(action: SPAWN/SPAWN_RESEARCHER/SPAWN_WORKER/STATUS/STOP, task?, briefing?, planId?, subtaskIndex?, agentId?) → JSON | **6→1 单一入口（2026-09）**，action 分流：SPAWN=委托 `SpawnAgentTool`——**planId 可选**：带 planId+subtaskIndex = 计划路径（硬校验 spec 存在性→`updatePlan` 原子置计划与子任务 IN_PROGRESS→PLAN_PROGRESS("subtask-started", subtasks 瘦身 wire 投影)→派 executor 执行存储的 spec，返回 `{agentId,status,modelName}`）；**无 planId = ad-hoc 执行路径**（task+briefing 直接派 executor，无 spec 门禁、不要求 subtaskIndex，用于小改动/自包含任务）；模型/推理档位动态读 session（批准时用户可能切了模型），角色独立配置时 SubagentConfigManager 优先（§3.5）；SPAWN_RESEARCHER=委托 `SpawnResearcherTool`（只读，无计划门禁）；**SPAWN_WORKER（助理模式 2026-12）=委托 `SpawnResearcherTool` 的 `role=WORKER` 变体**（task 必填+briefing 可选，免 spec/planId，不带派发方活跃 planId；WORKER 自治执行、计划免审批）——构造函数新增 `spawnWorker: SpawnResearcherTool?=null`，**装配条件 = isAssistantSession（2026-12-09 用户裁定：WORKER 是助理模式对话 AI 的能力，主工作会话与 WORKER 自身一律 null）**，null 时 SPAWN_WORKER 返回 Error 引导改用 SPAWN/SPAWN_RESEARCHER，工具描述随 null 裁掉 SPAWN_WORKER 文案；STATUS/STOP=委托 `SubagentManager.status/stop`（agentId 空返回 Error 文本；STOP 传 `operator = "MAIN_AGENT"` 标记为 `"已被主agent关闭"`，区别于用户手动关闭的 `"被用户关闭"`）。**返回值增强 + STATUS 轮询拦截（2026-10）**：构造函数接收 `parentSessionId`；SPAWN/SPAWN_RESEARCHER 成功（非 Error）时在 JSON 后追加 `\nSubagent dispatched. N subagent(s) running. End your turn... Do NOT call subagent(STATUS) to poll.`（N = `manager.runningCountForSession(parentSessionId)`，spawn 已注册故含刚派出的这个；Error 含并发上限拒绝原样透传不追加）；STATUS 先查 `manager.runningCountForSession(parentSessionId) > 0`——本会话仍有 RUNNING 子代理时返回合成引导文案 `"Subagents are still running. Do NOT poll — end your turn now. You will be automatically woken when all results are in."` 而非实际状态，全部终态后才返回真实 status（NOT_FOUND + AgentRecoveryInfo 逻辑不变）。无 WAIT——子代理完成经事件链自动唤醒父 turn（§13）。仅主代理注册（canSpawn） |
+| `subagent/SubagentTool.kt` | subagent(action: SPAWN/SPAWN_RESEARCHER/STATUS/STOP, task?, briefing?, planId?, subtaskIndex?, agentId?) → JSON | **6→1 单一入口（2026-09）**，action 分流：SPAWN=委托 `SpawnAgentTool`——**planId 可选**：带 planId+subtaskIndex = 计划路径（硬校验 spec 存在性→`updatePlan` 原子置计划与子任务 IN_PROGRESS→PLAN_PROGRESS("subtask-started", subtasks 瘦身 wire 投影)→派 executor 执行存储的 spec，返回 `{agentId,status,modelName}`）；**无 planId = ad-hoc 执行路径**（task+briefing 直接派 executor，无 spec 门禁、不要求 subtaskIndex，用于小改动/自包含任务）；模型/推理档位动态读 session（批准时用户可能切了模型），角色独立配置时 SubagentConfigManager 优先（§3.5）；SPAWN_RESEARCHER=委托 `SpawnResearcherTool`（只读，无计划门禁）；STATUS/STOP=委托 `SubagentManager.status/stop`（agentId 空返回 Error 文本；STOP 传 `operator = "MAIN_AGENT"` 标记为 `"已被主agent关闭"`，区别于用户手动关闭的 `"被用户关闭"`）。**返回值增强 + STATUS 轮询拦截（2026-10）**：构造函数接收 `parentSessionId`；SPAWN/SPAWN_RESEARCHER 成功（非 Error）时在 JSON 后追加 `\nSubagent dispatched. N subagent(s) running. End your turn... Do NOT call subagent(STATUS) to poll.`（N = `manager.runningCountForSession(parentSessionId)`，spawn 已注册故含刚派出的这个；Error 含并发上限拒绝原样透传不追加）；STATUS 先查 `manager.runningCountForSession(parentSessionId) > 0`——本会话仍有 RUNNING 子代理时返回合成引导文案 `"Subagents are still running. Do NOT poll — end your turn now. You will be automatically woken when all results are in."` 而非实际状态，全部终态后才返回真实 status（NOT_FOUND + AgentRecoveryInfo 逻辑不变）。无 WAIT——子代理完成经事件链自动唤醒父 turn（§13）。仅主代理注册（canSpawn） |
 | `subagent/SubagentManager.kt` | spawn / status / stop(agentId, operator?=null, reason=...) / stopAllForSession / rollbackSubagents(parentSessionId, keptAgentIds) / runningCountForSession(parentSessionId) / getReport | 子代理生命周期管理：spawn 把 `SubagentRunnerImpl.run` 包进后台协程返回 agentId；`agents: ConcurrentHashMap<agentId, BackgroundAgent>` 收敛全部状态（含 parentSessionId/aiModel/reasoningLevel/task/briefing/planId/executorSubtaskIndex/planStore/stopReason/isDiscarded 元数据）；stop = cancel job（`operator` 非空如 `"MAIN_AGENT"` 时默认 `reason="已被主agent关闭"`，未传 `operator` 时默认 `reason="被用户关闭"`，在协程捕获时写入 result，发 SUBAGENT_STOPPED 汇报给主 AI）；**rollbackSubagents(parentSessionId, keptAgentIds)** = 回退历史时静默丢弃在目标回滚点时尚未创立的子代理（标记 isDiscarded 并 cancel，发 SUBAGENT_DISCARDED 通知前端移除，**坚决不发** SUBAGENT_STOPPED，不进 pendingEventMessages，不告知 AI）；**stopAllForSession(parentSessionId)** = abort/abortAndJoin 级联收割本会话 RUNNING 子代理（幂等）；**runningCountForSession(parentSessionId)** = 查询父会话当前 RUNNING 子代理数（纯读 ConcurrentHashMap 无需加锁；STATUS 轮询拦截 / SPAWN 返回值 runningCount / TurnExecutor 事件冲刷延后判断共用）；`getReport(agentId)` = SubagentReportData{agentId, role, status, reportPath?, content}；agent 已不在内存表时 status/getReport 经 `retired` 恢复部分认知；**生命周期事件**（可选注入 eventBus）：spawn 发 SUBAGENT_STARTED → 终态发 SUBAGENT_COMPLETED/ERROR/STOPPED（驱动父 turn 自动唤醒）/ SUBAGENT_DISCARDED（无感丢弃） |
 | `subagent/SpawnAgentTool.kt / SubagentAsyncTools.kt` | spawn_agent/spawn_researcher/agent_status/stop_agent | 内部实现类（被 `subagent` 工具委托），不再单独对外注册；`SubagentAsyncTools` 的 AgentStatusTool/StopAgentTool 类保留未删除（工程内部引用，wait 类 2026-09-25 已删）。**SpawnAgentTool briefing 透传（2026-12 更新）**：plan 路径透传显式 `args.briefing.takeIf { it.isNotBlank() }`（未传/空白仍为 null），`planDetail` 仍**绝不**自动注入（planDetail 可能含处理逻辑，与后续修订的 spec 产生两套要求）；spec 是唯一实现指令来源。ad-hoc 路径仍传调用方 `task`+`briefing`。调研结论/静态详情**不**注入——executor 需要时 `read_file .mederi/plans/{planId}/research.md` / `plan.md`（方案A，§8.1）；spec 作为 `plan` 参数单独传递（执行零漂移），不拼进 briefing。计划路径（planId+subtaskIndex）与 ad-hoc 路径（无 planId）的分流见本表 `subagent/SubagentTool.kt` 行。**apiKeyId 解析（2026-10）**：`effectiveApiKeyId = subagentConfig?.apiKeyId ?: apiKeyId`（`SubagentConfigManager.get(role, parentSessionId)` 读会话生效角色配置）——非 null 覆盖父会话 apiKeyId 透传 `subagentManager.spawn(apiKeyId=…)`，null=继承父；`API_KEY_ROTATION_ID` 哨兵原样透传，由下游 ApiKeyResolver/RotatingLLMClient 解释 |
-| `subagent/SubagentRunner(Impl).kt` | 接口 + 实现 | Impl 依赖 ProviderManager+ProjectManager+**mcpConnector+skills（由父 TurnExecutor 注入，仅透传；实际开关在 runTurn 的 AgentCapabilities 表）**；内存 InMemorySessionStore/HistoryStore + 独立 eventBus(replay=64) + 临时 Session(`sub_xxxxxxxx`, AUTONOMOUS) → 独立 TurnExecutor（**scope 继承调用方协程上下文**，取消可级联）→ 按角色拼 inputText + 统一 `buildSubagentActivePlan(role, task, briefing, plan)`（**子代理 # Active Plan 统一注入通道，2026-12**：仅 EXECUTOR 填充 `## Task`/`## Briefing`/`## Spec`，RESEARCHER/WORKER/BROWSER_* 返回 null 走同一通道零注入；后续扩展只需补对应角色分支）→ sendMessage(subagentRole=role, subagentActivePlan=…)（EXECUTOR: `buildExecutorInput` 为简洁执行触发句，Task/Briefing/Spec 挂载系统提示词 `# Active Plan` 尾部（免疫自动压缩、保持前缀缓存顺序），5 类 SPEC_FEEDBACK 回报机制；RESEARCHER: 只读调研）→ 等 MESSAGE_COMPLETED/ERROR 终态 → 取最后 ASSISTANT 文本；**CancellationException 重新抛出**（标记 STOPPED）；异常转 "[subagent error] ..."。**轮询作用域（2026-10）**：子代理 TurnExecutor 构造传 `rotationSessionId = parentSessionId`——子代理轮与父轮共享同一个轮询计数器（多 key 轮询序连续） |
+| `subagent/SubagentRunner(Impl).kt` | 接口 + 实现 | Impl 依赖 ProviderManager+ProjectManager+**mcpConnector+skills（由父 TurnExecutor 注入，仅透传；MCP 在 runTurn 走 McpLazyTools 懒加载，skills 目录清单按角色判定）**；内存 InMemorySessionStore/HistoryStore + 独立 eventBus(replay=64) + 临时 Session(`sub_xxxxxxxx`, AUTONOMOUS) → 独立 TurnExecutor（**scope 继承调用方协程上下文**，取消可级联）→ 按角色拼 inputText + 统一 `buildSubagentActivePlan(role, task, briefing, spec)`（**子代理 # Active Plan 统一注入通道，2026-12**：仅 EXECUTOR 填充 `## Task`/`## Briefing`/`## Spec`，RESEARCHER/BROWSER_* 返回 null 走同一通道零注入；后续扩展只需补对应角色分支）→ sendMessage(subagentRole=role, subagentActivePlan=…)（EXECUTOR: `buildExecutorInput` 为简洁执行触发句，Task/Briefing/Spec 挂载系统提示词 `# Active Plan` 尾部（免疫自动压缩、保持前缀缓存顺序），5 类 SPEC_FEEDBACK 回报机制；RESEARCHER: 只读调研）→ 等 MESSAGE_COMPLETED/ERROR 终态 → 取最后 ASSISTANT 文本；**CancellationException 重新抛出**（标记 STOPPED）；异常转 "[subagent error] ..."。**轮询作用域（2026-10）**：子代理 TurnExecutor 构造传 `rotationSessionId = parentSessionId`——子代理轮与父轮共享同一个轮询计数器（多 key 轮询序连续） |
 | `sandbox/CommandSandbox.kt` | `CommandSandbox(projectDirs,extraWritablePaths=[],protectedDirectories=[],deniedPaths=[])` + `SandboxStatus`；internal Linux/平台注入构造供测试 | 仅负责执行 OS 边界，不决定用户授权。`wrap(command, networkAccess=false, unsandboxed=false)` → `WrappedCommand(argv, warning, processGroupLeader)`；macOS Seatbelt 通过 `-p` 直接传可信 SBPL，无可写临时策略缓存，路径字符串转义/控制字符校验；完整 profile 探测失败阻止命令；默认网络关闭，单次联网只扩网络；显式 unsandboxed 仅无黑名单时跳过后端，保留进程组。macOS perl / Linux setsid 保证宿主直接子进程为组长，缺 setsid 阻止执行；Windows 受限后端暂不可用，禁止默默裸跑。`environmentNote` 注入后端能力事实 |
 | `sandbox/LinuxCommandSandbox.kt` | `internal LinuxCommandSandbox(projectDirs, extraPaths, home(仅兼容), tempDirs, probe, protectedDirectories=[],deniedPaths=[])`；`status(shell)` / `wrap(command: List<String>, networkAccess=false, fullAccess=false)` | 共享 `SandboxPaths`：根只读、批准根原路径 bind、保护路径后置只读 bind；移除家目录缓存默认白名单；bwrap 自建 `/dev`、独立 PID namespace `/proc`。默认 `--unshare-net` + seccomp：禁止 connect/sendto/sendmsg/sendmmsg/io_uring_setup，防 pathname Unix socket 通往宿主代理；x86_64/aarch64 ABI 白名单并拒绝 x32。BPF 由纯 Kotlin 生成，经固定 sh positional argv + 匿名 pipe/fd3 交给 `--seccomp 3`，不落可篡改文件且保留 payload stdin。联网授权保留文件系统挂载，去掉网络 namespace/filter。版本/完整实际配置探测各限 10 秒并截取 8KiB 输出，按网络策略分别缓存；失败不执行 payload、不裸跑。原生 Linux 验收覆盖宿主 Unix socket 和注册进程组回收；非 Linux 宿主跳过原生用例，`MEDERI_REQUIRE_LINUX_SANDBOX=1` 不允许跳过 |
 | `sandbox/SandboxPaths.kt` | `SandboxPaths(projectDirs, extraWritablePaths, tempDirs=defaultTempDirs(), protectedDirectories=[],deniedPaths=[])`；`deniedCanonicalPaths: List<Path>` / `allowsRead(path): Boolean` / `writableRoots: List<Path>` / `protectedPaths: List<Path>` / `allowsWrite(path): Boolean` | 文件工具与 OS 后端共用纯路径策略，不创建宿主目录。canonical 路径级 containment，普通文件白名单不扩大到父目录；默认仅实际 `/tmp`、TMPDIR/TEMP、JVM temp，不再放开整棵 `/private/var/folders`。合并根前收集每个项目/额外根现有 `.git/.agents/.codex/.aws`，解析 gitfile 与 worktree commondir，保护实际运行时配置目录；不泛锁项目 `.mederi` 计划产物。拒绝根目录及覆盖 `/proc`、`/dev`、`/sys` 的白名单 |
@@ -706,7 +708,7 @@ ALL_TOOL_NAMES     = FS + AGENT + PLAN + VERIFY + SUBAGENT + BROWSER_TASK + OFFI
 
 | 组件 | 位置 | 职责 |
 |---|---|---|
-| `AgentsFileLoader` | `…/project/AgentsFileLoader.kt` | ①指令链（向上 + 向下）：**向上**——项目目录探测 `.git` 得 git 根（无 .git 则项目目录自身），读取链上（git 根→项目目录，含两端）全部 AGENTS.md；**向下**——再扫项目目录的**直接子目录（一层）**里的 AGENTS.md（AGENTS.md 不保证在项目根/git 根，可能在下一级子目录如 `mederi/AGENTS.md`、或平级多目录如 `A/{B,C}/AGENTS.md`），跳过隐藏目录（`.git/.gradle/.idea/.mederi` 等，按 `.` 前缀）与生成/依赖目录（`build/node_modules/dist/out/coverage`，常量 `GENERATED_DIR_NAMES`）——防第三方依赖海量 AGENTS.md 爆上下文；更深子树交给懒发现。整体浅→深排列（深层细化覆盖浅层）；②子树发现：从工具访问路径向上到项目目录（不含）最近优先；③读取带大小上限（默认 64KB，超限截断；对标 Codex `project_doc_max_bytes` 但按**每文件**计，不做链共享预算）。读取失败静默跳过（增强项非硬依赖）。`AgentsFile(path, relativePath, content)` |
+| `AgentsFileLoader` | `…/project/AgentsFileLoader.kt` | ①指令链（向上 + 向下）：**向上**——项目目录探测 `.git` 得 git 根（无 .git 则项目目录自身），读取链上（git 根→项目目录，含两端）全部 AGENTS.md；**向下**——再扫项目目录的**直接子目录（一层）**里的 AGENTS.md（AGENTS.md 不保证在项目根/git 根，可能在下一级子目录如 `mederi/AGENTS.md`、或平级多目录如 `A/{B,C}/AGENTS.md`），跳过隐藏目录（`.git/.gradle/.idea/.mederi` 等，按 `.` 前缀）与生成/依赖目录（`build/node_modules/dist/out/coverage`，常量 `GENERATED_DIR_NAMES`）——防第三方依赖海量 AGENTS.md 爆上下文；更深子树交给懒发现。整体浅→深排列（深层细化覆盖浅层）；②子树发现：从工具访问路径向上到项目目录（不含）最近优先；③全文读取，无大小上限（`file.readBytes().decodeToString()`，不做截断、不做预算）。读取失败静默跳过（增强项非硬依赖）。`AgentsFile(path, relativePath, content)` |
 | `AgentsSubtreeDiscovery` | `…/tools/FileSystemTools.kt` 顶层 fun interface | 懒发现回调：`suspend onAccessed(accessedPath) → AgentsFile?`（只返回"本次新发现"的）。TurnExecutor 组合 loader + 当前项目读取策略 + 会话级去重 registry 提供；先过滤黑名单再登记去重，拒绝过的内容不会因后续解除黑名单而永久漏注入 |
 | 注入 | `SystemPrompts.withProjectRules(prompt, files)` + TurnExecutor.sendMessageInternal | 每轮 turn 读指令链 → 系统提示词追加 `# Project Instructions (AGENTS.md)` 段（每文件带 relativePath 标题）；仅主代理注入；子代理由主代理将适用规则写入 task/briefing/spec；读取失败不阻塞 turn |
 | 懒发现 | ReadFileTool/ListDirectoryTool.execute 成功后 | `appendDiscoveredAgents`：新发现的 AGENTS.md 以 `--- AGENTS.md (relativePath) ---` 块追加到工具返回文本末尾；会话级 registry 去重（v1 内存态，重启后首次访问会重复注入一次，可接受） |
@@ -1048,21 +1050,40 @@ classDiagram
         class McpConnector {
             +discover(config) McpDiscoveryResult
             +verify(connection) McpVerifyResult
-            +openSession() McpSession
+            +catalog() List~McpCatalogServer~
+            +connectForLazyUse(serverName) McpLazyConnection
+            +describeFailure(e) String
+            % 目录只读 store（服务名+配置说明，不连接、不列工具）
             % transport 映射: stdio→jvmMain起进程+defaultStdioTransport
             % remote sse→SseClientTransport / 默认→mcpStreamableHttpTransport
-            % 工具名加 server 前缀(serverName_toolName)防撞名
+            % openSession()/McpSession/MederiMcpTool 为旧的全量连线工具面（供 verify/discover），
+            %   turn 工具面已改为 McpLazyTools 懒加载，schema 不并入注册表
         }
-        class McpSession {
-            +tools: List~ToolBase~
+        class McpLazyConnection {
+            +toolCatalog: List~McpLazyToolInfo~
+            +call(tool, arguments) CallToolResult
             +close()
         }
         class PrefixedMcpToolDescriptorParser
         class MederiMcpTool {
-            % 定制 McpTool：LLM 侧带前缀名，server 调用回落原始名(ToolId)
+            % 旧全量连线工具：LLM 侧带前缀名，server 调用回落原始名(ToolId)
         }
         class McpStdioTransport {
             <<expect/actual>>
+        }
+    end
+    subgraph tools["tools/ MCP 懒加载固定工具面"]
+        class McpLazyTools {
+            +catalog(server) String
+            +call(server, tool, arguments) String
+            +closeAll()
+            % 每 turn 一个实例；连接按服务名缓存，turn 末统一关闭
+        }
+        class McpCatalogTool {
+            % mcp_catalog：首用连接、返回工具名+说明+input schema
+        }
+        class McpCallTool {
+            % mcp_call：复用连接执行；错误原文回喂模型自纠
         }
     end
     subgraph market["mcp/market/ 市场"]
@@ -1088,15 +1109,19 @@ classDiagram
     McpServerManagerImpl --> McpServersParser
     McpServerConfig --> McpConnection
     McpConnector --> McpServersStore
-    McpConnector --> McpSession
+    McpConnector --> McpLazyConnection : connectForLazyUse
     McpConnector --> PrefixedMcpToolDescriptorParser
     McpConnector --> McpStdioTransport
+    McpLazyConnection --> McpConnector
+    McpLazyTools --> McpConnector
+    McpCatalogTool --> McpLazyTools
+    McpCallTool --> McpLazyTools
     McpMarketManagerImpl --> McpMarketSource
     McpMarketManagerImpl --> McpClientConfigBuilder
     McpMarketManagerImpl --> OfficialRegistrySource
 ```
 
-**关系**：市场产出标准 mcpServers JSON → `McpServerApi.install` 消费入库 McpServersStore；两者零耦合。`McpConnector`（引擎）读 McpServersStore 的已启用配置 → 经 Koog `agents-mcp` + MCP Kotlin SDK 连 server、listTools、把工具转成 Koog `Tool`（`PrefixedMcpToolDescriptorParser` 加 `serverName_` 前缀防撞名；Koog 原版 `McpTool` 用 `descriptor.name` 调 server，前缀后 server 找不到工具——故用 `MederiMcpTool` 定制，server 调用回落 metadata[ToolId] 的原始名）。可用性 = 真连接（initialize + listTools 计数），替代了早期手写握手 `McpVerifier`（已删）。
+**关系**：市场产出标准 mcpServers JSON → `McpServerApi.install` 消费入库 McpServersStore；两者零耦合。`McpConnector`（引擎）读 McpServersStore 的已启用配置。`verify`/`discover` 时经 Koog `agents-mcp` + MCP Kotlin SDK 真连 server、initialize + listTools 计数（`PrefixedMcpToolDescriptorParser` 加 `serverName_` 前缀防撞名，`MederiMcpTool` 让 server 调用回落 metadata[ToolId] 的原始名；这条全量连线工具面仅用于验证/发现）。**turn 工具面走懒加载**：`catalog()` 只读 store 给出服务名 + 配置说明（不连接、不列工具）；`connectForLazyUse(serverName)` 首用时真连并取该服务的工具目录 `McpLazyToolInfo(name, description, inputSchemaJson)`，`describeFailure(e)` 把连接失败转脱敏文本。替代了早期手写握手 `McpVerifier`（已删）。
 
 **本地运行时**（`core/src/jvmMain/kotlin/xyz/mederi/mcp/runtime/McpRuntime.kt`）：`missing(): Set<Component>` 对必装的 `NODE`（Node.js、npm/npx）、`PYTHON`（Python 3）、`GIT` 实际执行探针，不设 Mederi 专属的最低版本。uv/uvx 仍可用于 MCP stdio，但不参加启动检查。MCP stdio 的 `stdioCommandLine()` 在找不到 `uvx` 时尝试等价的 `uv tool run`；两者都缺失时抛出 `McpRuntimeUnavailableException`，只对该 MCP 返回安装指引。MCP stdio、Git 工作区驱动与探针使用同一套命令解析；默认查继承的 PATH 和平台常见安装目录。MCP 配置显式提供的 PATH 优先。Windows 上 Node.js 自带的 npm/npx 批处理入口通过 `node.exe` 直接执行对应的 JavaScript，参数按原样传给进程。
 
@@ -1104,7 +1129,7 @@ classDiagram
 
 domain 模型（market）：`McpSearchResult/McpServerSummary/McpServerDetail/McpPackage/McpRemote/McpTransport/McpKeyValue/McpArgument/McpInputSpec/McpInstallOption(kind: LOCAL/REMOTE, id="package-N"/"remote-N")/McpInputField`；servers：`McpInstallResult(installed, errors)`、`McpServerInfo(name, enabled, kind, summary, status=UNCHECKED, toolCount?, lastError?, lastCheckedAt?)`、`McpVerifyResult(ok, latencyMs, serverInfo?, toolCount?, error?)`、`McpToolInfo(name, description?)`、`McpDiscoveryResult(ok, tools, error?)`、`McpServerStatus(UNCHECKED/OK/FAILED)`。
 
-**接线**：`McpConnector` 由 `Mederi.create` 装配 → `McpServerManagerImpl`（verify/discover）+ `SessionManagerImpl → TurnExecutor`（每个 turn 按 `AgentCapabilities.of(role).inheritMcp` 决定是否 `openSession()` 合并 MCP tools 进 `ToolFactory.build(mcpTools=...)`——**继承面 = WORKER + BROWSER 配置角色（2026-12-09 起 MAIN/EXECUTOR/RESEARCHER 不继承 MCP：主代理降本、执行器只写代码、研究员只读调研）**，每子代理 turn 独立现连现断，turn 结束 `McpSession.close()`；`McpSession.connectionFailures` 收集 `McpConnectionFailure(serverName, reason)`，经 `SystemPrompts.withMcpConnectionFailures` 放进本轮模型上下文。缺 uv 提供具体安装提示，其他连接失败仅传递错误类别，不附带连接参数、环境变量或原始异常。调用阶段的失败经 Koog 工具结果返回给模型；无 MCP 工具时旁路合并省略）。依赖：`ai.koog:agents-mcp:1.2.0-beta` + `ktor-client-core/cio` + `ktor-sse`（core 新增）。
+**接线（2026-12 v1 懒加载）**：`McpConnector` 由 `Mederi.create` 装配 → `McpServerManagerImpl`（verify/discover）+ `SessionManagerImpl → TurnExecutor`。MCP 工具面收敛为 `tools/McpLazyTools` 的两个固定工具 `mcp_catalog(server)` / `mcp_call(server, tool, arguments)`，注册进 `ToolFactory.build(mcpLazyTools=...)`；**不再每轮 turn 预连所有 server、也不再把 MCP schema 整包并入工具表**。系统提示词只拼一段 `# MCP Servers` 目录（`SystemPrompts.mcpCatalogSuffix`，服务名 + 配置说明，注入工作主代理 / EXECUTOR / RESEARCHER，助理纯聊天面排除，无已配置服务则整段不出现）；模型先用 `mcp_catalog` 看某服务的工具名 + 一句话说明 + input schema（首用才连接），再 `mcp_call` 复用同一连接执行。连接按服务名缓存在本 turn 实例内，turn 末 `McpLazyTools.closeAll()` 统一关闭。缺 uv 提供具体安装提示；连接失败经 `describeFailure` 转脱敏文本回喂模型（不泄露连接参数、环境变量或原始异常）；服务端校验错误原文回喂供模型自纠；无已配置服务时两个工具如实报错。依赖：`ai.koog:agents-mcp:1.2.0-beta` + `ktor-client-core/cio` + `ktor-sse`（core 新增）。契约观测：`core/src/jvmTest/kotlin/xyz/mederi/tools/McpLazyToolsContractTest.kt` → `core/build/mcp-lazy-observations.json`。
 
 ## 11. 事件系统（`…/model/MederiEvent.kt`）
 
@@ -1145,40 +1170,54 @@ domain 模型（market）：`McpSearchResult/McpServerSummary/McpServerDetail/Mc
 
 ## 13. 提示词组装（`…/prompt/`）
 
-文件：`core/src/commonMain/kotlin/xyz/mederi/prompt/{SystemPrompts,GeneralPrompts,CodingPrompts,PromptGuides,EnvironmentInfoProvider,SteeringPrompt}.kt`。
+文件：`core/src/commonMain/kotlin/xyz/mederi/prompt/{SystemPrompts,EnvironmentInfoProvider,SteeringPrompt,ActivePlansSuffix}.kt`（2026-12 v1 骨架重构：`GeneralPrompts`/`CodingPrompts`/`PromptGuides` 及中心能力表 `AgentCapabilities`、`WORKER` 角色均已删除；一切工具用法迁入工具描述，文案真理源在代码，本节只记结构与行为）。契约观测：`core/src/jvmTest/kotlin/xyz/mederi/prompt/PromptSkeletonContractTest.kt` → `core/build/prompt-skeleton-observations.json`；顺序不变量另由 `TurnExecutorPromptOrderTest` 锁定。
+
+**profile × section 注册表**：`SystemPrompts` 内部以 `PromptProfile(id, sections)` + `PromptSection(id, render(ctx))` 注册公共文案，`renderProfile` 按 section 顺序 `joinToString("\n\n")` 渲染。四个 profile：
+- `MAIN_PROFILE`（`build(agentMode)`）：协作骨架按 IDENTITY → HONESTY → EVIDENCE → COMMUNICATION（含 artifact 信封语法）→ BUSINESS_VS_TECHNICAL → WORKFLOW → REPORTING（验收汇报四要素格式：改了什么/为什么/怎么验证/风险，业务语言；截图交付：UI 改动且可截图时未走计划直接在对话里发、写报告时随报告，不能截则省略；验收不委托——子代理报告是声称不是验收，只认自己跑出的机器证据）→ MODE（`agentMode` 上下文段）→ RENDERING（含报告截图排版（一段一图、显式尺寸、2-3 张图集）与 `vlr` 竖排文字规则：蒙古文/满文等自上而下书写、列从左向右，无工具承载故常驻骨架）→ SAFETY 顺序排列；工具用法、系统化汇报模板不再常驻骨架。EXECUTOR_PROFILE 同挂 RENDERING。
+- `EXECUTOR_PROFILE`（`forSubagent(EXECUTOR)`）：执行者身份 + EVIDENCE + 探索/架构地图（按模型 `optimizeForRequestCount` 切换批量策略，含写者专属并行/地图维护纪律）+ 工作目录 + Plan-based / Ad-hoc 两条执行路径；spec 遵循与五类 SPEC_FEEDBACK 由该 profile 承载。
+- `RESEARCHER_PROFILE`（`forSubagent(RESEARCHER)`）：只读配置 + 研究任务边界 + EVIDENCE + 探索/架构地图（只读版，无写者纪律）+ 研究纪律 + 报告段。
+- `ASSISTANT_PROFILE`（`forAssistantMain()`）：助理纯聊天委派角色；`DISPATCH_END_TURN_GUIDANCE` 作为 SSOT 常量被工具描述与助理提示词共用。`forSubagent(BROWSER_*)` 抛 `IllegalStateException`（配置专属角色，不经 turn 子代理路径）。
 
 ```mermaid
 flowchart TD
-    CONFIG["configSection(agentMode)"] --> COMMON["COMMON 固定通用骨架"]
-    COMMON --> MODE["工作流范围 + workflowSection(agentMode)"]
-    MODE --> SKILLS["withSkillsAndActive: 可用清单 + 已激活全文"]
-    SKILLS --> RULES["withProjectRules: 仅主代理注入 AGENTS.md"]
-    RULES --> DYNAMIC["dynamicSuffix: 活跃 plan 或 todo, 互斥"]
-    DYNAMIC --> ENV["EnvironmentInfoProvider: 环境动态后缀"]
-    ROLE["forSubagent(role)"] --> EXEC["Executor: 计划 spec / ad-hoc 两种规则"]
-    ROLE --> RESEARCH["Researcher: 来源事实 + 推导 + 证据报告"]
-    ROLE --> WORKER["Worker: 自治执行 / 计划免审批 / 回报证据"]
-    ASSISTANT["forAssistantMain(): 助理主代理（纯对话）"]
+    PROFILE["prompt/SystemPrompts: profile × section 注册表"] --> BUILD["build: MAIN 骨架"]
+    PROFILE --> EXEC["forSubagent(EXECUTOR): 执行者 profile"]
+    PROFILE --> RESEARCH["forSubagent(RESEARCHER): 只读研究 profile"]
+    PROFILE --> ASSISTANT["forAssistantMain: 纯聊天委派 profile"]
+    BUILD --> SKILLS["withSkillsForRole: skills 目录清单(工作角色) + 已激活全文(全员)"]
+    SKILLS --> RULES["withProjectRules: 仅工作主代理注入 AGENTS.md"]
+    RULES --> MCP["mcpCatalogSuffix: # MCP Servers 目录(工作角色, 不连接)"]
+    MCP --> DYNAMIC["dynamicSuffix: 活跃 plan 或 todo, 互斥; activePlansSuffix: 项目活跃计划"]
+    DYNAMIC --> ENV["composeSystemPrompt: 静态骨架 → 动态段(环境/看板/计划/目录)"]
 ```
 
-- `build(agentMode)` 固定拼接配置声明、COMMON、工作流适用范围与模式说明；不接受 `hasBrowser`，主代理与 turn 子代理通用提示词不包含浏览器说明或可用性声明。能力来自实际注册的工具及其 schema；专用 Operator/Brain 提示词仍由各自模块提供。编码原则固定挂载但明确条件适用。`dynamicSuffix(activePlan, activeTodo)` 单独提供动态状态，始终在 skills/项目规则之后，保持连续静态前缀。最终拼接顺序由 `composeSystemPrompt(base, kanban, environment, planTodo, planLast, activePlans = "")` 单点定义：`planLast=false`（主代理）= 计划/todo → 看板 → 活跃计划段 → 环境；`planLast=true`（子代理，`subagentRole != null`）= 看板 → 活跃计划段 → 环境 → 计划段，使执行器的 `# Active Plan`（含 `## Spec`）成为系统提示词最后一段（`TurnExecutorPromptOrderTest` 锁两条不变量）。
-- COMMON = 简短宿主事实（无泛化角色扮演）+ GeneralPrompts + 意图理解/冲突处理/输入核验 + 沟通风格 + 条件编码原则 + 工具指南 + 计划/Spec/报告核验/研究委派指南 + 工作目录/沙箱 + 讨论与执行/可选委派/软件 Plan Loop + 交付与 Markdown/Mermaid 渲染规则。篇幅不再沿用旧版 3.8k/1.3k token 估值；字符数不等于实际模型 tokenizer token 数。
-- 主代理沟通规则：每次收到用户消息（含执行中插话），在下一次工具调用前先输出面向用户的正文。能回答就先答，需要调查就说清待确认事项和第一步。上次告知用户的步骤完成、得出结论或受阻时，先反馈结果，再进入下一步。一个步骤可包含多次工具调用。这条规则由主代理提示词承载。
-- `GeneralPrompts.EVIDENCE_AND_CAUSAL_REASONING` 在通用原则后挂载，主代理、EXECUTOR、RESEARCHER 均完整复用一次：以可靠证据建立因果解释，必要时通过可复现实验检验假设；方案解释如何消除产生问题的机制，验证原始失败及相关行为。不规定读取/搜索次数、替代解释数量或调查工作量，不把推测写成事实，不新增运行时代码门禁。委派成本只用于选择由谁调查，不省略必要证据。
-- 通用协作：只读调查可先行；执行前讨论具体方案，实质决策用 ask_user 选择题确认，已确认的不重复问。讨论和计划鼓励在有助理解时使用 Mermaid。正式计划不包含开放问题或未确认默认；`WritePlanArgs.openQuestions` 为旧数据兼容保留，新调用留空（提示词/工具描述约定，无新增代码门禁）。
-- Plan Loop 仅用于以软件为交付物的复杂开发；研究、浏览器操作、Office/文档工作无论复杂度均走讨论确认 → 执行 → 实际结果验收，可用 todo。临时脚本不触发软件 Plan；混合任务只对独立软件开发部分使用 Plan。
-- 委派可选：综合上下文增长及后续价值、并行收益、交接/重复读取/等待/核验成本。简短查询通常主线完成；大量一次性收集/交叉核对优先考虑委派；持续讨论和决策保留主线。任务类型、文件数、进入 Plan 均不强制 spawn。`generate_spec` 成功结果及工具描述也允许直接执行。
-- `forSubagentExecutor()` 独立提示词：计划路径遵守存储 spec、范围与五类 SPEC_FEEDBACK，执行适用 build/compile 检查（不适用时 spec 说明原因并给替代非测试检查），计划测试交父代理；ad-hoc 路径按 task+briefing 执行任意交付并做适当检查，不套必编译/禁测试约束。两条路径均不自行计划、派发或询问终端用户。
-- 系统性汇报约束（2026-11，两步演进）：①截图规则——`forSubagentExecutor()` 汇报行要求：改动涉及 UI 且项目可用测试代码截图时跑截图设施并在汇报附截图（`![caption](/abs/path.png)`），显式注明属汇报证据、非计划测试验证（与计划路径"不跑测试"规则解冲突），无法产出须说明原因。②主代理 `OUTPUT_FORMAT` 交付段升级为系统性汇报——代码改动任务（直接改/子代理改）完成时必须产出系统性汇报 artifact（reader 可打开、可导出）：结论（达成/部分/失败）、背景与方案、改动清单（file:// 链接 + diff）、验证证据（每条 case 期望值 vs 实际值 + 判定）、UI 截图、未尽事项与风险、回滚指引；chat 最终响应只留简短结论 + 汇报指引（定义"chat + report 组合 = 完整交付单元"，report 属交付内容非可折叠工作记录，解与 "self-contained final response" 旧规则的字面冲突）；Plan Loop 第 6 步的验收证据报告落点同步改为该 artifact。EXECUTOR 截图规则显式豁免计划路径 no-test 禁令（"exempt from the plan path's no-test rule"）。
-- `forSubagentResearcher()` = 只读配置 + 研究任务边界 + GeneralPrompts + 研究工具 + RESEARCH_DISCIPLINE + OUTPUT_FORMAT + MERMAID_GUIDELINES。事实有已读来源；允许专业推理但区分事实/推导/假设，证据可纠正父代理前提。按时效相关性检查日期，报告提供结论、推理、出处和必要原文，避免全量摘抄。
-- `forAssistantMain()`（助理模式 2026-12 D8，公开）= 助理主代理专属提示词（TurnExecutor 对 `isAssistantMain` = **session.sessionType != WORK** 且 subagentRole==null 走此路径——**模式只读会话声明字段（2026-12-09 用户裁定：core 不按项目归属猜模式，sessionType 由 API 层创建会话时声明）**）：纯对话角色——无文件/命令/web/plan/todo 工具，自身不读不写不执行不搜索；所有工作经 subagent 工具派子代理（SPAWN 执行 / SPAWN_RESEARCHER 只读调研 / SPAWN_WORKER 非平凡任务），任务含糊先用 ask_user 澄清再派；子代理回报是唯一事实来源，不编造结果/文件内容/检查结论；派发后下一响应为无工具阶段说明，自动唤醒不轮询。
-- `forSubagentWorker()`（助理模式 2026-12 D3/D5/D6，private，经 `forSubagent(WORKER)` 分派）= WORKER 子代理提示词：任务级主 agent 化身，拿到助理分配的非平凡任务后自治执行——自己分析、决定建不建计划/怎么拆/派谁（可 spawn EXECUTOR/RESEARCHER，不递归 spawn WORKER）；沙盒档位继承助理对话设置（越界被拦则调整方案不越权）；计划免审批（AUTONOMOUS 自动批准）；无 ask_user（澄清是助理职责）；完成后向助理回报结果与证据。
-- `OUTPUT_FORMAT` 要求把实际发现、验证结果、方向变更与阻塞作为普通进展消息。可选的例行操作旁白可单独发一条消息，首行为 `<!-- mederi:work-note -->`，供会话 UI 折叠。进展、提问和交付使用普通消息；此标记保留在原始 Markdown 与消息历史中。
-- `PromptGuides` 保留工具依赖顺序、I/O 契约撰写指南（参照值三来源 + 基线采集判断 + 取证命令 JSON 协议 + 端到端引导）、计划概览/附录、软件 Spec（Contract cases）、委派核验、研究 briefing、沙箱与渲染事实。移除过时 JSON 计划范例；预期值必须是真实可观测标量，禁用无信息量通过标记。工具 schema 为参数真理源。
-- `PLAN_OVERVIEW_GUIDE` 的实现方案说明已核实现状、原因/需求缺口、目标行为、数据/控制流与验收依据，不能以目标、文件列表或空泛一句话代替；复杂依据按 `PLAN_APPENDIX_GUIDE` 放详情/附录。`SPEC_WRITING_GUIDE` 派发前自检真实路径/签名、前序实际结果、调用点与跨端对应、边界语义、构建/行为验证及停止边界。父代理负责 spec 正确性，不把未核实判断作为事实下发；执行器核对引用源码，发现事实冲突或无法解决原问题则上报，不能照错执行或擅改 spec。主代理核对影响修复的子代理结论的关键来源；研究员报告未找到/未证实与搜索局限，保留关键原文证据。
-- 主代理/研究员的 `read_file` 指南与 `FileSystemTools` 一致：offset 从 1 开始，默认 1；max_lines=0 为不限制行数，返回行号仅供引用，分页按工具给出的 next offset 继续。
-- `withSkillsAndActive(basePrompt, available, active)`：每个清单项独立成行，清单和激活正文以空行分段；load_skill 激活后下一 turn 的系统段挂全文，不读进历史。Skill 在当前角色权限、用户约定范围内细化通用工具指南，不能覆盖这些边界。主代理与 EXECUTOR 继承 skills；Researcher 不继承（由 AgentCapabilities 控制）。
-- `withProjectRules(basePrompt, files)` 按浅→深追加 AGENTS.md，由 TurnExecutor 仅对主代理调用。静态规则与环境信息不逐条复制进用户历史；EnvironmentInfoProvider 每轮刷新时间、shell/沙箱、项目路径和停止任务。
+**装配顺序不变量**：静态骨架 → skills → AGENTS.md → 动态段；动态段永远在静态骨架之后，保证 OpenAI 按最长前缀缓存（prefix cache）不变量。`composeSystemPrompt(base, kanban, environment, planTodo, planLast, activePlans, mcpCatalog)` 是唯一拼接定义点（TurnExecutor 只调这里）：
+- `planLast=false`（主代理）= 骨架 → 计划/todo → 看板 → 活跃计划段 → MCP 目录 → 环境。
+- `planLast=true`（子代理，`subagentRole != null`）= 骨架 → 看板 → 活跃计划段 → 环境 → MCP 目录 → 计划段；执行器 `# Active Plan` 承载 `## Task`/`## Briefing`/`## Spec`，Spec 是其唯一需求来源，压在最末（末位注意力最强，环境不再尾随其后）。
+
+**状态注入矩阵**（谁注入什么；文案见代码）：
+
+| 段 | 工作主代理 | EXECUTOR | RESEARCHER | 助理主代理 |
+|---|---|---|---|---|
+| 静态 profile 骨架 | MAIN | EXECUTOR | RESEARCHER | ASSISTANT |
+| skills 目录清单（`withSkillsForRole`） | ✓ | ✓ | ✓ | ✗（纯聊天面） |
+| 已激活 skill 全文（load_skill 产出） | ✓ | ✓ | ✓ | ✓ |
+| AGENTS.md 指令链（`withProjectRules`） | ✓ | ✗（task/spec 携带约束） | ✗ | ✗ |
+| 看板段（`formatOpenKanbanPrompt`） | ✓ | ✗ | ✗ | ✗ |
+| 活跃计划段（`activePlansSuffix`，项目级只读） | ✓ | ✗ | ✗ | ✗ |
+| 活跃 plan / todo（`dynamicSuffix`，互斥） | ✓ | ✓（仅 `# Active Plan`） | ✗ | ✗ |
+| MCP 目录段（`mcpCatalogSuffix`） | ✓ | ✓ | ✓ | ✗ |
+| `mcp_catalog` / `mcp_call` 工具 | ✓ | ✓ | ✓ | ✗ |
+| 环境信息（`EnvironmentInfoProvider`） | ✓ | ✓ | ✓ | ✓ |
+
+**懒加载形态**：skills 目录清单只给 name/description/location，模型经 `load_skill` 按需激活（全文进系统提示词、不进对话历史）；MCP 目录段只给服务名 + 配置说明，模型经 `mcp_catalog(server)` 看工具名/schema、`mcp_call(server, tool, arguments)` 调用，连接首用才开、turn 末 `closeAll`（详见 §10）。二者都避免把细节整包塞进每轮系统提示词。
+
+- 主代理沟通/协作骨架（讨论先行、说人话、少即是多）由 `MAIN_PROFILE` 承载：能直接答就直接答、需调查先说清待确认事项；执行前讨论方案、实质决策用 ask_user；Plan Loop 仅用于以软件为交付物的复杂开发。`WritePlanArgs.openQuestions` 为旧数据兼容保留，新调用留空（无新增代码门禁）。
+- EVIDENCE section 由 MAIN / EXECUTOR / RESEARCHER 三个 profile 各挂一次：以可靠证据建立因果解释、不确定时做聚焦实验、不把推测写成事实、不新增运行时代码门禁。
+- 执行器 profile 的 spec 路径遵守存储 spec 与五类 SPEC_FEEDBACK，执行适用 build/compile 检查（不适用时 spec 说明原因并给替代），计划测试交父代理；ad-hoc 路径按 task+briefing 交付并适当核验，不套必编译/禁测试约束。两路径均不自行计划、派发或问用户。
+- 报告与截图纪律、委派成本权衡、渲染规则等行为约束由对应 profile 的 section 承载（截图=主代理交付职责：未走计划的改动直接在对话里发、写报告时随报告，不能截省略；EXECUTOR 测试边界=冒烟级「能跑通不报错」，不跑截图设施/更大套件、不声称行为验收；主代理=出题人+批卷人，子代理报告只是声称，验收只认主代理自己跑出的机器证据；排版统一由 RENDERING 承载）；此处不抄文案。
+- `withSkillsForRole(base, available, active, isAssistantMain)`：skills 目录对全部工作角色常驻、助理排除；已激活 skill 全文对所有角色注入（那是 `load_skill` 的产出本体）；清单段只给 name/description/location，全文经 `# Active Skill Workflows` 注入。Skill 只在角色权限与用户约定范围内细化工具用法，不覆盖安全边界。
+- `withProjectRules(basePrompt, files)` 按浅→深追加 AGENTS.md；`AgentsFileLoader` 全文读取、无大小上限；仅工作主代理调用，读取失败不阻塞 turn。
 - 子代理派发后下一响应必须是无工具的阶段回复，说明等待什么且不冒称整体完成；终态事件自动聚合唤醒，不轮询。完成时正式交付自足，与过程记录区分。
 
 ### 报告与计划状态落盘

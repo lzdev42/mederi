@@ -16,8 +16,7 @@ class SystemPromptsTest {
     @Test
     fun turnPromptsDoNotAdvertiseBrowserToolsOrCapabilities() {
         val prompts = AgentMode.entries.map { SystemPrompts.build(it) } +
-            listOf(xyz.mederi.domain.model.SubagentRole.EXECUTOR, xyz.mederi.domain.model.SubagentRole.RESEARCHER)
-                .map { SystemPrompts.forSubagent(it) }
+            listOf(SubagentRole.EXECUTOR, SubagentRole.RESEARCHER).map { SystemPrompts.forSubagent(it) }
         prompts.forEach { prompt ->
             assertFalse(prompt.contains("browser", ignoreCase = true), "通用角色的提示词不宣传浏览器，能力由实际工具声明提供")
         }
@@ -41,7 +40,7 @@ class SystemPromptsTest {
     @Test
     fun dynamicSuffix_appendTodo() {
         val result = SystemPrompts.dynamicSuffix(null, "- item")
-        assertTrue(result.contains("# Current Todo"), "无 plan 有 todo 时应包含 Current Todo 段")
+        assertTrue(result.contains("# Current Todo"), "无 plan 有 todo 时应挂 Current Todo 段")
         assertTrue(result.contains("- item"), "应包含 todo 内容")
         assertFalse(result.contains("# Active Plan"), "无 plan 时不应包含 Active Plan 段")
     }
@@ -64,16 +63,17 @@ class SystemPromptsTest {
     }
 
     @Test
-    fun dispatchEndTurnGuidance_isSharedVerbatimAcrossTurnPrompts() {
-        val guidance = xyz.mederi.prompt.SystemPrompts.DISPATCH_END_TURN_GUIDANCE
-        val prompts = listOf(
+    fun dispatchEndTurnGuidance_isOwnedByAssistantPromptAndToolDescriptions() {
+        val guidance = SystemPrompts.DISPATCH_END_TURN_GUIDANCE
+        val assistant = SystemPrompts.forAssistantMain()
+        assertTrue(assistant.contains(guidance), "助理提示词必须持有派发后结束 turn 的措辞")
+        assertEquals(1, assistant.countOccurrences(guidance), "同一提示词内不应重复派发纪律")
+        listOf(
             SystemPrompts.build(AgentMode.APPROVAL),
-            SystemPrompts.forAssistantMain(),
-            SystemPrompts.forSubagent(SubagentRole.WORKER)
-        )
-        prompts.forEach { prompt ->
-            assertTrue(prompt.contains(guidance), "五处措辞必须共用同一句原文")
-            assertEquals(1, prompt.countOccurrences(guidance), "同一提示词内不应重复派发纪律")
+            SystemPrompts.forSubagent(SubagentRole.EXECUTOR),
+            SystemPrompts.forSubagent(SubagentRole.RESEARCHER),
+        ).forEach { prompt ->
+            assertFalse(prompt.contains(guidance), "静态骨架不再重复工具描述中的派发纪律")
         }
     }
 
@@ -85,7 +85,6 @@ class SystemPromptsTest {
                 SystemPrompts.forAssistantMain(),
                 SystemPrompts.forSubagent(SubagentRole.EXECUTOR),
                 SystemPrompts.forSubagent(SubagentRole.RESEARCHER),
-                SystemPrompts.forSubagent(SubagentRole.WORKER)
             )
         prompts.forEach { prompt ->
             assertFalse(cjk.containsMatchIn(prompt), "进入模型上下文的提示词不应含中文渲染段名")

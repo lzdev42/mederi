@@ -19,11 +19,9 @@ import kotlin.io.path.relativeTo
  *    从该路径向上到项目目录（不含）找最近的指令文件（override 优先），
  *    黑名单过滤先于去重。
  *
- * @param maxFileBytes 单个指令文件的读取大小上限（字节）。
  * @param isPathDenied 路径黑名单判断。
  */
 class AgentsFileLoader(
-    private val maxFileBytes: Long = DEFAULT_MAX_FILE_BYTES,
     private val isPathDenied: (java.nio.file.Path) -> Boolean = { false },
 ) {
 
@@ -32,7 +30,7 @@ class AgentsFileLoader(
      *
      * @param path 绝对路径（规范化后）。
      * @param relativePath 相对项目目录的路径（可能含 `..`，用于提示词中展示）。
-     * @param content 文件内容（超限已截断）。
+     * @param content 文件完整内容。
      */
     data class AgentsFile(val path: String, val relativePath: String, val content: String)
 
@@ -127,17 +125,11 @@ class AgentsFileLoader(
         return start
     }
 
-    /** 读取单个指令文件：超限按 UTF-8 边界安全截断（上限单位=字节），读取失败返回 null。 */
+    /** 读取单个指令文件的完整内容；读取失败返回 null。 */
     private fun readAgentsFile(file: File, projectDir: java.nio.file.Path): AgentsFile? {
         if (!file.isFileSync()) return null
         return try {
-            val raw = file.readBytes()
-            val content = if (raw.size > maxFileBytes) {
-                decodeUtf8Prefix(raw, maxFileBytes.toInt()) +
-                    "\n... (truncated, file is ${raw.size} bytes, limit is $maxFileBytes)"
-            } else {
-                raw.decodeToString()
-            }
+            val content = file.readBytes().decodeToString()
             val path = file.toPath().absolute().normalize()
             AgentsFile(
                 path = path.toString(),
@@ -149,24 +141,6 @@ class AgentsFileLoader(
         } catch (_: java.nio.file.InvalidPathException) {
             null
         }
-    }
-
-    /**
-     * 按 UTF-8 字符边界安全截断到 [limit] 字节以内（不产生半个字符）。
-     *
-     * 上限单位是字节（与 [maxFileBytes] 语义一致）：截断点落在多字节字符中间时
-     * 逐字节回退，直到合法边界（最多回退 3 字节）。
-     */
-    private fun decodeUtf8Prefix(bytes: ByteArray, limit: Int): String {
-        var end = minOf(limit, bytes.size)
-        while (end > 0) {
-            try {
-                return bytes.decodeToString(0, end, throwOnInvalidSequence = true)
-            } catch (_: java.nio.charset.CharacterCodingException) {
-                end--
-            }
-        }
-        return ""
     }
 
     private fun normalizeDir(directory: String): File? {
@@ -187,7 +161,6 @@ class AgentsFileLoader(
         const val FILE_NAME = "AGENTS.md"
         const val OVERRIDE_FILE_NAME = "AGENTS.override.md"
         const val GIT_DIR = ".git"
-        const val DEFAULT_MAX_FILE_BYTES: Long = 32 * 1024
 
         /** 向下扫描直接子目录时跳过的生成/依赖目录名（隐藏目录按 `.` 前缀另跳）。 */
         internal val GENERATED_DIR_NAMES = setOf(

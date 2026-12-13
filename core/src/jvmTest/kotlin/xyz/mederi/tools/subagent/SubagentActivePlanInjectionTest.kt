@@ -210,18 +210,16 @@ class SubagentActivePlanInjectionTest {
         val spec = "1. Read Auth.kt\n2. Summarize"
 
         val researcher = runSubagent(SubagentRole.RESEARCHER, task, briefing, spec)
-        val worker = runSubagent(SubagentRole.WORKER, task, briefing, spec)
 
         val researcherHasPlan = researcher.systemText.contains("# Active Plan")
-        val workerHasPlan = worker.systemText.contains("# Active Plan")
 
         assertFalse(researcherHasPlan, "RESEARCHER system prompt must NOT contain # Active Plan")
-        assertFalse(workerHasPlan, "WORKER system prompt must NOT contain # Active Plan")
         // 同一统一通道按角色返回 null（不添加任何内容）：
-        assertNull(SubagentRunnerImpl.buildSubagentActivePlan(SubagentRole.RESEARCHER, task, briefing, spec), "RESEARCHER via unified channel must be null")
-        assertNull(SubagentRunnerImpl.buildSubagentActivePlan(SubagentRole.WORKER, task, briefing, spec), "WORKER via unified channel must be null")
+        listOf(SubagentRole.RESEARCHER, SubagentRole.BROWSER_OPERATOR, SubagentRole.BROWSER_BRAIN).forEach { role ->
+            assertNull(SubagentRunnerImpl.buildSubagentActivePlan(role, task, briefing, spec), "$role via unified channel must be null")
+        }
 
-        println("ACCEPTANCE_JSON:{\"ac-e2-other-roles-empty-same-pipeline\":\"researcherHasPlan=$researcherHasPlan|workerHasPlan=$workerHasPlan\"}")
+        println("ACCEPTANCE_JSON:{\"ac-e2-other-roles-empty-same-pipeline\":\"researcherHasPlan=$researcherHasPlan\"}")
     }
 
     // ── ac-e3：系统提示词里的 # Active Plan 在历史压缩中原样保留 ─────────────────────────

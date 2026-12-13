@@ -72,7 +72,7 @@ object ToolFactory {
     val WEB_TOOL_NAMES: List<ToolName> = listOf(ToolName.WEB_SEARCH, ToolName.WEB_FETCH)
     // 看板单一入口：kanban_tool（operation 分流 list/get/list_done/add/update，无 delete）
     val KANBAN_TOOL_NAMES: List<ToolName> = listOf(ToolName.KANBAN_TOOL)
-    // 影子仓库：主代理 + WORKER + EXECUTOR 可用（researcher/助理纯聊天面排除）；projectId 隐式注入。
+    // 影子仓库：主代理 + EXECUTOR 可用（researcher/助理纯聊天面排除）；projectId 隐式注入。
     val SHADOW_TOOL_NAMES: List<ToolName> = listOf(
         ToolName.SHADOW_STATUS,
         ToolName.SHADOW_LOG,
@@ -80,7 +80,9 @@ object ToolFactory {
         ToolName.SHADOW_DIFF,
         ToolName.SHADOW_RESTORE
     )
-    val ALL_TOOL_NAMES: List<ToolName> = FS_TOOL_NAMES + AGENT_TOOL_NAMES + PLAN_TOOL_NAMES + VERIFY_TOOL_NAMES + SUBAGENT_TOOL_NAMES + BROWSER_TASK_TOOL_NAMES + OFFICE_TOOL_NAMES + PROCESS_TOOL_NAMES + WEB_TOOL_NAMES + KANBAN_TOOL_NAMES + SHADOW_TOOL_NAMES
+    // MCP 懒加载：目录常驻、工具 schema/连接按需，主代理 + EXECUTOR/RESEARCHER 一律挂（助理纯聊天面排除）。
+    val MCP_TOOL_NAMES: List<ToolName> = listOf(ToolName.MCP_CATALOG, ToolName.MCP_CALL)
+    val ALL_TOOL_NAMES: List<ToolName> = FS_TOOL_NAMES + AGENT_TOOL_NAMES + PLAN_TOOL_NAMES + VERIFY_TOOL_NAMES + SUBAGENT_TOOL_NAMES + BROWSER_TASK_TOOL_NAMES + OFFICE_TOOL_NAMES + PROCESS_TOOL_NAMES + WEB_TOOL_NAMES + KANBAN_TOOL_NAMES + SHADOW_TOOL_NAMES + MCP_TOOL_NAMES
 
     fun build(
         executionPermissions: xyz.mederi.tools.sandbox.ExecutionPermissions? = null,
@@ -111,7 +113,8 @@ object ToolFactory {
         notebook: Notebook? = null,
         commandSandbox: xyz.mederi.tools.sandbox.CommandSandbox? = null,
         sessionStore: SessionStore? = null,
-        mcpTools: List<ToolBase<*, *>> = emptyList(),
+        /** MCP 懒加载后端（每 turn 一个实例，持按服务名缓存的按需连接）；null 时工具仍注册但如实报错。 */
+        mcpLazyTools: McpLazyTools? = null,
         agentsDiscovery: AgentsSubtreeDiscovery? = null,
         apiKeyId: String? = null,
         /** 执行器子代理的文件写入回调（SubagentRunnerImpl 挂，收集 touched files）。 */
@@ -135,36 +138,32 @@ object ToolFactory {
         // 主代理：全量工具（Triage Flow——是否建计划由 AI 判断，无代码门禁）。子代理按角色裁剪：
         // - EXECUTOR：执行计划内子任务——全量写/执行工具，但无 plan/spawn/verify/ask_user。
         // - RESEARCHER：只读调研——read_file/list_directory + web_search/web_fetch（无写、无命令、无计划工具）。
-        // - WORKER（助理模式 D3）：任务级主 agent 化身——完整工作模式（写/执行/web/plan/spawn/todo），
-        //   但计划免审批（无 planApprovalRequester 也可用 plan 工具）、无 ask_user、不能递归派 WORKER。
-        val isWorker = subagentRole == SubagentRole.WORKER
-        val isSubagent = subagentRole != null && !isWorker
+        val isSubagent = subagentRole != null
         val isResearcher = subagentRole == SubagentRole.RESEARCHER
         val canWrite = !isResearcher
         val canExecute = !isResearcher
-        // planApprovalRequester 与 WORKER 解耦：WORKER 有 plan 工具但免审批（AUTONOMOUS 自动批准）；
-        // 主代理语义不变（仍需 planStore + planApprovalRequester + notebook）。
+        // 主代理计划能力仍需 planStore + planApprovalRequester + notebook。
         // 纯内存模式（planStore == null）仍保留计划工具面，但换成只返回诚实错误的替身，
         // 让模型/调用方明确知道"无项目数据根，计划不可用"，而不是静默缺工具或假成功。
-        val planCapabilityRequested = !isSubagent && (isWorker || planApprovalRequester != null)
+        val planCapabilityRequested = !isSubagent && planApprovalRequester != null
         val canPlan = planCapabilityRequested && planStore != null && notebook != null
         val canSpawn = !isSubagent && subagentManager != null && aiModel != null && reasoningLevel != null && projectId != null
-        val canAskUser = !isSubagent && !isWorker && questionRequester != null
+        val canAskUser = !isSubagent && questionRequester != null
         // todo 工具仅主代理：子代理的进度单是 spec 清单，不养第二份进度
         val canTodo = !isSubagent && sessionStore != null
         // skill 激活/卸载：主代理 + 执行器可用（执行器按需激活领域 skill；
         // 依赖 sessionStore 持久化 activeSkills + skills SkillManager）
         val canManageSkills = sessionStore != null && skills != null
-        // 看板工具：主代理 + WORKER（照 canTodo 门禁面：EXECUTOR/RESEARCHER 子代理不用；
-        // 助理会话纯聊天面排除）。projectId 隐式注入（不向 AI 暴露），故需非 null。
+        // 看板工具：仅主代理（EXECUTOR/RESEARCHER 子代理不用；助理会话纯聊天面排除）。
+        // projectId 隐式注入（不向 AI 暴露），故需非 null。
         val canKanban = !isSubagent && !isAssistantSession && projectId != null && requirementManager != null
-        // 只读项目计划查询：主工作代理 + WORKER（助理纯聊天面由 assistantKeep 统一裁掉）。
+        // 只读项目计划查询：主工作代理（助理纯聊天面由 assistantKeep 统一裁掉）。
         // 不依赖审批请求器/notebook——查历史本身无副作用，内存模式仍注册替身返回诚实错误。
         val canQueryPlans = !isSubagent && !isAssistantSession
-        // 影子仓库：主代理 + WORKER + EXECUTOR 可用；RESEARCHER 与助理纯聊天面排除。
+        // 影子仓库：主代理 + EXECUTOR 可用；RESEARCHER 与助理纯聊天面排除。
         // projectId/directories 从会话隐式注入，故 require projectId != null。
         val canShadow = shadowRepoService != null && !isResearcher && !isAssistantSession &&
-            (isWorker || subagentRole == SubagentRole.EXECUTOR || !isSubagent) && projectId != null
+            (subagentRole == SubagentRole.EXECUTOR || !isSubagent) && projectId != null
 
         // 文件系统工具
         val fsToolMap = mutableMapOf<ToolName, () -> ai.koog.agents.core.tools.ToolBase<*, *>>(
@@ -231,7 +230,6 @@ object ToolFactory {
             )
         } else emptyMap()
 
-        // planApprovalRequester 可为 null（WORKER：计划免审批，AUTONOMOUS 下 requestApproval 不可达）
         // write_plan 的 kanbanCardId 由真实 RequirementManager 校验；无看板能力时 PlanTools 默认拒绝绑定。
         val planTools = if (canPlan) {
             PlanTools(
@@ -291,16 +289,6 @@ object ToolFactory {
                         ),
                         manager = mgr,
                         parentSessionId = sessionId,
-                        // WORKER 只属于助理模式：仅助理会话主代理可派 WORKER（其任务级化身，
-                        // 可自建计划再派 EXECUTOR）；主工作会话与 WORKER 自身一律不装
-                        // （2026-12-09 用户裁定：主工作代理不应有派 worker 的能力）。
-                        spawnWorker = if (isAssistantSession) SpawnResearcherTool(
-                            mgr, directories, aiModel!!, reasoningLevel!!, projectId!!,
-                            sessionId, apiKeyId, sessionStore,
-                            subagentConfigManager = subagentConfigManager,
-                            planStore = planStore,
-                            role = SubagentRole.WORKER
-                        ) else null
                     )
                 }
             )
@@ -363,7 +351,19 @@ object ToolFactory {
             )
         } else emptyMap()
 
-        val allAvailableMaps = fsToolMap + agentToolMap + skillToolMap + askUserToolMap + planToolMap + queryPlansToolMap + verifyToolMap + subagentToolMap + browserTaskToolMap + officeToolMap + processToolMap + backgroundToolMap + kanbanToolMap + shadowToolMap
+        // MCP 懒加载面：所有工作角色（主代理/EXECUTOR/RESEARCHER）都挂；助理主代理纯聊天面排除。
+        // 所有工作角色统一挂懒加载工具，MCP schema 不再整包并入注册表。
+        val mcpBackend = mcpLazyTools ?: McpLazyTools(null)
+        val mcpToolMap: Map<ToolName, () -> ai.koog.agents.core.tools.ToolBase<*, *>> = if (isAssistantSession) {
+            emptyMap()
+        } else {
+            mapOf(
+                ToolName.MCP_CATALOG to { McpLazyTools.McpCatalogTool(mcpBackend) },
+                ToolName.MCP_CALL to { McpLazyTools.McpCallTool(mcpBackend) },
+            )
+        }
+
+        val allAvailableMaps = fsToolMap + agentToolMap + skillToolMap + askUserToolMap + planToolMap + queryPlansToolMap + verifyToolMap + subagentToolMap + browserTaskToolMap + officeToolMap + processToolMap + backgroundToolMap + kanbanToolMap + shadowToolMap + mcpToolMap
         val requested = if (toolNames.isEmpty()) allAvailableMaps.keys.toList() else toolNames
 
         // 批量入口只包装本角色、本次 toolNames 实际开放的成员，不能借此扩大权限。
@@ -402,10 +402,9 @@ object ToolFactory {
             }
         }
 
-        // MCP server 工具（已带 server 名前缀）与自定义工具（CustomToolRegistry）：旁路合并，
-        // 不参与 toolNames 裁剪。两者皆空时直接返回内置 registry，避免多包一层。
+        // 自定义工具（CustomToolRegistry）旁路合并，不参与 toolNames 裁剪；MCP 已改为内置懒加载工具。
         // 助理会话是纯聊天面——不合并任何外部工具（无 web/文件/命令能力）。
-        val externalTools = if (isAssistantSession) emptyList() else customTools + mcpTools
+        val externalTools = if (isAssistantSession) emptyList() else customTools
         return if (externalTools.isEmpty()) {
             built
         } else {

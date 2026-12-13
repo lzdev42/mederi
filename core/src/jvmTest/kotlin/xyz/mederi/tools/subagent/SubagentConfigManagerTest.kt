@@ -114,11 +114,10 @@ class SubagentConfigManagerTest {
         manager.set(SubagentRole.EXECUTOR, SubagentModelConfig(modelId = "m1"))
 
         val list = manager.list()
-        // 5 = EXECUTOR / RESEARCHER / WORKER / BROWSER_OPERATOR / BROWSER_BRAIN（WORKER 于助理模式 D3 加入角色表）
-        assertEquals(5, list.size)
+        // 4 = EXECUTOR / RESEARCHER / BROWSER_OPERATOR / BROWSER_BRAIN
+        assertEquals(4, list.size)
         assertEquals("m1", list[SubagentRole.EXECUTOR]?.modelId)
         assertNull(list[SubagentRole.RESEARCHER]?.modelId)
-        assertNull(list[SubagentRole.WORKER]?.modelId)
     }
 
     @Test

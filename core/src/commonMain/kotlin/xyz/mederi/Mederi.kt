@@ -379,7 +379,7 @@ class Mederi private constructor(
             val projectManager = ProjectManagerImpl(projectStore, sessionStore, historyStore, diffStore, modelRequestStore, settingsStore = settingsStore)
             val mcpServerManager = McpServerManagerImpl(mcpServerStore, mcpConnector)
             val mcpMarketManager = McpMarketManagerImpl(OfficialRegistrySource())
-            // skills 需在 sessionManager 构造前就绪（注入系统提示词：主代理 + EXECUTOR 继承，见 AgentCapabilities）
+            // skills 需在 sessionManager 构造前就绪（注入系统提示词：所有工作角色一律挂目录清单）
             val skillManager = SkillManagerImpl(
                 settingsStore = settingsStore,
                 // 无 configDir（纯内存模式）时仍指向 ~/.mederi/skills，避免扫描整个 home 目录

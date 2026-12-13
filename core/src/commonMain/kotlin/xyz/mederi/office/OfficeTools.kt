@@ -68,7 +68,7 @@ class OfficeTools(
     inner class OfficeWriteTool : SimpleTool<OfficeWriteArgs>(
         argsType = typeToken<OfficeWriteArgs>(),
         name = ToolName.OFFICE_WRITE.value,
-        description = "Generate or overwrite an Office document (.docx/.xlsx) from markdown content. docx: #/##/### headings, - lists, | tables, paragraphs; xlsx: ## sheet names, | rows. The content fully replaces the file; outside or protected writes request one-time user approval in Needs Approval mode."
+        description = "Generate or overwrite an Office document (.docx/.xlsx) from markdown content. docx: #/##/### headings, - lists, | tables, paragraphs; xlsx: ## sheet names, | rows. Read existing files before overwriting. The content fully replaces the file; outside or protected writes request one-time user approval in Needs Approval mode."
     ) {
         override suspend fun execute(args: OfficeWriteArgs): String {
             if (args.path.isBlank()) return "Error: path must not be empty."

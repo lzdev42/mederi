@@ -13,7 +13,7 @@ object ApplyPatchProtocol {
     const val TOOL_NAME = "apply_patch"
     const val FREEFORM_DESCRIPTION = "The `apply_patch` tool can be used to edit files. This is a FREEFORM tool, so do not wrap the patch in JSON."
     const val PATCH_DESCRIPTION = "Complete patch text beginning with *** Begin Patch and ending with *** End Patch; use the documented apply_patch format, not a unified diff."
-    const val TOOL_DESCRIPTION = """Use apply_patch to edit UTF-8 text files. Send the complete patch in the patch parameter.
+    const val TOOL_DESCRIPTION = """Use apply_patch to edit UTF-8 text files. Prefer it for code edits, including multiple files or multiple locations. Send the complete patch in the patch parameter. Use the documented *** Begin Patch / *** End Patch format; this is not a unified diff.
 The patch language is a file-oriented diff:
 *** Begin Patch
 *** Add File: path/to/new.txt
@@ -27,7 +27,9 @@ The patch language is a file-oriented diff:
 *** End of File
 *** Delete File: path/to/obsolete.txt
 *** End Patch
-Add, Update and Delete sections may be combined in one patch. Move to is optional, belongs immediately after Update File, and moves the updated content. Each update may contain multiple @@ chunks; use surrounding context to locate each change (normally three lines before and after). @@ context is a single source line, not unified-diff line numbers. Space prefixes unchanged lines, - removes lines and + adds lines. End of File is optional and anchors the preceding chunk at EOF. Paths are relative to project directories (new files use the primary directory), or absolute. In Needs Approval mode, outside or protected targets request one-time user approval for this entire patch before any write. Add and Move may overwrite existing regular files. Read relevant files first; do not include read_file line-number prefixes, Markdown fences, or shell/heredoc commands. The executor checks the whole patch before writing, rejects concurrent writes to any affected path, and returns A/M/D paths or an actionable error. After a failed match, reread the file and correct the patch; do not blindly retry."""
+Add, Update and Delete sections may be combined in one patch. Move to is optional, belongs immediately after Update File, and moves the updated content. Each update may contain multiple @@ chunks; use surrounding context to locate each change (normally three lines before and after). @@ context is a single source line, not unified-diff line numbers. Space prefixes unchanged lines, - removes lines and + adds lines. End of File is optional and anchors the preceding chunk at EOF. Paths are relative to project directories (new files use the primary directory), or absolute. In Needs Approval mode, outside or protected targets request one-time user approval for this entire patch before any write. Add and Move may overwrite existing regular files.
+
+Follow the tool declaration: FREEFORM takes raw patch text; function tools take a JSON object with a patch string. Never run apply_patch via bash. Read affected files first and provide enough context; do not include read_file line-number prefixes, Markdown fences, or shell/heredoc commands. The executor checks the whole patch before writing, rejects concurrent writes to any affected path (never write the same paths concurrently, including move sources and destinations), and returns A/M/D paths or an actionable error. On verification failure, re-read the reported file and correct the patch; do not blindly retry. On write failure, inspect the reported rollback/remaining changes before retrying."""
 
     // Exact upstream grammar: core/assets/tools/apply_patch.lark.
     val LARK_GRAMMAR: String = """

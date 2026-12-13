@@ -4,50 +4,26 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
-import xyz.mederi.domain.model.AgentCapabilities
-import xyz.mederi.domain.model.SubagentRole
 import xyz.mederi.skills.domain.SkillInfo
 
 /**
- * 中心化代理能力表 + skills 提示词注入测试。
- * 新增子代理角色时改 AgentCapabilities.of 一个分支即可，这里锁定语义。
+ * skills 目录全员化的提示词装配测试（原 AgentCapabilitiesTest 随历史能力表退役而改写）。
+ *
+ * 新判定：工作角色一律有 skills 目录清单，助理主代理（纯聊天面）除外；
+ * 已激活 skill 全文对所有角色一律注入——那是 load_skill 的产出本体。
+ * MCP 的等价判定由 McpLazyContractTest 的 ML3 锁定（mcp_catalog 全员挂）。
  */
-class AgentCapabilitiesTest {
+class SystemPromptsSkillsTest {
 
     @Test
-    fun of_mapsRoles() {
-        assertEquals(AgentCapabilities.MAIN, AgentCapabilities.of(null))
-        assertEquals(AgentCapabilities.EXECUTOR, AgentCapabilities.of(SubagentRole.EXECUTOR))
-        assertEquals(AgentCapabilities.RESEARCHER, AgentCapabilities.of(SubagentRole.RESEARCHER))
-        assertEquals(AgentCapabilities.BROWSER, AgentCapabilities.of(SubagentRole.BROWSER_OPERATOR))
-        assertEquals(AgentCapabilities.BROWSER, AgentCapabilities.of(SubagentRole.BROWSER_BRAIN))
-        assertEquals(AgentCapabilities.WORKER, AgentCapabilities.of(SubagentRole.WORKER))
-    }
+    fun workRolesAlwaysGetSkillCatalog_assistantMainDoesNot() {
+        val skill = SkillInfo(name = "csv", description = "Analyze CSV", location = "/skills/csv/SKILL.md")
+        val work = SystemPrompts.withSkillsForRole("BASE", listOf(skill), emptyList(), isAssistantMain = false)
+        assertTrue("# Available Skills" in work, "工作角色必须拿到 skills 目录")
+        assertTrue("**csv**: Analyze CSV" in work)
 
-    @Test
-    fun browser_mapsToBrowserCapabilities() {
-        assertTrue(AgentCapabilities.BROWSER.inheritMcp, "浏览器角色继承 MCP")
-        assertTrue(AgentCapabilities.BROWSER.injectSkillCatalog, "浏览器角色注入 skills 目录清单")
-    }
-
-    @Test
-    fun mainDoesNotInheritMcpOrCatalog_workerDoes() {
-        // 2026-12-09 成本裁定：主代理 turn 不开 MCP 会话、不自动挂 skills 目录清单
-        assertFalse(AgentCapabilities.MAIN.inheritMcp, "主代理不继承 MCP")
-        assertFalse(AgentCapabilities.MAIN.injectSkillCatalog, "主代理不自动注入 skills 目录清单")
-        // WORKER = 助理模式任务级主代理化身，保留完整工作档（MCP + 目录清单）
-        assertTrue(AgentCapabilities.WORKER.inheritMcp, "WORKER 继承 MCP（主代理化身）")
-        assertTrue(AgentCapabilities.WORKER.injectSkillCatalog, "WORKER 注入 skills 目录清单")
-    }
-
-    @Test
-    fun executorAndResearcher_doNotInheritMcp_catalogOnlyForExecutor() {
-        // 2026-12-09 用户裁定：执行器只写代码（读写+bash+skills），研究员只读调研——
-        // 都不继承 MCP；研究员也不注入目录清单，执行器保留目录清单。
-        assertFalse(AgentCapabilities.EXECUTOR.inheritMcp, "执行者不继承 MCP")
-        assertTrue(AgentCapabilities.EXECUTOR.injectSkillCatalog, "执行者注入 skills 目录清单")
-        assertFalse(AgentCapabilities.RESEARCHER.inheritMcp, "研究者不继承 MCP")
-        assertFalse(AgentCapabilities.RESEARCHER.injectSkillCatalog, "研究者不注入 skills 目录清单")
+        val assistant = SystemPrompts.withSkillsForRole("BASE", listOf(skill), emptyList(), isAssistantMain = true)
+        assertFalse("# Available Skills" in assistant, "助理主代理不得拿 skills 目录")
     }
 
     @Test

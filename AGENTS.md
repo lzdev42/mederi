@@ -21,7 +21,7 @@
 | 改 provider/model 同步、模型元数据字段、ModelMerge、图片能力门禁 | `docs/model-metadata.md` |
 | 桌面端 UI 开发/UI 测试/写跨平台测试 | `docs/ui-dev-workflow.md` |
 | 对话工作台 UI（设计标准、MVVM 边界与部件清单） | `docs/design/standard/README.md` + `docs/design/conversation-workspace-ui-inventory.md` |
-| 改助理模式/助理会话/WORKER 子代理（挂靠/沙盒/提示词/工具面/契约/UI 切真） | `docs/design/assistant-mode-design.md` |
+| 改助理模式/助理会话（挂靠/沙盒/提示词/工具面/契约/UI 切真） | `docs/design/assistant-mode-design.md`（历史方案：WORKER 角色已删除；v3 改造见看板 #req-059c1bdd） |
 | 查代码结构（类图/流程图/签名/端点/表结构） | `docs/architecture/`（见 §0） |
 
 ## 0. 架构速查文档（AI 必读入口）
@@ -52,7 +52,7 @@ Koog 是执行引擎（给 LLM 发请求、收响应、调工具），Mederi 是
 core（JVM-only 引擎，见 §2）封装成 `MederiAiCore`，对外只有两个 interface：
 
 - **desktop interface**：进程内直调 `MederiAiCore`。desktop 进程跑它，UI 直接用，不经网络。
-- **server interface**：Ktor REST/SSE 把同一个 `MederiAiCore` 暴露到网络（类名 `Server`）。
+- **server interface**：Ktor REST/SSE 把同一个 `MederiAiCore` 暴露到网络（实现是 app:shared jvmMain 的 `object Server` + 顶层 `Application.serverModule()`）。
 
 desktop 可在 desktop interface 之外**再起一个 server interface 实例**（共享同一 `MederiAiCore`），让遥端能遥控进来；desktop UI 自己仍直调 core，不走这个 server。`server/` 模块 = 一个只跑 server interface 的无头进程。遥端（ios / android / wasm）是 **server interface 的消费端**，经 `ServerAiCore`（REST 客户端）连任一端的 server；它们**不跑 core**。
 
@@ -73,7 +73,7 @@ desktop 可在 desktop interface 之外**再起一个 server interface 实例**�
   - `java.text.*` → `kotlinx-datetime` 格式化 / `kotlin.text` 工具
 - 数据库访问（SQLDelight）本身即 KMP：`.sq` 放 `commonMain/sqldelight`，driver 按平台注入
 - **core 是 JVM-only 宿主引擎（by design，非临时）**：core 的实现（Koog / SQLite JDBC / java.io / ProcessBuilder / 信号）是 JVM 侧逻辑，只在 desktop / server 进程里跑；ios/android/wasm 是 server interface 的遥端，经 `ServerAiCore` REST 访问 core，**从不直连、也无需把 core 编译到这些平台**。core 用 KMP 插件 + commonMain/jvmMain 分层仅是源集组织，不代表跨平台能力——commonMain 里出现的 `java.*` 是历史遗留错位（无其他目标编译，故未暴露），新增 core 代码按 JVM 写即可，不必套 KMP 替代品。
-- **server 模块是 JVM-only 薄转调层**：Ktor 服务端无 KMP 替代品；每个 endpoint 转调 `MederiAiCore`，不写业务逻辑。
+- **server 模块是 JVM-only 无头启动器**：Ktor 服务端无 KMP 替代品。REST/SSE 路由与 `object Server` 在 app:shared jvmMain（`server/Server.kt`），每个 endpoint 转调 `MederiAiCore`、不写业务逻辑；`server/` 模块只有 `Application.kt` 薄壳（建 `MederiAiCore` + 挂同一套 `serverModule()`）。
 - **判断标准**：写跨平台模块（`app:shared` / `inkcompose`）的新代码先问"这在 iOS/wasm/Android 上跑不跑得了"，
   跑不了就找 KMP 替代品，没有才允许 JVM 专属（放对应平台源集），并在代码注释里写明理由
 
@@ -95,7 +95,7 @@ mederi/
 │   ├── iosApp/             # iOS 遥控 UI 端入口（Xcode 工程；不跑 core）
 │   └── shared/             # 跨平台 UI + AiCore 契约（MederiAiCore 进程内实现 / ServerAiCore REST 客户端 / Server=server interface）
 ├── core/                   # 领域模型 + Manager + API + Koog 适配 + 存储（JVM-only 宿主引擎，by design）
-├── server/                 # Ktor server interface（REST/SSE，每个 endpoint 转调 MederiAiCore；JVM-only，by design）
+├── server/                 # headless 启动器（JVM-only 薄壳：建 MederiAiCore + 挂 app:shared jvmMain 的 Server 路由）
 ├── scripts/                # e2e 冒烟/审批/收敛测试脚本（项目测试资产，纳入版本管理）
 └── inkcompose/             # 富文本渲染库（单 KMP 模块，未来独立发布）
 ```
@@ -104,7 +104,7 @@ inkcompose 内部结构、渲染管线、主题策略详见 `docs/architecture/0
 
 ### 临时工作区约定（硬性）
 
-git 仓库根目录的上一级 `/Users/liuzhe/Projects/mederi/temp/` 是**唯一临时工作区**（已被 `.gitignore` 忽略）。
+仓库根目录下的 `temp/`（本机 `/Users/liuzhe/Projects/mederi/temp/`）是**唯一临时工作区**（已被 `.gitignore` 忽略）。
 以下一律在 `temp/` 里做，**禁止散落到仓库任意目录或项目根**：
 
 - 解压缩看第三方源码、reference 代码（如 mermaid/dagre/cose 等）
@@ -130,7 +130,7 @@ Store 层（纯持久化，可注入）   ProviderStore / ProjectStore / Session
 ## 4. 构建与测试
 
 ```bash
-./gradlew :inkcompose:jvmTest            # 主安全网（2600+ 测试）
+./gradlew :inkcompose:jvmTest            # 主安全网（全量测试）
 ./gradlew :inkcompose:assemble           # 全平台编译打包
 ./gradlew :app:shared:jvmTest            # shared 模块 jvm 测试
 ./gradlew :core:jvmTest                  # core 测试
@@ -163,8 +163,7 @@ Store 层（纯持久化，可注入）   ProviderStore / ProjectStore / Session
   默认 values/（中文）+ values-en/（英文），新增文案必须同时进两份，禁止在 Composable 硬编码用户可见文案
   （内容性数据如 AgentOption.name 除外）；未来语言预留：拉丁化满语 values-mnc-Latn/（暂不启用；传统满文竖排不适合软件 UI，不做）
 - **线程边界（AiCore 实现层，2026-11）**：core/UI 分离是模块+契约分离，协程上下文会穿透契约边界——桥层（MederiAiCore / ServerAiCore）对外返回的 Flow 一律 `flowOn(非 Main)`（JVM 源集用 `Dispatchers.IO`，commonMain 用 `Dispatchers.Default`）；suspend API 内做 O(N) 映射、JSON 编解码、文件遍历、子进程调用的一律 `withContext(非 Main)` 包裹；core 层禁止新增「非 suspend 的阻塞 IO」公开函数（文件/子进程遍历要么 suspend+IO，要么只在受控上下文内部调用）；UI 线程只做 Compose 状态写入与组合，不做数据加工。
-- **Aero UI（ArUI，包 `xyz.mederi.ui.aeroui`）架构规范（2026-11）**：严格遵循 **MVI 架构**（宏观业务状态由单一不可变 `ArWorkspaceUiState` + sealed `ArWorkspaceIntent` + Reducer 纯函数驱动；瞬态交互如打字草稿、弹窗显隐保持局部 Composable 自治），严禁退化为多状态碎片化或方法直接平铺的松散 MVVM。全部遵循「真架构与真流水线」；数据层已 Fake 整体退役、真仓储直连（2026-12）：`ArCoreRepository` / `ArCoreSessionRepository` / `ArCoreSettingsRepository` 直接实现契约（无 `by` 委托），未接真域接口已除名、VM 标「实现中」+诚实空态。已接真域清单以 `docs/architecture/02-app-shared.md` §仓储层为准，本文不复述。
-- **ArUI 数据层约定（2026-12，硬性）**：ArUI 是**开发中的新功能**——ViewModel 与 View 层是真实实现（非 mock）；Fake 体系（`ArFakeRepository*` / `ArDemoFixtures`）已**整体退役**，数据层 = 真仓储直连：`ArCoreRepository` / `ArCoreSessionRepository` / `ArCoreSettingsRepository` 直接实现 `ArRepository*` 契约（无 `by` 委托），`useRealSettings` 开关一并退役（恒真构造）。未接真域（dock/runtime 子域、文档中心 CRUD、分支切换、助理任务/人设/密码）已从接口除名，ViewModel / Reducer 调用点标「实现中」并展示诚实空态——**禁止再以假数据掩盖缺数据**。**读取守卫（ST9，硬性）**：VM 内每条仓储观察流与每处裸 collect 统一经 `guardedRead`（上游异常→Toast 上浮 + 退避重订阅，收集器不随上游异常死亡），非 Result suspend 读取 runCatching 后上浮——**VM 对外暴露的流永不抛、VM 内读取失败必有 Toast**（契约测试 `ArWorkspaceReadGuardTest`）。
+- **Aero UI（ArUI，包 `xyz.mederi.ui.aeroui`）架构与数据层规范（2026-12，硬性）**：严格遵循 **MVI**（宏观业务状态由单一不可变 `ArWorkspaceUiState` + sealed `ArWorkspaceIntent` + Reducer 纯函数驱动；瞬态交互如打字草稿、弹窗显隐保持局部 Composable 自治），严禁退化为多状态碎片化或方法直接平铺的松散 MVVM。ArUI 是**开发中的新功能**：ViewModel 与 View 层是真实实现（非 mock）；Fake 体系（`ArFakeRepository*` / `ArDemoFixtures`）已**整体退役**，数据层 = 真仓储直连——`ArCoreRepository` / `ArCoreSessionRepository` / `ArCoreSettingsRepository` 直接实现 `ArRepository*` 契约（无 `by` 委托），`useRealSettings` 开关一并退役（恒真构造）。未接真域（dock/runtime 子域、文档中心 CRUD、分支切换、助理任务/人设/密码）已从接口除名，ViewModel / Reducer 调用点标「实现中」并展示诚实空态——**禁止再以假数据掩盖缺数据**；已接真域清单以 `docs/architecture/02-app-shared.md` §仓储层为准，本文不复述。**读取守卫（ST9，硬性）**：VM 内每条仓储观察流与每处裸 collect 统一经 `guardedRead`（上游异常→Toast 上浮 + 退避重订阅，收集器不随上游异常死亡），非 Result suspend 读取 runCatching 后上浮——**VM 对外暴露的流永不抛、VM 内读取失败必有 Toast**（契约测试 `ArWorkspaceReadGuardTest`）。
   - **改动边界**：只允许改 ArUI 区域（`ArCoreRepository` / `ArCoreSessionRepository` / `ArCoreSettingsRepository` 与 View 层），**禁止触碰现有 UI 与 core**——开发中的功能不得影响现有功能。接真本身必须改 `ArCoreRepository*` 适配层，不得因此碰 core 与老 UI。
   - **API 演进方向**：一律按 AiCore 契约四处同步现状推进（`AiCore.kt` → `MederiAiCore` → `ServerAiCore` → server 路由，见 §6）；未接真域先在 ViewModel / Reducer 标「实现中」、接口暂不定义，落真时再上契约。早期「依据 Fake 定型反改 core」「Fake 接口与真 API 同构」随 Fake 退役作废。
   - **UiState 默认值规约（硬性）**：裸构造必须永不崩且语义诚实——`currentWorkspace` 是唯一必填业务字段；字符串字段默认 `"-"`（含 `workingDirectory`），数值字段默认 `-1`/`-1L`（`usedTokens` / `maxTokens`），三态字段默认 null 并在渲染层按 `"-"` 呈现（`ArSessionOverviewPane` 的 `hasTokenData = usedTokens >= 0 && maxTokens > 0` 门控，缺数据不渲染 `-1k` / `0%` 假数值）；契约测试 `ArUiStateDefaultsContractTest` 钉死裸构造概览渲染不崩。
@@ -177,7 +176,7 @@ Store 层（纯持久化，可注入）   ProviderStore / ProjectStore / Session
 **安全模型 = 分诊判断 + 项目权限策略 + 沙箱**：主代理按 §5.6 判断执行路径；项目级两档为「需要批准」（默认）与「完全访问」，不做 AI 自动审查。配置由 core `SandboxManager` 经 `SettingsStore`（`sandbox.projects.{projectId}.settings`）管理，UI/desktop/server 统一走 AiCore API，不能保存第二份权限偏好。
 
 **不变量（代码强制，全平台）**：
-- 需要批准模式：文件写入只自动放行项目 directories + 系统实际临时目录 + 显式白名单，保护元数据/宿主运行时配置目录仍只读；越界写由宿主在落盘前申请这一条操作的批准。项目 `.mederi/` 中计划产物保持可写，除显式项目黑名单外可读全盘。
+- 需要批准模式：文件写入只自动放行项目 directories + 系统实际临时目录 + 显式白名单，保护元数据/宿主运行时配置目录仍只读；越界写由宿主在落盘前申请这一条操作的批准。计划文件由 core 直接落盘（`<workingRoot>/projects/<projectId>/plans/`），不经文件工具写权限；除显式项目黑名单外可读全盘。
 - 项目配置包含额外可写路径、禁止读写路径、允许/拒绝命令前缀；拒绝路径与拒绝命令优先于完全访问及单次批准。旧全局配置不自动迁移；各项目配置版本、待批失效互相隔离。命令规则为确定性静态 argv 前缀，不用模型判定；有拒绝规则时复杂 shell 失败即停。
 - **同文件并发写硬拒绝**（`FileWriteRegistry` try-lock，跨 turn/跨子代理/跨 session 生效）
 - bash：macOS Seatbelt / Linux bwrap + seccomp，默认禁止命令网络；前台、后台、验证命令走同一执行授权入口。`sandbox=network` 仅申请这条命令联网，`sandbox=off` 申请这条命令解除沙盒；后端不可用时受限命令失败即停，不回退裸跑。Windows 后端尚未实现，受限命令同样阻止。
@@ -201,17 +200,17 @@ Store 层（纯持久化，可注入）   ProviderStore / ProjectStore / Session
   - rootCause=PLAN（实现照 spec 做到、计划本身错）→ write_plan 同 ID 修订完整方案（用例/预期/取证命令等契约错，须重批）/ generate_spec reason= 修 spec 执行态（不重批）→ 重执行
 - spec 内部自相矛盾（不可满足，非"跟代码对不上"）时禁止自行修改，强制 `ask_user`
 
-**验证机器硬判定**：verify_subtask 无条件执行 checkCommand（cwd 可配、超时默认 30 秒），stdout 必须是 `{"caseId": 标量}` JSON；机器按非 MANUAL case 逐条比对（Exact 严格相等 / Range 数值闭区间可单边）。exit 非零 / JSON 解析失败 / 观测缺失 / 比对不符 → 机器 FAIL（声明 PASS 时拒存 PASS、落 FAIL 并把逐 case 预期/实测摆到桌面要求重判）；超时或缺命令 → inconclusive，不记录验证结果；机器全过而模型坚持非 PASS → 记非 PASS + machineMismatch=true（异常态，主代理必须如实告知用户）。人工验收归看板（计划层签认已退役，2026-12-12 终裁）：存量全-MANUAL 子任务 verify_subtask 直接判完成并标注「人工验收归看板」，机器不再等待签认；legacy 子任务（cases 空 + verification 非空）拒验，要求 write_plan 重建计划。
+**验证机器硬判定**：verify_subtask 无条件执行 checkCommand（cwd 可配、超时默认 30 秒），stdout 必须是 `{"caseId": 标量}` JSON；机器按非 MANUAL case 逐条比对（Exact 严格相等 / Range 数值闭区间可单边）。exit 非零 / JSON 解析失败 / 观测缺失 / 比对不符 → 机器 FAIL（声明 PASS 时拒存 PASS、落 FAIL 并把逐 case 预期/实测摆到桌面要求重判）；超时或缺命令 → inconclusive，不记录验证结果；机器全过而模型坚持非 PASS → 记非 PASS + machineMismatch=true（异常态，主代理必须如实告知用户）。人工验收归看板（2026-12-12 终裁，签认已退役）：存量全-MANUAL 子任务 verify_subtask 直接判完成并标注「人工验收归看板」；legacy 子任务（cases 空 + verification 非空）拒验，要求 write_plan 重建计划。
 
 **契约用例撰写自检（rubric）**：
-1. **行为改动必须有真实观测点**：每个行为改动子任务至少一个 case（MANUAL 已退役，新计划不得出现 MANUAL case），`observationSource` 指向真实入口（函数/CLI/UI/端到端流程），取证命令从该入口采集标量——不是 grep 实现标记或测试通过标记。
+1. **行为改动必须有真实观测点**：每个行为改动子任务至少一个 case，`observationSource` 指向真实入口（函数/CLI/UI/端到端流程），取证命令从该入口采集标量——不是 grep 实现标记或测试通过标记。
 2. **预期值钉在可观测结果上**：Exact 禁用空泛标记（PASS / ALL PASS / BUILD SUCCESSFUL / CHECK_PASS / BEHAVIOR_CHECK_PASS）；数值预期用 expectedMin/expectedMax（Range 闭区间，可单边，拒 NaN/Inf 与 min>max），不猜输出全文。
 3. **基线引用必须是批准前实测**：kind=BASELINE 的 case 必须有 baselineId，且指向计划级 baselines 中已记录 flow/measured/capturedAt 的实测记录；预期围绕基线设定，不凭空填空。
 4. **禁止用"编译成功"作为行为验收**：`./gradlew compile` 之类只证明可构建，不能证明行为发生；把能区分正确实现与缺陷的具体观测值写进 case。
 
 **计划修订（同 ID 原地更新）**：修订既有计划沿用原 planId，必填一行 `revisionSummary`（说明改了什么）；只有正文实质变化才递增 `version`（首次 v1，每次实质修订 +1 = 修订次数）、写一份 `YYYY-MM-DD-HHmm.md` 修订档（简述 + 代码自动提取的改动清单）并回到 PENDING_APPROVAL；作废亦留痕（Plan.voidedAt/voidReason 随作废写入 plan.json，点名取代者/拒绝者）——APPROVAL 模式必须用户重新批准，AUTONOMOUS 自动批准立即执行；纯执行状态写入不递增版本、不落修订档。写计划前用只读 `query_plans` 自查项目内相关计划。I/O 契约不可原地改写（`update_verify` 已删除）：实现错按原 cases 修实现重试，契约本身错才修订计划并重批。
 
-**严格 append-only（spec）**：spec 修正（generate_spec 覆盖既有 spec）必须给 reason，完整旧 spec 文本保存进 specChanges；信息零销毁，生效值 = Subtask.spec（最新）。spec 修正属执行态写入（append-only 留痕），不递增版本、不落修订档、不触发计划重批；契约（cases/checkCommand）变更才必须 write_plan 重批。generate_spec 有对齐门禁：spec 必须引用对应子任务的 case ID 与 checkCommand 中 `--tests` 的类名，错位会被硬拒绝。spec 修订日志（reason + 新旧 spec append-only）的真正受众是 AI 自己——修正调用返回既有修订日志防上下文压缩后的 A→B→A 循环修订；日志模式与 plan/看板修订一致（AI 简述 + 机制自动留痕）。
+**严格 append-only（spec）**：spec 修正（generate_spec 覆盖既有 spec）必须给 reason，完整旧 spec 文本保存进 specChanges；信息零销毁，生效值 = Subtask.spec（最新）。重批边界见上（仅契约变更须重批）。generate_spec 有对齐门禁：spec 必须引用对应子任务的 case ID 与 checkCommand 中 `--tests` 的类名，错位会被硬拒绝。spec 修订日志（reason + 新旧 spec append-only）的真正受众是 AI 自己——修正调用返回既有修订日志防上下文压缩后的 A→B→A 循环修订；日志模式与 plan/看板修订一致（AI 简述 + 机制自动留痕）。
 
 **并行调度硬性约束**：
 - `write_plan` 必须单独发一条消息，不得与任何工具同消息批量
@@ -222,7 +221,7 @@ Store 层（纯持久化，可注入）   ProviderStore / ProjectStore / Session
 
 **一句话**：主代理是唯一分诊台，对每个用户请求自主判断走哪条路径——信任 AI 判断，无代码门禁，沙盒兜底。
 
-### 三条分诊路径
+### 四条分诊路径
 
 ```
 用户请求 → 主代理判断：
@@ -241,7 +240,7 @@ Store 层（纯持久化，可注入）   ProviderStore / ProjectStore / Session
              → spec 编码分析结论（不二次读代码），子代理读文件/写代码/跑构建
              → END TURN（子代理后台跑，完成自动唤醒父 turn）→ 唤醒后 verify_subtask
       verify_subtask（无条件执行 checkCommand，stdout JSON 逐 case 比对）：
-       ├─ case 全过 → PASS → 下一个子任务（计划层人工签认已退役，人工验收归看板）
+       ├─ case 全过 → PASS → 下一个子任务
        ├─ 声明 PASS 而机器 FAIL / 比对不符 → 落 FAIL + 逐 case 预期/实测摆桌重判
        ├─ 机器全过而模型坚持非 PASS → 记非 PASS + machineMismatch=true（异常态须告知用户）
        ├─ rootCause=IMPLEMENTATION（spec 清楚、执行没做到）→ 按原 cases 修实现后重试（converge_plan 可直接追加补救子任务）
@@ -250,17 +249,17 @@ Store 层（纯持久化，可注入）   ProviderStore / ProjectStore / Session
       → 全部 PASS → 归档
 ```
 
-任务量大小、以及大任务走不走 plan，由 AI 自主判断——大任务但用户已在对话里给了详细方案时，不必再 write_plan 重复审批（用户描述即方案）；方案未定、需要工程分解时才走 Plan Loop。拿不准时**先调研再决定**。
+计划粒度由 AI 自主判断：大任务但用户已在对话里给了详细方案时，不必再 write_plan 重复审批（用户描述即方案）；方案未定、需要工程分解时才走 Plan Loop。拿不准时**先调研再决定**。
 
 ### briefing 调查纪律（硬性）
 
-派发任何子代理前，主代理必须自己先调查相关代码/文件——这是**分析**（找根因、定方案），是**沉没成本**（无论如何要花）。子代理不继承父对话，briefing/spec 编码分析已得出的结论（文件路径、核心问题、已定方案、约束/陷阱、改动边界），子代理拿到就该知道怎么回事——不应重复主代理已做的探索（那等于把主代理的活又干一遍，白费时间和 tokens）。写 self-contained briefing，基于你实际读到的内容，不是把用户原话转发；写不出 self-contained briefing 就是调查不够，继续查。**但调查 = 分析（理解问题），不 = 写 spec（提取精确签名/调用链）**——精确签名/行级改动留给子代理读文件找，主代理不为写 spec 二次读代码。子代理上下文不足时可精准补查具体文件/段落，但不应广泛重新探索。
+派发任何子代理前，主代理必须自己先调查相关代码/文件——这是**分析**（找根因、定方案），是**沉没成本**（无论如何要花）。子代理不继承父对话，briefing/spec 编码分析已得出的结论（文件路径、核心问题、已定方案、约束/陷阱、改动边界），子代理拿到就该知道怎么回事——不应重复主代理已做的探索（那等于把主代理的活又干一遍，白费时间和 tokens）。写 self-contained briefing，基于你实际读到的内容，不是把用户原话转发；写不出 self-contained briefing 就是调查不够，继续查。**但调查 = 分析（理解问题），不 = 写 spec（提取精确签名/调用链）**——精确签名/行级改动留给子代理读文件找。子代理上下文不足时可精准补查具体文件/段落，但不应广泛重新探索。
 
 ### 执行路径选择（硬性判据）
 
 generate_spec 之后、执行之前，主代理逐子任务判断走**直接执行**还是 **subagent(SPAWN)**。判据不是"是不是 plan 子任务"，而是"哪种路径更省主代理预算"。
 
-**成本不对称（核心动机）**：主代理请求贵且用量有限，子代理请求便宜。主代理预算花在分析、架构决策、验收契约、review 上；实现工作（读文件找签名、写代码、跑构建、修编译错）卸载给子代理。分析预算是沉没成本（无论如何要花）；spec 编码分析结论，近零增量——不为写 spec 二次读代码。
+**成本不对称（核心动机）**：主代理请求贵且用量有限，子代理请求便宜。主代理预算花在分析、架构决策、验收契约、review 上；实现工作（读文件找签名、写代码、跑构建、修编译错）卸载给子代理。分析是沉没成本（无论如何要花）；spec 只编码已得结论，近零增量。
 
 - **直接执行**（apply_patch / edit_file / write_file + bash，然后 verify_subtask）——仅限**极小改动**：
   1. 几行代码、无判断（typo、改常量、机械重命名）
@@ -294,7 +293,7 @@ write_plan 必须把需求拆成**多个小的、可独立验证的子任务**�
 ### 并行执行
 
 **相互独立（无 dependsOn、不写同一批文件）的子任务用并行 spawn 执行**：先为这些子任务逐个
-`generate_spec`，然后同一条消息发多个 `subagent`(SPAWN) 一起跑，结束 turn。子代理完成后
+`generate_spec`，然后同一条消息发多个 `subagent`(SPAWN) 一起跑，结束 turn（批量的混发禁令等规则见 §5.5「并行调度硬性约束」）。子代理完成后
 **自动唤醒父 turn**（同会话多个完成通知合并成一条内部消息、一次 turn），唤醒后逐个 `verify_subtask`。
 有依赖的子任务保持串行。并行度不设上限，由 AI 自己判断——信任 AI 调度，代码不设闸门（仅沙箱兜底）。
 
@@ -307,7 +306,7 @@ write_plan 必须把需求拆成**多个小的、可独立验证的子任务**�
 | 根 | 内容 | 特性 |
 |---|---|---|
 | `configRoot`（`~/.mederi`，由 `MederiConfig.configDir` / `MEDERI_CONFIG_DIR` 指定） | `config.db`（providers、api_keys、projects、mcp_servers、settings（宿主权限等））+ 设备级 `preferences.json`（app:shared 层管理） | 极小、低频写、事务一致（provider 行 + key 行同库）；一个文件 = 全部配置，可单独备份迁移；preferences **不进库**——桌面端与遥控端连同一 server 时，主题不该跟着 server 走 |
-| `workingRoot`（显式配置 > config.db `app.workingDirectory` 键 > `<user.home>/Mederi`） | core 自管槽位 `data/data.db`（sessions、message_history、diffs）、`skills/`、`auth/`、`debug/`、`plan-evidence/`、`worktrees/`、`workspace-snapshots/`（`ensureCoreDirectories()` 建）；应用层槽位 `browser/`、`mermaid/` | data.db 高频 append、体积随使用增长；core 只分配应用层槽位路径，**永不创建/写入**，由宿主自建自理 |
+| `workingRoot`（显式配置 > config.db `app.workingDirectory` 键 > `<user.home>/Mederi`） | core 自管槽位 `data/data.db`（sessions、message_history、diffs、model_requests、workspaces、workspace_operations、requirements、requirement_revisions、documents）、`skills/`、`auth/`、`debug/`、`plan-evidence/`、`projects/`（项目计划 `plans/`、文档 `documents/`）、`worktrees/`、`workspace-snapshots/`、`shadow/`（影子仓库；`ensureCoreDirectories()` 建）；应用层槽位 `browser/`、`mermaid/` | data.db 高频 append、体积随使用增长；core 只分配应用层槽位路径，**永不创建/写入**，由宿主自建自理 |
 
 **两权分离（硬性规矩）**：core 拥有路径分配权，不拥有应用层目录内容权——`browserDir` / `mermaidCacheDir` 仅由 `MederiPaths` 提供路径值，core 永不创建/写入，宿主（KBrowser / Mermaid 渲染）自管；应用层禁止自造路径（不得散拼目录名字面量）。core 其它代码必须引用注册名常量 `DEBUG_DIR_NAME` / `PLAN_EVIDENCE_DIR_NAME` / `WORKSPACE_SNAPSHOTS_DIR_NAME` 或 `MederiPaths` 实例路径字段；`MederiPathsGuardTest` 扫描 core 生产源码（commonMain + jvmMain）守卫散拼字面量，命中即失败。
 
@@ -325,17 +324,17 @@ write_plan 必须把需求拆成**多个小的、可独立验证的子任务**�
 - **迁移机制**：`Mederi.kt` 的 `migrateDataDb()`（`core/src/commonMain/kotlin/xyz/mederi/Mederi.kt`）用 `PRAGMA user_version` 跟踪 schema 版本，低于当前版本则按顺序跑迁移脚本（每条幂等 ALTER，列已存在时 `runCatching` 吞掉），跑完写新版本号
 - **当前版本号** = `DATA_DB_VERSION`（`Mederi.kt` 中的常量）
 - **新增 schema 变更流程**：① 改 `.sq`（全新库用）② 在 `migrateDataDb` 的 migrations map 加一条 ALTER 脚本 ③ 递增 `DATA_DB_VERSION`
-- **开发期特征**：每次新增迁移脚本时，可以将前一个迁移脚本删掉（因为 dev 自己的数据库已经跑过那些迁移了），只保留最新一条迁移脚本。这不是删数据库，是删迁移代码——迁移是单向的，跑过的不会再跑
+- **迁移脚本 append-only**：已有脚本（含 v1–v7）不得删除——迁移测试依赖它们验证「从旧版本升级到当前版本」；新增 schema 变更只追加一条脚本并递增 `DATA_DB_VERSION`
 - config.db 仍用 `Schema.create`（IF NOT EXISTS），无迁移机制；config.db 无用户任务数据，必要时可删重建（仍需通知用户）
 - **删除任何用户数据文件（data.db、config.db、旧版 JSON）之前，仍必须先通知用户、经用户批准才能执行，不可以问都不问擅自主张。** AI 会话中做此类操作同样适用此规矩。
 
 ## 6. AiCore 契约（app/shared ⇆ server）
 
 对外契约 = `app/shared/src/commonMain/kotlin/xyz/mederi/core/contract/AiCore.kt`（KMP commonMain 接口）。
-两个实现各走一侧：`MederiAiCore`（jvmMain，进程内直调 core）+ `ServerAiCore`（commonMain，经 REST + SSE 遥控 server）。
+两个 interface 实现各走一侧：`MederiAiCore`（jvmMain，进程内直调 core）+ `ServerAiCore`（commonMain，经 REST + SSE 遥控 server）；另有 `MockAiCore`（commonMain，UI 开发/预览用）。
 
 **契约同步规则（硬性义务）**：AiCore.kt（contract）→ MederiAiCore（jvm 桥）→ ServerAiCore（REST 桥）→
-server 路由（`Server.serverModule`），任何变动四处同步、缺一即编译失败或运行期 404。
+server 路由（app:shared jvmMain `Server.kt` / `Application.serverModule()`），任何变动四处同步、缺一即编译失败或运行期 404。
 新增 DTO 放 `contract/dto` / `contract/models`（kotlinx-serialization，commonMain）。
 
 事件流：core `eventBus` → `MederiAiCore.events()`（进程内直收）与 `GET /v1/events` (SSE)（遥控端），客户端用 commonMain 的 `SnapshotReducer` 本地聚合快照。**事件消费方（自动改名等 UI 层特性）一律挂 `MederiAiCore.initialize()`，不挂宿主 main**（见 §1.5）。
@@ -382,4 +381,4 @@ Server interface 实现细节（端口记忆/密码门/Cloudflare 隧道）详�
 - 存储架构：双库已落地（§5.7）——config.db / data.db + 设备本地 preferences；原始消息 API（listRaw）已就绪
 - 会话自动命名：`SessionTitleService` 挂 `MederiAiCore.initialize()`（§1.5），两个 interface 都生效
 - Todo 系统：`update_todo`（sessions.todos 持久化 + `# Current Todo` 回注入 + UI TodoListCard），与 plan 子任务展示解耦（plan 子任务只走 planApprovals 投影表），已落地（详见 `docs/todo-system-plan.md`）
-- inkcompose：单 KMP 模块已接入 `app:shared`（jvmTest 2600+ tests 全绿，四平台编译通过）
+- inkcompose：单 KMP 模块已接入 `app:shared`（jvmTest 全绿，四平台编译通过）

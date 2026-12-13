@@ -1,6 +1,10 @@
 package xyz.mederi.ui.aeroui.components
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import xyz.emuci.inkcompose.MarkdownView
 import xyz.emuci.inkcompose.RenderStyle
@@ -45,6 +49,7 @@ fun ArMarkdown(
     val colors = rememberArMarkdownColors()
     val codeTheme = LocalCodeTheme.current
     val renderStyle = rememberArRenderStyle(style = style, compact = compact)
+    var mediaTarget by remember { mutableStateOf<ArMediaTarget?>(null) }
 
     MarkdownView(
         content = content,
@@ -58,6 +63,12 @@ fun ArMarkdown(
         selectionMenuActions = selectionMenuActions,
         enableScrollOverride = enableScrollOverride,
         sessionKey = sessionKey,
-        onPasteRequested = onPasteRequested
+        onPasteRequested = onPasteRequested,
+        onImageClick = { data -> mediaTarget = ArMediaTarget.Image(data.url, data.altText) },
+        onDiagramClick = { source -> mediaTarget = ArMediaTarget.Diagram(source) },
     )
+
+    mediaTarget?.let { target ->
+        ArMediaViewerDialog(target, sessionKey, onDismiss = { mediaTarget = null })
+    }
 }

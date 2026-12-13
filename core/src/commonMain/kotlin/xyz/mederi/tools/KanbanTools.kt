@@ -109,11 +109,25 @@ class KanbanTools(
     inner class KanbanTool : SimpleTool<KanbanToolArgs>(
         argsType = typeToken<KanbanToolArgs>(),
         name = ToolName.KANBAN_TOOL.value,
-        description = "Project-level requirement/bug kanban. Operations: list (summaries only), " +
-            "get (full detail + revision history by id), list_done (paged finished items), add (new item), " +
-            "update (modify an item; revisionNote is REQUIRED), report (after a direct change with no " +
-            "plan, ALWAYS leave a report on the card: cardId/title/content). There is no delete — " +
-            "deletion is a user-only UI action."
+        description = "Project-level requirement/bug kanban (project memory of requirements and bugs; " +
+            "the card, not chat, is the source of truth). Before discussing a new requirement, call list " +
+            "to check for an existing card and get its detail; add or update only after the requirement " +
+            "has been discussed. Operations: list (summaries only), get (full detail + revision " +
+            "history by id), list_done (paged finished items), add (new item), update (modify an item; " +
+            "revisionNote is REQUIRED — state what you changed, to what, and why), report (append an " +
+            "audit note to a card — a decision, an outcome, or a change made without a plan; cardId/title/" +
+            "content). After a direct change with no plan, always leave a report. " +
+            "There is no delete — deletion is a user-only UI action; never attempt it. " +
+            "Write cards at the business level — who does what under which conditions, the rules and " +
+            "the outcome — never file/function/field/call-chain details. " +
+            "A REQUIREMENT card's detail has four blocks: One-line requirement, Background and pain, " +
+            "Business logic, Acceptance criteria (concrete input -> expected-output scenarios; each " +
+            "becomes a plan contract case). A BUG card's detail has four blocks: Reproduction path, " +
+            "Expected vs actual, Root cause, Fix acceptance. Write the blocks that apply. " +
+            "Advance status honestly: when starting implementation set the card to IN_PROGRESS with a " +
+            "revisionNote naming the subtask and scope; on a verify verdict write it to the card, and " +
+            "on the final state write back the delivered result (DONE / BLOCKED / FAILED) with the " +
+            "evidence location. If a plan is created for a card, keep it aligned with the card detail."
     ) {
         override suspend fun execute(args: KanbanToolArgs): String = when (args.operation.trim()) {
             "list" -> doList()

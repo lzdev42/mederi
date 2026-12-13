@@ -1,9 +1,9 @@
 # 助理模式设计（Assistant Mode Design）
 
-> 状态：**已实施（2026-12）**——助理域（core 契约三新 API + WORKER 子代理 + 助理/WORKER 提示词 + ArUI 助理会话切真 + 输入区沙盒选择器）已全量落地并机器验收（core/app 全量 jvmTest 零失败 + 助理域截图 + 架构文档同步）。
-> 本文档仍是助理域的**唯一设计事实源**——新 UI（ArUI 助理域）、core 契约、提示词、子代理链路的改动**先查这里**，防止凭记忆/想象写出与设计冲突的产物。
-> 机制事实（类名/签名/行为）均按 2026-12 代码核对；**实施与设计的具体差异见 §8 实施偏差记录**（正文为设计意图，§8 只记「实施选了哪条 + 为何」）。
-> 指针已挂 AGENTS.md 懒加载文档表（「改助理模式/助理会话/WORKER 子代理」场景）。
+> 状态：**历史方案（2026-12 归档）**——本文描述的 WORKER 角色**已从代码删除**（`SubagentRole` 现为 EXECUTOR/RESEARCHER/BROWSER_OPERATOR/BROWSER_BRAIN；`SPAWN_WORKER`、`AgentCapabilities.WORKER`、WORKER 提示词均不存在），文中 WORKER 链路不再实施。助理模式 v3（砍 WORKER + 助理任务项目）见看板 #req-059c1bdd；当前代码事实以 `docs/architecture/01-core.md` 为准。
+> 仍可作背景参考的部分：助理会话域切真（core 契约 / ArUI 助理会话 / 沙盒选择器）；涉及子代理角色、提示词、工具面的内容一律按上述口径视为作废。
+> 机制事实（类名/签名/行为）均按 2026-12 代码核对；**实施与设计的具体差异见 §8 实施偏差记录**。
+> 指针已挂 AGENTS.md 懒加载文档表（「改助理模式/助理会话」场景，标注为历史方案）。
 > **口径更新（2026-12 工作目录批）**：Fake 体系（`ArFakeRepository*` / `ArDemoFixtures`）与 `useRealSettings` 开关已整体退役，真仓储直连；本文残留的「Fake」字样均为历史设计叙述，未接真域现状一律按「接口未定义 + ViewModel 注释「实现中」+ 诚实空态」理解。「依据 Fake 定型反改 core」「Fake 接口与真 API 同构」均已作废。
 
 ## 1. 定位与拓扑

@@ -12,6 +12,7 @@ import xyz.mederi.prompt.SystemPrompts
  * 装配顺序不变量 = 静态骨架 → skills → AGENTS.md → 动态段。
  * 动态段内部的次序由 [SystemPrompts.composeSystemPrompt] 单点定义：
  * 主代理「计划/todo → 看板 → 环境」，子代理「看板 → 环境 → 计划段（Spec 末位）」。
+ * 看板段统一带 "\n\n# Open Kanban Items\n\n" 前缀，避免与静态骨架粘连。
  * 本测试直接调用生产函数锁这两条不变量（OpenAI 按最长前缀缓存，动态内容必须永远在最后）。
  */
 class TurnExecutorPromptOrderTest {
@@ -109,5 +110,20 @@ class TurnExecutorPromptOrderTest {
         val envIdx = full.indexOf("# Runtime Environment")
         assertTrue(planIdx > 0 && envIdx > 0, "计划段与运行环境段必须存在")
         assertTrue(planIdx < envIdx, "主代理：计划段仍在环境段之前（顺序未被改动）")
+    }
+
+    @Test
+    fun kanbanSection_hasSeparatorAfterStaticSkeleton() {
+        val base = SystemPrompts.build(AgentMode.APPROVAL)
+        val full = SystemPrompts.composeSystemPrompt(
+            base = base,
+            kanban = "- [需求] #x 样例\n",
+            environment = "\n\n# Runtime Environment\nProject dir: /p",
+            planTodo = "",
+            planLast = false,
+        )
+        val separator = "\n\n# Open Kanban Items\n\n- ["
+        assertTrue(full.contains(separator), "看板必须以空行 + 顶层标题起始，实际片段: ${full.takeLast(160)}")
+        assertTrue(full.indexOf(separator) < full.indexOf("# Runtime Environment"))
     }
 }

@@ -15,7 +15,6 @@ import kotlin.io.path.createTempDirectory
  *    在项目根/git 根，可能在下一级或平级多目录）；跳过隐藏/生成目录；更深靠懒发现。
  * 2. 子树懒发现：访问路径向上到项目目录（不含）最近优先；
  *    项目目录自身/目录外/直接子级 → null（根已注入不重复）。
- * 3. 大小上限截断。
  */
 class AgentsFileLoaderTest {
 
@@ -120,37 +119,6 @@ class AgentsFileLoaderTest {
     }
 
     @Test
-    fun `链上有字节限制时子目录 AGENTS_md 同样截断`() {
-        val project = dir("repo")
-        val sub = File(project, "sub").apply { mkdirs() }
-        sub.writeAgents("a".repeat(100))
-
-        val chain = AgentsFileLoader(maxFileBytes = 40)
-            .loadInstructionChain(project.absolutePath)
-
-        val found = chain.single()
-        assertTrue(found.content.startsWith("a".repeat(40)))
-        assertTrue(found.content.contains("truncated"))
-    }
-
-    @Test
-    fun `截断上限按字节执行——中文字节数超限但字符数未超限也要截断`() {
-        val project = dir("repo")
-        // 40 个汉字 = 40 字符 / 120 字节：旧实现"按字节判断、按字符截断"，会全文注入
-        project.writeAgents("汉".repeat(40))
-
-        val chain = AgentsFileLoader(maxFileBytes = 60)
-            .loadInstructionChain(project.absolutePath)
-
-        val found = chain.single()
-        assertTrue(found.content.contains("truncated"))
-        val prefix = found.content.substringBefore("\n... (truncated")
-        // 60 字节 = 恰好 20 个汉字，截断点必须落在字符边界（无半个字符）
-        assertEquals("汉".repeat(20), prefix)
-        assertEquals(60, prefix.toByteArray(Charsets.UTF_8).size)
-    }
-
-    @Test
     fun `链上没有 AGENTS_md 时返回空列表`() {
         val root = dir("repo")
         File(root, ".git").mkdirs()
@@ -231,20 +199,5 @@ class AgentsFileLoaderTest {
         val found = AgentsFileLoader().discoverSubtree(project.absolutePath, target.absolutePath)
 
         assertEquals("deep", found?.content)
-    }
-
-    // ==================== 大小上限 ====================
-
-    @Test
-    fun `超过大小上限时截断并标注`() {
-        val project = dir("proj")
-        project.writeAgents("a".repeat(100))
-
-        val found = AgentsFileLoader(maxFileBytes = 40)
-            .loadInstructionChain(project.absolutePath)
-            .single()
-
-        assertTrue(found.content.startsWith("a".repeat(40)))
-        assertTrue(found.content.contains("truncated"))
     }
 }

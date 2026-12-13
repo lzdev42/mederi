@@ -245,9 +245,8 @@ data class SpawnResearcherArgs(
  *
  * 模型动态读 session 现值（与 SpawnAgentTool 同策略），构造时捕获的 turn 模型仅作 fallback。
  *
- * [role] 默认 RESEARCHER；SubagentTool 的 SPAWN_WORKER 动作复用本类构造 [SubagentRole.WORKER]
- * 变体（内部委派，不直接注册——对外只有 subagent 工具名）。WORKER 变体不带活跃 planId
- * （WORKER 的计划由它自己建，不属于派发方会话）。
+ * [role] 默认 RESEARCHER；本类由 SubagentTool 的 SPAWN_RESEARCHER 动作内部委派，
+ * 不直接注册——对外只有 subagent 工具名。
  */
 class SpawnResearcherTool(
     private val subagentManager: SubagentManager,
@@ -291,7 +290,6 @@ class SpawnResearcherTool(
         val effectiveApiKeyId = subagentConfig?.apiKeyId ?: sessionNow?.apiKeyId ?: apiKeyId
         // 查活跃 plan：有 plan 时把 planId 传下去，researcher 完成时把报告落盘到 {planId}/research.md；
         // 无 plan（分诊阶段调研，plan 尚未建）时 planId=null，保持原有行为（全文回灌父上下文）。
-        // WORKER 不带派发方活跃 plan：WORKER 的计划由它自己在自己的会话里建。
         val activePlanId = if (role == SubagentRole.RESEARCHER) planStore?.loadBySession(parentSessionId)?.id else null
         val agentId = try {
             subagentManager.spawn(

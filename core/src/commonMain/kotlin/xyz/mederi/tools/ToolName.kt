@@ -146,7 +146,14 @@ enum class ToolName(val value: String) {
     SHADOW_DIFF("shadow_diff"),
 
     @SerialName("shadow_restore")
-    SHADOW_RESTORE("shadow_restore");
+    SHADOW_RESTORE("shadow_restore"),
+
+    // MCP 懒加载：目录常驻、工具细节与连接按需（McpLazyTools）
+    @SerialName("mcp_catalog")
+    MCP_CATALOG("mcp_catalog"),
+
+    @SerialName("mcp_call")
+    MCP_CALL("mcp_call");
 
     override fun toString(): String = value
 

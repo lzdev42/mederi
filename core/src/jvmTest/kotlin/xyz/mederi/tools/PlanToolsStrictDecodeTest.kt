@@ -13,6 +13,7 @@ import java.io.File
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -141,13 +142,10 @@ class PlanToolsStrictDecodeTest {
     }
 
     @Test
-    fun `write_plan description includes arguments structure`() {
+    fun `write_plan description does not duplicate the arguments schema`() {
+        // schema 是参数的唯一真理源（由 tool schema 下发）；描述里再抄一份既费 token 又易漂移。
         val description = planTools().WritePlanTool().descriptor.description
-        assertTrue(description.contains("Arguments format:"), "must reference the structure: $description")
-        assertTrue(description.contains("\"subtasks\""), "must list subtasks: $description")
-        assertTrue(description.contains("\"cases\""), "must list cases: $description")
-        assertTrue(description.contains("\"baselines\""), "must list baselines: $description")
-        assertTrue(description.contains("\"parallelizable\""), "must list parallelizable: $description")
-        assertTrue(description.contains("\"dependsOn\""), "must list dependsOn: $description")
+        assertFalse(description.contains("Arguments format:"), "description must not dump the schema: $description")
+        assertFalse(description.contains("\"dependsOn\""), "description must not list schema fields: $description")
     }
 }

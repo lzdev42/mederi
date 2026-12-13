@@ -11,7 +11,9 @@ import io.modelcontextprotocol.kotlin.sdk.client.SseClientTransport
 import io.modelcontextprotocol.kotlin.sdk.client.mcpStreamableHttpTransport
 import io.modelcontextprotocol.kotlin.sdk.shared.Transport
 import io.modelcontextprotocol.kotlin.sdk.types.Implementation
+import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
 import io.modelcontextprotocol.kotlin.sdk.types.Tool
+import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.defaultRequest
 import io.ktor.client.plugins.sse.SSE
@@ -20,6 +22,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import xyz.mederi.api.exception.MederiException
 import xyz.mederi.config.MederiIdentity
 import xyz.mederi.debug.DebugLog
@@ -137,18 +142,59 @@ class McpConnector(
         val servers = results.mapNotNull { (_, result) -> result.getOrNull() }
         val failures = results.mapNotNull { (name, result) ->
             result.exceptionOrNull()?.let { error ->
-                val reason = if (error is McpRuntimeUnavailableException) {
-                    error.message.orEmpty()
-                } else {
-                    "Connection or tool discovery failed (${error.javaClass.simpleName}). See MCP settings for details."
-                }
-                McpConnectionFailure(name, reason)
+                McpConnectionFailure(name, describeFailure(error))
             }
         }
         val tools = servers.flatMap { it.tools }
         if (servers.isEmpty()) DebugLog.event("McpConnector", "openSession: 无可用 MCP server")
         else DebugLog.event("McpConnector", "openSession: ${servers.size} server, ${tools.size} tools")
         return McpSession(tools, servers.map { server -> { server.close() } }, failures)
+    }
+
+    /**
+     * 已配置服务目录（状态段数据源）：只读 store，不连接、不列工具、不含连接参数与密钥。
+     * 一行一个启用中的服务：服务名 + 配置里的说明（raw.description，缺失时退回 command/URL）。
+     */
+    suspend fun catalog(): List<McpCatalogServer> = store.list().filter { it.enabled }.map { config ->
+        McpCatalogServer(config.name, config.catalogDescription())
+    }
+
+    /**
+     * 单服务按需连接（懒加载入口）：仅连 [serverName]，返回工具元信息（名 + 说明 + input schema JSON）
+     * 与调用入口；不把 schema 合并进工具表。连接失败抛异常，由调用方 [describeFailure] 转成脱敏文本。
+     */
+    suspend fun connectForLazyUse(serverName: String): McpLazyConnection {
+        val config = store.get(serverName)
+            ?: throw McpRuntimeUnavailableException("MCP server '$serverName' is not configured. Use mcp_catalog with a server listed under # MCP Servers.")
+        val transport = createTransport(config.connection)
+        val client = Client(clientInfo = Implementation(clientName, clientVersion))
+        try {
+            client.connect(transport)
+            val tools = client.listTools().tools.map { sdkTool ->
+                McpLazyToolInfo(
+                    name = sdkTool.name,
+                    description = sdkTool.description.orEmpty(),
+                    inputSchemaJson = Json.encodeToString(ToolSchema.serializer(), sdkTool.inputSchema),
+                )
+            }
+            return McpLazyConnection(config.name, tools, client)
+        } catch (e: CancellationException) {
+            runCatching { client.close() }
+            throw e
+        } catch (e: Exception) {
+            runCatching { client.close() }
+            throw e
+        }
+    }
+
+    /**
+     * 连接失败回喂模型的脱敏口径（McpConnectionFailure 同源）：运行时缺失给安装指引，
+     * 其余只报异常类名，绝不回显 command / args / url / headers / env。
+     */
+    fun describeFailure(e: Throwable): String = if (e is McpRuntimeUnavailableException) {
+        e.message.orEmpty()
+    } else {
+        "Connection or tool discovery failed (${e.javaClass.simpleName}). See MCP settings for details."
     }
 
     // ==================== 连接 ====================
@@ -228,6 +274,17 @@ class McpConnector(
         return "连接失败（$target）: ${e.message ?: e.javaClass.simpleName}"
     }
 
+    /** 配置里的说明：raw.description（若有），否则退回 command / URL；不带 args、headers、env。 */
+    private fun McpServerConfig.catalogDescription(): String {
+        val rawDescription = (raw as? JsonObject)?.get("description") as? JsonPrimitive
+        val described = rawDescription?.content?.replace('\r', ' ')?.replace('\n', ' ')?.trim()?.take(160)
+        if (!described.isNullOrBlank()) return described
+        return when (connection) {
+            is McpConnection.Stdio -> connection.command
+            is McpConnection.Remote -> connection.url
+        }
+    }
+
     // ==================== 结果类型 ====================
 
     private class ConnectedServer(
@@ -257,6 +314,31 @@ class McpSession internal constructor(
 internal data class McpConnectionFailure(val serverName: String, val reason: String)
 
 internal class McpRuntimeUnavailableException(message: String) : MederiException(message)
+
+/** [McpConnector.catalog] 的一行：服务名 + 配置说明（不含工具、不含连接参数）。 */
+data class McpCatalogServer(val name: String, val description: String)
+
+/** [McpConnector.connectForLazyUse] 返回的单个工具元信息。 */
+data class McpLazyToolInfo(val name: String, val description: String, val inputSchemaJson: String)
+
+/**
+ * 单服务按需连接句柄：由 [McpConnector.connectForLazyUse] 打开，Turn 结束由
+ * [xyz.mederi.tools.McpLazyTools.closeAll] 关闭（复用每 turn 生命周期）。
+ */
+class McpLazyConnection internal constructor(
+    val serverName: String,
+    val toolCatalog: List<McpLazyToolInfo>,
+    private val client: Client,
+) {
+    /** 工具名用目录里的原始名（无需 server 前缀，server 由句柄本身确定）。 */
+    suspend fun call(tool: String, arguments: JsonObject): CallToolResult =
+        client.callTool(name = tool, arguments = arguments)
+
+    suspend fun close() {
+        runCatching { client.close() }
+            .onFailure { DebugLog.error("McpConnector", "关闭按需 MCP 连接 $serverName 失败: ${it.message}", it) }
+    }
+}
 
 /**
  * 给 MCP 工具名加 server 前缀的解析器（`serverName_toolName`），避免与 mederi 内置工具
