@@ -11,6 +11,7 @@ import xyz.mederi.infrastructure.koog.TurnExecutor
 import xyz.mederi.plan.Plan
 import xyz.mederi.plan.PlanStatus
 import xyz.mederi.plan.PlanStore
+import xyz.mederi.plan.testPlanStore
 import xyz.mederi.provider.ProviderManager
 import xyz.mederi.provider.domain.model.ReasoningLevel
 import xyz.mederi.project.ProjectManager
@@ -68,13 +69,16 @@ class PlanCrossTurnApprovalTest {
         override suspend fun create(name: String, directory: String): Project = project
         override suspend fun delete(id: String) = Unit
         override suspend fun rename(id: String, name: String): Project = project
+        override suspend fun getOrCreateAssistantProject(): Project? = null
+        override suspend fun rebindAssistantProject(newWorkingDirectory: String): Project? = null
     }
 
-    private val planStore = PlanStore(listOf(tmpDir.absolutePath))
+    private val planStore = testPlanStore(tmpDir)
 
     private fun plan(sessionId: String, status: PlanStatus = PlanStatus.PENDING_APPROVAL): Plan =
         Plan(
             id = "plan_${UUID.randomUUID().toString().take(8)}",
+            projectId = "test-proj",
             title = "Cross-turn plan", summary = "sum", sessionId = sessionId,
             background = "b", problemAnalysis = "p", approach = "a", expectedOutcome = "e", testMethod = "t", status = status,
             createdAt = java.time.Instant.now().toString(), agentMode = AgentMode.APPROVAL,
@@ -90,7 +94,8 @@ class PlanCrossTurnApprovalTest {
         historyStore = historyStore,
         eventBus = MutableSharedFlow<xyz.mederi.domain.model.MederiEvent>(),
         providerManager = UnusedProviderManager,
-        projectManager = projectManager
+        projectManager = projectManager,
+        projectsDir = java.io.File(tmpDir, "projects")
     )
 
     private suspend fun insertSession(
@@ -115,15 +120,19 @@ class PlanCrossTurnApprovalTest {
 
     @Test
     fun `cross-turn approval marks pending plan approved and launches internal execution turn`() = runBlocking {
-        val projectId = "proj_1"
+        val projectId = "test-proj"
         val project = Project(projectId, "p", tmpDir.absolutePath, "now", "now")
         val store = InMemorySessionStore()
         val sessionId = insertSession(store, "sess_cross", projectId, model("A"))
         val active = plan(sessionId, PlanStatus.IN_PROGRESS)
         planStore.save(active)
-        val p = requireNotNull(planStore.submitDraft(plan(sessionId).copy(revisionReason = "Revise the approach"))).plan
-        assertEquals(active.id, p.replacesPlanId)
-        assertEquals(PlanStatus.IN_PROGRESS, planStore.load(active.id)?.status)
+        // 修订必须显式携带 planId（无隐式命中，req-804a375c）：draft.id 就是 active.id
+        val p = requireNotNull(planStore.submitDraft(
+            active.copy(approach = "Revised approach"), "Revise the approach"
+        )).plan
+        assertEquals(active.id, p.id)
+        assertEquals(2, p.version)
+        assertEquals(PlanStatus.PENDING_APPROVAL, planStore.load(active.id)?.status)
 
         // (executor 用桩 provider/真实项目，段2启动执行 turn 会因桩 provider 无法解析模型而抛——见下注释)
         val executor = newExecutor(store, StubProjectManager(project))
@@ -135,7 +144,7 @@ class PlanCrossTurnApprovalTest {
         // 该断言成立即证明跨 turn 批准段1（校验→置 APPROVED→发事件）完整走通。
         runCatching { executor.resolvePlanApproval(sessionId, p.id, approved = true) }
         assertEquals(PlanStatus.APPROVED, planStore.load(p.id)?.status, "计划应被置为 APPROVED（段1已落盘）")
-        assertEquals(PlanStatus.VOIDED, planStore.listBySession(sessionId).single { it.id == active.id }.status)
+        assertEquals(1, planStore.listBySession(sessionId).size, "同 ID 修订不产生旧版残本")
     }
 
     @Test

@@ -10,6 +10,10 @@ class ProviderRetryPolicyTest {
         ProviderRetryPolicy.inspect(IllegalStateException("wrapped", ProviderHttpException(status, headers, body,
             KoogHttpClientException(statusCode = status, errorBody = body))), now)
 
+    private fun classify(headers: Map<String, String> = emptyMap(), body: String? = null, status: Int = 429) =
+        ProviderRetryPolicy.classify(IllegalStateException("wrapped", ProviderHttpException(status, headers, body,
+            KoogHttpClientException(statusCode = status, errorBody = body))))
+
     @Test
     fun explicitHeadersSupportMillisecondsDecimalSecondsDatesAndLongWaits() {
         val cases = listOf(
@@ -113,6 +117,69 @@ class ProviderRetryPolicyTest {
         assertEquals(true, inspect(body = """{"error":{"type":"insufficient_quota"}}""").retryable)
         // 宽泛type不能覆盖更具体的余额不足code。
         assertEquals(false, inspect(body = """{"error":{"type":"insufficient_quota","code":"credit_balance_exhausted"}}""").retryable)
+    }
+
+    @Test
+    fun classifyDistinguishesOverflowAuthQuotaRateLimitAndTransient() {
+        // 400 + 上下文溢出文案扫描 message 与响应体。
+        assertEquals(
+            ProviderErrorClass.CONTEXT_OVERFLOW,
+            classify(status = 400, body = """{"error":{"message":"prompt is too long: 210000 tokens > 200000 maximum","type":"invalid_request_error"}}""")
+        )
+        assertEquals(
+            ProviderErrorClass.CONTEXT_OVERFLOW,
+            classify(status = 400, body = """{"error":{"message":"This model's maximum context length is 128000 tokens","code":"context_length_exceeded"}}""")
+        )
+        // 429 限流。
+        assertEquals(ProviderErrorClass.RATE_LIMIT, classify(status = 429))
+        assertEquals(
+            ProviderErrorClass.RATE_LIMIT,
+            classify(status = 429, body = """{"error":{"message":"Rate limit reached","type":"rate_limit_error"}}""")
+        )
+        // 鉴权：401/403 状态码与 400 的 incorrect api key 文案。
+        assertEquals(ProviderErrorClass.AUTH, classify(status = 401))
+        assertEquals(ProviderErrorClass.AUTH, classify(status = 403))
+        assertEquals(
+            ProviderErrorClass.AUTH,
+            classify(status = 400, body = """{"error":{"message":"Incorrect API key provided","code":"invalid_request_error"}}""")
+        )
+        // 其余 4xx 为确定性请求错误。
+        assertEquals(
+            ProviderErrorClass.INVALID_REQUEST,
+            classify(status = 400, body = """{"error":{"message":"Missing required parameter: temperature","code":"invalid_request_error"}}""")
+        )
+        assertEquals(ProviderErrorClass.INVALID_REQUEST, classify(status = 404))
+        assertEquals(ProviderErrorClass.INVALID_REQUEST, classify(status = 422))
+        // 服务端/网关临时故障。
+        assertEquals(ProviderErrorClass.TRANSIENT, classify(status = 500))
+        assertEquals(ProviderErrorClass.TRANSIENT, classify(status = 503))
+        assertEquals(ProviderErrorClass.TRANSIENT, classify(status = 409))
+        // 400 但响应体携带临时错误码仍归临时故障（与 inspect 的 bodyTransient 同源）。
+        assertEquals(
+            ProviderErrorClass.TRANSIENT,
+            classify(status = 400, body = """{"error":{"code":"503","message":"upstream busy"}}""")
+        )
+        // 配额：永久码优先于限流语义；402 与配额码/文案归 QUOTA。
+        assertEquals(
+            ProviderErrorClass.QUOTA,
+            classify(status = 429, body = """{"error":{"type":"rate_limit_error","code":"credit_balance_exhausted"}}""")
+        )
+        assertEquals(ProviderErrorClass.QUOTA, classify(status = 402))
+        assertEquals(
+            ProviderErrorClass.QUOTA,
+            classify(status = 429, body = """{"error":{"code":"billing_error","message":"billing failure"}}""")
+        )
+        // Google 日配额耗尽。
+        assertEquals(
+            ProviderErrorClass.QUOTA,
+            classify(
+                status = 429,
+                body = """{"error":{"code":429,"details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}]}}"""
+            )
+        )
+        // 无状态码且无任何特征（含网络异常链）：isTransientError 的既有网络判定保持不变。
+        assertEquals(ProviderErrorClass.UNKNOWN, ProviderRetryPolicy.classify(IllegalStateException("boom")))
+        assertEquals(ProviderErrorClass.UNKNOWN, ProviderRetryPolicy.classify(java.io.EOFException("eof")))
     }
 
 }

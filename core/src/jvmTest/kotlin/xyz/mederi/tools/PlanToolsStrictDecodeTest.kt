@@ -8,6 +8,7 @@ import xyz.mederi.domain.model.MederiEvent
 import xyz.mederi.plan.Notebook
 import xyz.mederi.plan.PlanApprovalRequester
 import xyz.mederi.plan.PlanStore
+import xyz.mederi.plan.testPlanStore
 import java.io.File
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -71,11 +72,12 @@ class PlanToolsStrictDecodeTest {
     fun `well-formed args still decode`() {
         // 严格化不得误伤合法形状
         val args = json.decodeFromString<PlanTools.WritePlanArgs>(
-            """{"title":"t","subtasks":[{"name":"s0","targetFiles":["src/a.kt"],"verification":"echo ok","verificationExpected":"ok","verificationExpectStdoutContains":["ok"]}]}"""
+            """{"title":"t","subtasks":[{"name":"s0","targetFiles":["src/a.kt"],"checkCommand":"echo ok","cases":[{"id":"C1","kind":"DERIVED","input":"i","observationSource":"o","expectedExact":"ok","detects":"d"}]}]}"""
         )
         assertTrue(args.subtasks.size == 1)
         assertTrue(args.subtasks[0].targetFiles == listOf("src/a.kt"))
-        assertTrue(args.subtasks[0].verificationExpectStdoutContains == listOf("ok"))
+        assertTrue(args.subtasks[0].checkCommand == "echo ok")
+        assertTrue(args.subtasks[0].cases.single().expectedExact == "ok")
     }
 
     // ── 结构常量 + 工具描述 ──
@@ -89,20 +91,20 @@ class PlanToolsStrictDecodeTest {
             "background", "problemAnalysis", "approach", "expectedOutcome", "testMethod",
             "inScope", "outScope", "openQuestions", "keyDecisions", "changes",
             "dataAndParams", "risks", "successCriteria", "architecture", "researchNotes",
-            "appendix", "subtasks",
+            "appendix", "baselines", "subtasks",
             // DecisionArg
             "question", "choice", "rationale", "alternatives",
             // PlannedChangeArg
             "module", "action", "filePath", "description",
             // SubtaskArg
-            "name", "planDetail", "targetFiles", "decisions", "verification",
-            "verificationCwd", "verificationTimeoutSeconds", "verificationExpected",
-            "verificationExpectStdoutContains", "verificationExpectStdoutNotContains",
-            "dependsOn", "parallelizable", "acceptanceCases", "acceptanceFiles",
-            "overallAcceptance",
-            // AcceptanceCase
-            "id", "objective", "setup", "input", "steps", "observationSource", "expected",
-            "detects", "manual"
+            "name", "planDetail", "targetFiles", "decisions",
+            "cases", "checkCommand", "checkCwd", "checkTimeoutSeconds",
+            "dependsOn", "parallelizable", "appendix",
+            // ContractCaseArg
+            "id", "kind", "input", "observationSource", "detects", "expectedExact",
+            "expectedMin", "expectedMax", "expectedCriteria", "baselineId", "manual",
+            // BaselineRecordArg
+            "flow", "measured", "capturedAt", "conditions"
         )
         required.forEach { field ->
             assertTrue(
@@ -110,17 +112,17 @@ class PlanToolsStrictDecodeTest {
                 "structure must list field \"$field\"\n$structure"
             )
         }
-        // 只含字段名 + 空值/类型说明，不得夹带示例数据（用户明确要求无数据示例）
-        assertTrue(!structure.contains("example", ignoreCase = true), structure)
+        // cases / checkCommand / baselines 内嵌取值示例，说明期望形态互斥与基线引用方式。
+        assertTrue(structure.contains("\"expectedExact\": \"1\""), structure)
+        assertTrue(structure.contains("\"checkCommand\": \"python3 collector.py\""), structure)
     }
 
     private val tmpDir = File.createTempFile("mederi-plan-strict-test", "").apply {
         delete()
         mkdirs()
-        File(this, ".mederi/plans").mkdirs()
     }
 
-    private val planStore = PlanStore(listOf(tmpDir.absolutePath))
+    private val planStore = testPlanStore(tmpDir)
     private val eventBus = MutableSharedFlow<MederiEvent>(replay = 64)
     private val planApprovalRequester = PlanApprovalRequester("sess_strict", eventBus)
 
@@ -143,7 +145,8 @@ class PlanToolsStrictDecodeTest {
         val description = planTools().WritePlanTool().descriptor.description
         assertTrue(description.contains("Arguments format:"), "must reference the structure: $description")
         assertTrue(description.contains("\"subtasks\""), "must list subtasks: $description")
-        assertTrue(description.contains("\"acceptanceCases\""), "must list acceptanceCases: $description")
+        assertTrue(description.contains("\"cases\""), "must list cases: $description")
+        assertTrue(description.contains("\"baselines\""), "must list baselines: $description")
         assertTrue(description.contains("\"parallelizable\""), "must list parallelizable: $description")
         assertTrue(description.contains("\"dependsOn\""), "must list dependsOn: $description")
     }

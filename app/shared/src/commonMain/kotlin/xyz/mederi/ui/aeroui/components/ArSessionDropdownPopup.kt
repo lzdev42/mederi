@@ -3,6 +3,7 @@ package xyz.mederi.ui.aeroui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -15,6 +16,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
@@ -23,10 +25,8 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import compose.icons.FeatherIcons
-import compose.icons.feathericons.Check
 import compose.icons.feathericons.Plus
 import mederi.app.shared.generated.resources.Res
-import mederi.app.shared.generated.resources.ar_popup_selected
 import mederi.app.shared.generated.resources.ar_popup_session_list
 import mederi.app.shared.generated.resources.ar_session_new
 import org.jetbrains.compose.resources.stringResource
@@ -43,6 +43,7 @@ fun ArSessionDropdownPopup(
     isOpen: Boolean,
     onSelectSession: (ArSessionItem) -> Unit,
     onNewSession: () -> Unit,
+    onActionRequest: (ArSessionItem, ArItemActionKind) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -105,45 +106,50 @@ fun ArSessionDropdownPopup(
 
         sessions.forEach { s ->
             val isSelected = s.id == currentSessionId
-            ArMenuItem(
-                isSelected = isSelected,
-                onClick = {
-                    onClose()
-                    onSelectSession(s)
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (s.isRunning) colors.accent
-                            else if (isSelected) colors.accentStrong
-                            else colors.textMuted
-                        )
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = s.title,
-                    fontSize = 12.5.sp,
-                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (isSelected) colors.textPrimary else colors.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                ArMenuItem(
+                    isSelected = isSelected,
+                    onClick = {
+                        onClose()
+                        onSelectSession(s)
+                    },
                     modifier = Modifier.weight(1f)
-                )
-                if (isSelected) {
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Icon(
-                        imageVector = FeatherIcons.Check,
-                        contentDescription = stringResource(Res.string.ar_popup_selected),
-                        tint = colors.accentStrong,
-                        modifier = Modifier.size(13.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (s.isRunning) colors.accent
+                                else if (isSelected) colors.accentStrong
+                                else colors.textMuted
+                            )
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = arSessionDisplayTitle(s.title),
+                        fontSize = 12.5.sp,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (isSelected) colors.textPrimary else colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
                 }
+                // 选中态仅靠颜色/字重区分，行尾改放更多操作入口
+                ArItemActionsMenu(
+                    onDeleteRequest = {
+                        onClose()
+                        onActionRequest(s, ArItemActionKind.DELETE)
+                    },
+                    onRenameRequest = {
+                        onClose()
+                        onActionRequest(s, ArItemActionKind.RENAME)
+                    },
+                )
             }
         }
     }

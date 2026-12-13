@@ -1,29 +1,23 @@
 package xyz.mederi.ui.aeroui.components
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import compose.icons.FeatherIcons
-import compose.icons.feathericons.Layers
 import xyz.mederi.ui.aeroui.ArMessageItem
 import xyz.mederi.ui.aeroui.theme.LocalArColors
+
+/** 模型显示名（[ArMessageItem.authorName] 由投影层填入消息的模型名，空 = 无模型名） */
+private val ArMessageItem.modelName: String
+    get() = authorName
 
 /**
  * AI 智能体助理普通消息气泡
@@ -34,50 +28,35 @@ fun ArAssistantBubble(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalArColors.current
+    val modelName = msg.modelName
 
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.Start
-    ) {
-        Box(
-            modifier = Modifier
-                .size(26.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(colors.accentTint),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = FeatherIcons.Layers,
-                contentDescription = null,
-                tint = colors.accentStrong,
-                modifier = Modifier.size(14.dp)
-            )
-        }
+    Column(modifier = modifier.fillMaxWidth()) {
+        ArMarkdown(
+            content = msg.content,
+            enableScrollOverride = false
+        )
 
-        Spacer(modifier = Modifier.width(10.dp))
-
-        Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = msg.authorName,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.textPrimary
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = msg.timestamp,
-                    fontSize = 10.sp,
-                    color = colors.textMuted
-                )
+        // 底部操作行：非空正文可一键复制；模型名 · 时间仅普通正文条目显示
+        if (msg.content.isNotBlank()) {
+            val metaLine = when {
+                modelName.isBlank() -> msg.timestamp
+                msg.timestamp.isBlank() -> modelName
+                else -> "$modelName · ${msg.timestamp}"
             }
-
             Spacer(modifier = Modifier.height(4.dp))
-
-            ArMarkdown(
-                content = msg.content,
-                enableScrollOverride = false
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                ArMessageCopyButton(text = msg.content)
+                if (msg.toolCall == null && metaLine.isNotBlank()) {
+                    Text(
+                        text = metaLine,
+                        fontSize = 10.sp,
+                        color = colors.textMuted
+                    )
+                }
+            }
         }
     }
 }

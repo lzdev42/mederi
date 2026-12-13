@@ -41,7 +41,10 @@ class WorkspaceInvariantIntegrationTest {
         val parent = File(repo, "temp/worktree-invariant/fixtures").apply { mkdirs() }
         val root = Files.createTempDirectory(parent.toPath(), "case-").toFile().canonicalFile
         try {
-            val mederi = Mederi.create { configDir = File(root, "runtime").path }
+            val mederi = Mederi.create {
+                configDir = File(root, "runtime").path
+                workingDirectory = File(root, "work").path
+            }
             try {
                 val projectDir = File(root, "repo").apply { mkdirs() }
                 git(projectDir, "init")

@@ -8,6 +8,7 @@ import xyz.mederi.domain.model.MederiEvent
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * 单个问题的定义。
@@ -31,6 +32,12 @@ data class QuestionResult(
     val rejected: Boolean = false
 )
 
+/** 当前挂起的一条提问请求（core 内存真相，Bridge 据此构建快照）。 */
+data class PendingQuestion(
+    val questionId: String,
+    val questions: List<Question>,
+)
+
 /**
  * 问题请求器。
  *
@@ -49,7 +56,13 @@ open class QuestionRequester(
     private val sessionId: String,
     private val eventBus: MutableSharedFlow<MederiEvent>
 ) {
-    private val pending = ConcurrentHashMap<String, CompletableDeferred<QuestionResult>>()
+    private class PendingEntry(
+        val questions: List<Question>,
+        val deferred: CompletableDeferred<QuestionResult>,
+    )
+
+    private val pending = ConcurrentHashMap<String, PendingEntry>()
+    private val lastRequestedId = AtomicReference<String?>(null)
     private val json = kotlinx.serialization.json.Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -58,7 +71,8 @@ open class QuestionRequester(
     open suspend fun request(questions: List<Question>): QuestionResult {
         val questionId = "q_${UUID.randomUUID().toString().take(8)}"
         val deferred = CompletableDeferred<QuestionResult>()
-        pending[questionId] = deferred
+        pending[questionId] = PendingEntry(questions = questions, deferred = deferred)
+        lastRequestedId.set(questionId)
 
         val questionsJson = json.encodeToString(questions)
 
@@ -76,8 +90,9 @@ open class QuestionRequester(
     }
 
     open suspend fun resolve(questionId: String, answers: List<List<String>>): Boolean {
-        val deferred = pending.remove(questionId) ?: return false
-        deferred.complete(QuestionResult(answers = answers))
+        val entry = pending.remove(questionId) ?: return false
+        entry.deferred.complete(QuestionResult(answers = answers))
+        if (lastRequestedId.get() == questionId) lastRequestedId.set(null)
 
         val answersJson = json.encodeToString(answers)
         eventBus.emit(MederiEvent(
@@ -93,8 +108,9 @@ open class QuestionRequester(
     }
 
     fun reject(questionId: String): Boolean {
-        val deferred = pending.remove(questionId) ?: return false
-        deferred.complete(QuestionResult(answers = emptyList(), rejected = true))
+        val entry = pending.remove(questionId) ?: return false
+        entry.deferred.complete(QuestionResult(answers = emptyList(), rejected = true))
+        if (lastRequestedId.get() == questionId) lastRequestedId.set(null)
         // 与 [resolve] 对称：拒绝也补发 QUESTION_RESOLVED 事件，UI 据此清除问题卡片。
         // 契约层无独立 reject 通道，UI 拒绝当前走 resolveQuestion(emptyList)；
         // 此处的 rejected 标志供直接调用 reject() 的内部路径消费（防 UI 卡片悬挂）。
@@ -112,10 +128,31 @@ open class QuestionRequester(
 
     fun hasPending(): Boolean = pending.isNotEmpty()
 
+    /** 最近一条仍挂起的提问；没有挂起时返回 null。纯内存读，不触发 IO。 */
+    fun pendingQuestion(): PendingQuestion? {
+        val id = lastRequestedId.get() ?: return null
+        val entry = pending[id] ?: return null
+        return PendingQuestion(questionId = id, questions = entry.questions)
+    }
+
     fun cancelAll() {
-        pending.values.forEach {
-            it.complete(QuestionResult(answers = emptyList(), rejected = true))
+        pending.forEach { (questionId, entry) ->
+            // 与 reject 同款 payload：终态事件先发，Deferred 在 finally 完成，emit 失败也不吞掉等待解除。
+            try {
+                eventBus.tryEmit(MederiEvent(
+                    type = EventType.QUESTION_RESOLVED,
+                    sessionId = sessionId,
+                    payload = mapOf(
+                        "questionId" to questionId,
+                        "answers" to "[]"
+                    ),
+                    timestamp = Instant.now().toString()
+                ))
+            } finally {
+                entry.deferred.complete(QuestionResult(answers = emptyList(), rejected = true))
+            }
         }
         pending.clear()
+        lastRequestedId.set(null)
     }
 }

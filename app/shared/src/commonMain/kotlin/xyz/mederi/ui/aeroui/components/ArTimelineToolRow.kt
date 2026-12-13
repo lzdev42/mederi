@@ -21,6 +21,10 @@ import mederi.app.shared.generated.resources.tool_detail_empty_output
 import org.jetbrains.compose.resources.stringResource
 import xyz.mederi.core.contract.models.ToolCallState
 import xyz.mederi.core.contract.models.ToolCallUi
+import xyz.mederi.ui.chat.ToolActionGroup
+import xyz.mederi.ui.chat.classifyToolAction
+import xyz.mederi.ui.chat.toolActionTitle
+import xyz.mederi.ui.components.parseAskItems
 import xyz.mederi.ui.aeroui.theme.LocalArColors
 
 @Composable
@@ -28,16 +32,30 @@ internal fun ArTimelineToolRow(tool: ToolCallUi) {
     val colors = LocalArColors.current
     var expanded by rememberSaveable(tool.id) { mutableStateOf(false) }
     val state = tool.state
+    val isFailed = tool.isFailed || state is ToolCallState.Failed
+    val askItems = (state as? ToolCallState.Completed)?.let { parseAskItems(it.input, it.output) }.orEmpty()
     val status = when {
-        tool.isFailed || state is ToolCallState.Failed -> Res.string.mcp_status_failed
+        isFailed -> Res.string.mcp_status_failed
         state is ToolCallState.Completed -> Res.string.subagentui_status_completed
         state is ToolCallState.Running -> Res.string.subagentui_status_running
         else -> Res.string.arui_timeline_tool_pending
     }
+    // 标题走老 UI 同一套本地化动作文案；原始 name 只在下方展开明细里出现。
+    val title = toolActionTitle(
+        group = ToolActionGroup(classifyToolAction(tool), listOf(tool)),
+        isFailed = isFailed,
+        isRunning = state is ToolCallState.Running,
+        answeredQuestionCount = askItems.count { it.answer != null },
+        isAskDeclined = askItems.any { it.isDeclined },
+    )
     ArAccordionRow(
-        title = tool.name,
+        title = title,
         isExpanded = expanded,
         onToggle = { expanded = !expanded },
+        headPadding = 4.dp,
+        bodyPadding = 6.dp,
+        borderless = true,
+        titleFillsWidth = true,
         summaryContent = {
             Text(
                 text = stringResource(status),

@@ -477,4 +477,27 @@ class MederiModelMapperTest {
         assertEquals(0, items.count { it is ChatListItem.TextMessage && it.isUser }, "隐藏内部消息不得渲染为用户气泡")
         assertEquals(2, items.count { it is ChatListItem.Footer }, "隐藏触发消息仍应隔离前后两个 Assistant 轮次")
     }
+
+    @Test
+    fun toChatMessage_mapsReasoningSummaryWhenContentIsEmpty() {
+        val message = Message(
+            id = "a_summary",
+            sessionId = "s",
+            role = MessageRole.ASSISTANT,
+            parts = listOf(
+                MessagePart.Reasoning(content = emptyList(), summary = listOf("step 1 ", "step 2")),
+                MessagePart.Text("final answer"),
+            ),
+            createdAt = "2026-01-01T00:00:00Z",
+            isFinalAnswer = true,
+        )
+        val chat = MederiModelMapper.toChatMessage(message)
+        val reasoningBlock = chat.blocks.filterIsInstance<ChatBlock.Reasoning>().single()
+        assertEquals("step 1 step 2", reasoningBlock.text)
+
+        val items = computeChatItems(listOf(chat), isWorking = false, snapshot = null)
+        val workTrace = items.filterIsInstance<ChatListItem.WorkTraceBlock>().single()
+        val renderedReasoning = workTrace.items.filterIsInstance<ChatListItem.Reasoning>().single()
+        assertEquals("step 1 step 2", renderedReasoning.text)
+    }
 }

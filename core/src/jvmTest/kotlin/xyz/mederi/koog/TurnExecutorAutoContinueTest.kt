@@ -87,6 +87,8 @@ class TurnExecutorAutoContinueTest {
         override suspend fun create(name: String, directory: String): Project = project
         override suspend fun delete(id: String) = Unit
         override suspend fun rename(id: String, name: String): Project = project
+        override suspend fun getOrCreateAssistantProject(): Project? = null
+        override suspend fun rebindAssistantProject(newWorkingDirectory: String): Project? = null
     }
 
     private fun model(id: String) = AIModel(id = id, providerModelId = id, name = "Model $id")
@@ -104,7 +106,8 @@ class TurnExecutorAutoContinueTest {
             historyStore = historyStore,
             eventBus = MutableSharedFlow(),
             providerManager = UnusedProviderManager,
-            projectManager = StubProjectManager(project)
+            projectManager = StubProjectManager(project),
+            projectsDir = java.io.File(tmpDir, "projects")
         )
     }
 

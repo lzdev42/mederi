@@ -7,6 +7,8 @@ import kotlinx.coroutines.channels.BufferOverflow
 import xyz.mederi.api.AgentConfig
 import xyz.mederi.api.SendMessageRequest
 import xyz.mederi.api.exception.MederiNotFoundException
+import xyz.mederi.api.exception.MederiStateException
+import xyz.mederi.domain.model.AgentMode
 import xyz.mederi.debug.DebugLog
 import xyz.mederi.domain.model.EventType
 import xyz.mederi.domain.model.FileDiff
@@ -16,10 +18,13 @@ import xyz.mederi.domain.model.MessagePart
 import xyz.mederi.domain.model.ModelRequestRecord
 import xyz.mederi.domain.model.Session
 import xyz.mederi.domain.model.SessionStatus
+import xyz.mederi.domain.model.SessionType
 import xyz.mederi.infrastructure.koog.TurnExecutor
 import xyz.mederi.infrastructure.koog.aiViewContextUsedTokens
 import xyz.mederi.mcp.engine.McpConnector
+import xyz.mederi.domain.model.Project
 import xyz.mederi.project.ProjectManager
+import xyz.mederi.question.PendingQuestion
 import xyz.mederi.store.DiffStore
 import xyz.mederi.store.HistoryStore
 import xyz.mederi.store.InMemoryModelRequestStore
@@ -50,6 +55,8 @@ class SessionManagerImpl(
     private val projectManager: ProjectManager,
     private val providerManager: xyz.mederi.provider.ProviderManager,
     private val diffStore: DiffStore? = null,
+    /** 需求看板 Manager（项目级，可空；null = kanban_tool 不注册 + 无看板尾部注入）。 */
+    private val requirementManager: xyz.mederi.kanban.RequirementManager? = null,
     private val eventBus: MutableSharedFlow<MederiEvent> = MutableSharedFlow(
         replay = 0,
         extraBufferCapacity = 256,
@@ -76,6 +83,10 @@ class SessionManagerImpl(
     /** RF-07：工作区执行租约（生产装配注入 WorkspaceManager.leaseManager；null = 不参与租约协调）。 */
     private val leaseManager: xyz.mederi.workspace.WorkspaceLeaseManager? = null,
     private val modelRequestStore: ModelRequestStore = InMemoryModelRequestStore(),
+    /** 软件工作目录下的项目数据根（由 Mederi.create 从注册表注入，下沉给 TurnExecutor）。 */
+    private val projectsDir: java.io.File? = null,
+    /** artifact 物化器（持久化模式注入；纯内存/测试为 null）。 */
+    private val artifactMaterializer: xyz.mederi.artifact.ArtifactMaterializer? = null,
 ) : SessionManager {
 
     private val turnExecutor = TurnExecutor(
@@ -86,6 +97,7 @@ class SessionManagerImpl(
         providerManager = providerManager,
         projectManager = projectManager,
         diffStore = diffStore,
+        requirementManager = requirementManager,
         mcpConnector = mcpConnector,
         skills = skills,
         subagentConfigManager = subagentConfigManager,
@@ -96,6 +108,8 @@ class SessionManagerImpl(
         llmClientFactory = llmClientFactory,
         leaseManager = leaseManager,
         modelRequestStore = modelRequestStore,
+        projectsDir = projectsDir,
+        artifactMaterializer = artifactMaterializer,
     )
 
     override suspend fun list(): List<Session> = sessionStore.list()
@@ -134,6 +148,49 @@ class SessionManagerImpl(
             aiModel = agentConfig.aiModel,
             reasoningLevel = agentConfig.reasoningLevel,
             env = env,
+            createdAt = now,
+            updatedAt = now
+        )
+        sessionStore.insert(session)
+        eventBus.emit(
+            MederiEvent(
+                type = EventType.SESSION_CREATED,
+                sessionId = session.id,
+                timestamp = now
+            )
+        )
+        return session
+    }
+
+    override suspend fun ensureMainAssistantConversation(): Session {
+        val project = projectManager.getOrCreateAssistantProject()
+            ?: throw MederiStateException("工作目录未设置")
+        val existing = sessionStore.list()
+            .filter { it.projectId == project.id && it.sessionType == SessionType.ASSISTANT_MAIN }
+        // 多条兜底：取 updatedAt 最新
+        existing.maxByOrNull { it.updatedAt }?.let { return it }
+        return createAssistantSession(project, "主要聊天", SessionType.ASSISTANT_MAIN)
+    }
+
+    override suspend fun createAssistantConversation(title: String): Session {
+        require(title.isNotBlank()) { "Assistant conversation title cannot be blank" }
+        val project = projectManager.getOrCreateAssistantProject()
+            ?: throw MederiStateException("工作目录未设置")
+        return createAssistantSession(project, title, SessionType.ASSISTANT_SIDE)
+    }
+
+    /** 助理会话共用创建路径：固定挂 assistant 项目，走既有落库 + SESSION_CREATED 事件模式。 */
+    private suspend fun createAssistantSession(project: Project, title: String, sessionType: SessionType): Session {
+        val now = Instant.now().toString()
+        val session = Session(
+            id = "sess_${UUID.randomUUID().toString().take(8)}",
+            projectId = project.id,
+            sessionType = sessionType,
+            title = title,
+            status = SessionStatus.IDLE,
+            agentMode = AgentMode.AUTONOMOUS,
+            aiModel = null,
+            reasoningLevel = null,
             createdAt = now,
             updatedAt = now
         )
@@ -294,13 +351,18 @@ class SessionManagerImpl(
     }
 
     override suspend fun resolveQuestion(id: String, questionId: String, answers: List<List<String>>) {
-        turnExecutor.resolveQuestion(id, questionId, answers)
+        // 与 [resolvePlanApproval] 同款守卫：resolve 失败（会话无此挂起问题）必须抛错上抛。
+        // 旧行为把 false 静默吞掉、桥层 runCatching 包装成 Result.success —— UI 侧"提交问题"
+        // 无声无息地伪装成功，卡片既不消失也不报错（真实现：会话/问题 ID 不匹配时用户
+        // 只看到按钮"没反应"）。不兜底原则：调用方必须拿到失败才能向用户反馈。
+        val resolved = turnExecutor.resolveQuestion(id, questionId, answers)
+        if (!resolved) throw MederiStateException(
+            "No pending question '$questionId' in session '$id' — it may already be answered, declined, or expired."
+        )
     }
 
-    override suspend fun recordPlanManualAcceptance(
-        sessionId: String, planId: String, caseId: String, observed: String, evidence: String, confirmedBy: String
-    ) =
-        turnExecutor.recordPlanManualAcceptance(sessionId, planId, caseId, observed, evidence, confirmedBy)
+    override suspend fun getPendingQuestion(id: String): PendingQuestion? =
+        turnExecutor.pendingQuestion(id)
 
     override suspend fun getPlanAcceptanceReport(id: String, planId: String): String =
         turnExecutor.getPlanAcceptanceReport(id, planId)

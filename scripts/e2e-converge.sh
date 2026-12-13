@@ -72,7 +72,7 @@ EVENTS_LOG="$WORK/events.log"
 curl -sN -m "$((TIMEOUT+60))" "$BASE/v1/sessions/$SID/events" > "$EVENTS_LOG" 2>/dev/null &
 SSE_PID=$!
 sleep 1
-PROMPT='Use the plan workflow (create_plan, generate_spec, spawn_agent, verify_subtask) to make locked.txt at the project root contain exactly v2 (currently v1). The verification command must be assert-style that exits non-zero on failure, e.g. python3 -c "assert open('"'"'locked.txt'"'"').read()=='"'"'v2'"'"'". Do not edit project files yourself — all writes via spawn_agent. If verify_subtask fails, use converge_plan to append a remediation subtask, then execute it and finish.'
+PROMPT='Use the plan workflow (write_plan, generate_spec, spawn_agent, verify_subtask) to make locked.txt at the project root contain exactly v2 (currently v1). Define the verification as an I/O contract case: id "locked", input "read locked.txt at the project root", observationSource "file content", expectedExact "v2", plus a checkCommand that prints exactly one JSON object mapping the case id to the observed content, e.g. python3 -c "import json;print(json.dumps({'"'"'locked'"'"':open('"'"'locked.txt'"'"').read()}))". Do not edit project files yourself — all writes via spawn_agent. If verify_subtask fails, use converge_plan to append a remediation subtask, then execute it and finish.'
 
 # 用 python 生成 JSON body（PROMPT 含双引号，inline --data 会坏）
 python3 - "$PROMPT" "$MODEL_JSON" > "$WORK/msg.json" <<'PY'
@@ -127,8 +127,8 @@ for line in open(sys.argv[1]):
 PY
 
 say "6. 断言"
-# C1: 首轮 verify 被拒——auto-verify exit 非 0 时工具返回 "exited non-zero"
-REFUSED=$(grep -c "exited non-zero" "$EVENTS_LOG" 2>/dev/null || echo 0)
+# C1: 首轮 verify 被拒——实测值与契约 case 不符时工具返回 "do NOT match every approved non-MANUAL case"
+REFUSED=$(grep -c "do NOT match every approved" "$EVENTS_LOG" 2>/dev/null || echo 0)
 [ "$REFUSED" != "0" ] || fail "C1 未满足：verify_subtask 从未被 auto-verify 拒绝（没构造出失败）"
 echo "  C1 auto-verify 拒绝 PASS ✓（${REFUSED} 次）"
 

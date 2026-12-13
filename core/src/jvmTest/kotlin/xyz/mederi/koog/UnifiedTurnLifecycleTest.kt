@@ -23,6 +23,7 @@ import xyz.mederi.infrastructure.koog.requireToolCallArguments
 import xyz.mederi.plan.Plan
 import xyz.mederi.plan.PlanStatus
 import xyz.mederi.plan.PlanStore
+import xyz.mederi.plan.testPlanStore
 import xyz.mederi.project.ProjectManager
 import xyz.mederi.provider.ProviderManager
 import xyz.mederi.provider.domain.model.*
@@ -70,6 +71,8 @@ class UnifiedTurnLifecycleTest {
         override suspend fun create(name: String, directory: String): Project = project
         override suspend fun delete(id: String) = Unit
         override suspend fun rename(id: String, name: String): Project = project
+        override suspend fun getOrCreateAssistantProject(): Project? = null
+        override suspend fun rebindAssistantProject(newWorkingDirectory: String): Project? = null
     }
 
 
@@ -114,7 +117,8 @@ class UnifiedTurnLifecycleTest {
         val client = ScriptClient(provider, script)
         val executor = TurnExecutor(sessions, history, bus, TestProviderManager(provider),
             StubProjectManager(Project("project", "Test", directory.absolutePath, "now", "now")),
-            scope = scope, llmClientFactory = { _, _ -> client }, modelRequestStore = requestStore)
+            scope = scope, llmClientFactory = { _, _ -> client }, modelRequestStore = requestStore,
+            projectsDir = java.io.File(directory, "projects"))
         val childManager = xyz.mederi.tools.subagent.SubagentManager(
             xyz.mederi.tools.subagent.SubagentRunnerImpl(
                 providerManager = TestProviderManager(provider),
@@ -168,7 +172,7 @@ class UnifiedTurnLifecycleTest {
             fixture.spawnChild(childModel.copy(optimizeForRequestCount = false))
             assertEquals(EventType.SUBAGENT_COMPLETED, fixture.childTerminal().type)
             val (parent, child) = fixture.client.prompts.map { it.toString() }
-            val billing = "This model is billed per request"
+            val billing = "billing is dominated by request count"
             assertFalse(billing in parent)
             assertTrue(billing in child)
         } finally { fixture.close() }
@@ -185,9 +189,11 @@ class UnifiedTurnLifecycleTest {
         val fixture = Fixture { _, _ -> answer("approved work started") }
         try {
             fixture.initialize()
-            val planStore = PlanStore(listOf(fixture.directory.absolutePath))
+            // ST0 单根后夹具必须与会话 projectId 同源，否则草案落在另一个项目计划根。
+            val planStore = testPlanStore(fixture.directory, "project")
             val draft = Plan(
                 id = "plan_restarted",
+                projectId = "project",
                 title = "Persisted draft",
                 sessionId = "session",
                 subtasks = emptyList(),
@@ -452,12 +458,51 @@ break"}""")) {
     }
 
     @Test
-    fun malformedToolArgumentsFailTheTurnBeforeAnyToolRuns() = runBlocking {
+    fun malformedToolArgumentsFeedBackExactErrorWithoutUiError() = runBlocking {
+        val fixture = Fixture { prompt, call ->
+            if (call == 1) {
+                emit(StreamFrame.TextComplete("I will ask a question"))
+                emit(StreamFrame.ToolCallComplete("ask-malformed", "ask_user",
+                    """{"questions":[],"secret-inbound-key":"secret-inbound-value" "trailing":0}"""))
+                emit(StreamFrame.ToolCallComplete("read-valid", "read_file", """{"path":"file.txt"}"""))
+                emit(StreamFrame.End("tool_calls", ResponseMetaInfo.create(KoogClock.System)))
+            } else {
+                val results = prompt.messages.flatMap { it.parts }.filterIsInstance<ai.koog.prompt.message.MessagePart.Tool.Result>()
+                val feedback = results.single { it.id == "ask-malformed" }.output
+                assertContains(feedback, "Invalid JSON arguments for tool 'ask_user'")
+                assertContains(feedback, "Location: line 1, column 61")
+                assertContains(feedback, "Cause:")
+                assertContains(feedback, "',' or '}'")
+                assertTrue(feedback.endsWith("retry the 'ask_user' call with valid RFC 8259 JSON."), feedback)
+                assertTrue(!feedback.contains("^"), feedback)
+                assertTrue(results.any { it.id == "read-valid" && "hello" in it.output })
+                emit(StreamFrame.TextComplete("Fixed and completed"))
+                emit(StreamFrame.End("stop", ResponseMetaInfo.create(KoogClock.System)))
+            }
+        }
+        try {
+            fixture.initialize()
+            File(fixture.directory, "file.txt").writeText("hello")
+            fixture.send("malformed-recover", "analyze")
+            val completed = withTimeout(10_000) {
+                while (fixture.events.none { it.type == EventType.MESSAGE_COMPLETED || it.type == EventType.MESSAGE_ERROR }) delay(10)
+                fixture.events.single { it.type == EventType.MESSAGE_COMPLETED }
+            }
+            assertNotNull(completed.payload["finalMessageId"])
+            assertEquals(2, fixture.client.calls.get())
+            assertTrue(fixture.events.none { it.type in setOf(EventType.MESSAGE_ERROR, EventType.QUESTION_REQUESTED) })
+            assertTrue(fixture.events.any { it.type == EventType.TOOL_CALLED && it.payload["tool"] == "read_file" })
+            val history = fixture.history.load("session")
+            assertEquals("Fixed and completed", history.last { it.role == MessageRole.ASSISTANT }.parts.filterIsInstance<MessagePart.Text>().single().text)
+        } finally { fixture.close() }
+    }
+
+    @Test
+    fun consecutiveMalformedToolArgumentsExceedingLimitFailTurnWithRedactedDiagnostic() = runBlocking {
         val fixture = Fixture { _, _ ->
             emit(StreamFrame.TextComplete("I will ask a question"))
             emit(StreamFrame.ToolCallComplete("ask-malformed", "ask_user",
                 """{"questions":[],"secret-inbound-key":"secret-inbound-value" "trailing":0}"""))
-            emit(StreamFrame.ToolCallComplete("read-valid", "read_file", """{"path":"file.txt"}"""))
             emit(StreamFrame.End("tool_calls", ResponseMetaInfo.create(KoogClock.System)))
         }
         try {
@@ -474,14 +519,10 @@ break"}""")) {
             listOf("secret-inbound-key", "secret-inbound-value", "ask-malformed").forEach { secret ->
                 assertTrue(failure.payload.values.none { secret in it })
             }
-            assertEquals(1, fixture.client.calls.get())
+            assertEquals(4, fixture.client.calls.get())
             assertTrue(fixture.events.none {
                 it.type in setOf(EventType.QUESTION_REQUESTED, EventType.TOOL_CALLED, EventType.MESSAGE_COMPLETED)
             })
-            val history = fixture.history.load("session")
-            assertTrue(history.none { it.isFinalAnswer == true })
-            assertEquals(listOf(MessagePart.Text("I will ask a question")),
-                history.single { it.role == MessageRole.ASSISTANT }.parts)
         } finally { fixture.close() }
     }
 

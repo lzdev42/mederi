@@ -1,40 +1,16 @@
 package xyz.mederi.ui.aeroui.components
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import mederi.app.shared.generated.resources.Res
-import mederi.app.shared.generated.resources.ar_common_cancel
 import mederi.app.shared.generated.resources.ar_popup_compact_confirm
 import mederi.app.shared.generated.resources.ar_popup_compact_desc
 import mederi.app.shared.generated.resources.ar_popup_compact_eyebrow
 import mederi.app.shared.generated.resources.ar_popup_compact_title
 import org.jetbrains.compose.resources.stringResource
-import xyz.mederi.ui.aeroui.theme.ArDimens
-import xyz.mederi.ui.aeroui.theme.LocalArColors
 
 /**
- * 压缩上下文确认弹窗
+ * 压缩上下文确认弹窗：签名与文案保持不变，内部委托通用确认外壳。
  */
 @Composable
 fun ArCompactConfirmModal(
@@ -43,69 +19,14 @@ fun ArCompactConfirmModal(
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val colors = LocalArColors.current
-    if (!isOpen) return
-
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(colors.bgBase.copy(alpha = 0.72f))
-            .clickable(onClick = onClose),
-        contentAlignment = Alignment.Center
-    ) {
-        Box(
-            modifier = Modifier
-                .widthIn(max = 420.dp)
-                .fillMaxWidth(0.9f)
-                .clip(RoundedCornerShape(ArDimens.RadiusModal))
-                .background(colors.bgSurfaceStrong)
-                .border(ArDimens.BorderThin, colors.borderStrong, RoundedCornerShape(ArDimens.RadiusModal))
-                .clickable(enabled = false) {}
-                .padding(ArDimens.SpacingXxl)
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = stringResource(Res.string.ar_popup_compact_eyebrow),
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.textMuted,
-                    letterSpacing = 1.sp
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                Text(
-                    text = stringResource(Res.string.ar_popup_compact_title),
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.textPrimary
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = stringResource(Res.string.ar_popup_compact_desc),
-                    fontSize = 12.sp,
-                    color = colors.textSecondary,
-                    lineHeight = 18.sp
-                )
-                Spacer(modifier = Modifier.height(18.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    ArButton(
-                        text = stringResource(Res.string.ar_common_cancel),
-                        variant = ArButtonVariant.GHOST,
-                        onClick = onClose
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    ArButton(
-                        text = stringResource(Res.string.ar_popup_compact_confirm),
-                        variant = ArButtonVariant.PRIMARY,
-                        onClick = {
-                            onConfirm()
-                            onClose()
-                        }
-                    )
-                }
-            }
-        }
-    }
+    ArConfirmModal(
+        isOpen = isOpen,
+        eyebrow = stringResource(Res.string.ar_popup_compact_eyebrow),
+        title = stringResource(Res.string.ar_popup_compact_title),
+        description = stringResource(Res.string.ar_popup_compact_desc),
+        confirmLabel = stringResource(Res.string.ar_popup_compact_confirm),
+        onConfirm = onConfirm,
+        onClose = onClose,
+        modifier = modifier,
+    )
 }

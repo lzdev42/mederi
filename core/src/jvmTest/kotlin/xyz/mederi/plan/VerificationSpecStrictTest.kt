@@ -12,8 +12,8 @@ import kotlin.test.assertNull
  *
  * 旧行为：对象形态缺 command 时静默取 ""——空验证命令 exit 0 假 PASS，是验收造假。
  * 新行为：command 缺失 / null / 非字符串 → 抛 [SerializationException]；纯字符串
- * legacy 形态与其余字段缺省语义保留；空字符串 command 保留（结构化验收计划的
- * overallAcceptance 子任务 command 为空、由 acceptanceCases 驱动，属合法语义）。
+ * legacy 形态与其余字段缺省语义保留；空字符串 command 保留（存量计划中由契约用例驱动的
+ * 子任务 command 为空，属合法语义；新计划不再写入 verification）。
  */
 class VerificationSpecStrictTest {
 
@@ -49,7 +49,7 @@ class VerificationSpecStrictTest {
     }
 
     @Test
-    fun `empty string command remains valid (structured acceptance plans)`() {
+    fun `empty string command remains valid (legacy structured plans)`() {
         val spec = json.decodeFromString<VerificationSpec>("""{"command":""}""")
         assertEquals("", spec.command)
     }

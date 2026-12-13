@@ -423,10 +423,6 @@ class MockAiCore(
         }
     }
 
-    override suspend fun recordPlanManualAcceptance(
-        conversationId: String, planId: String, input: xyz.mederi.core.contract.models.ManualPlanAcceptanceInput
-    ): Result<Unit> = Result.failure(UnsupportedOperationException("Manual acceptance unavailable in mock"))
-
     override suspend fun getPlanAcceptanceReport(conversationId: String, planId: String): Result<String> =
         Result.failure(NoSuchElementException(planId))
 
@@ -1134,6 +1130,21 @@ class MockAiCore(
     fun injectSnapshot(conversationId: String, snapshot: ConversationSnapshot) {
         conversations[conversationId]?.value = snapshot
     }
+
+    // 人工验收（用户裁决，不进 AI 工具面）：mock 无 data.db 真理源，显式失败不伪造成功。
+    override suspend fun approveRequirement(requirementId: String, reviewer: String): Result<RequirementItemDto> =
+        Result.failure(UnsupportedOperationException("approveRequirement not supported in mock"))
+
+    override suspend fun rejectRequirement(
+        requirementId: String,
+        reviewer: String,
+        reason: String,
+    ): Result<RequirementItemDto> =
+        Result.failure(UnsupportedOperationException("rejectRequirement not supported in mock"))
+
+    // 卡 ↔ 计划桥依赖真 PlanStore / 会话枚举；mock 无文件真值，显式失败不伪造空列表。
+    override suspend fun getRequirementPlans(projectId: String, cardId: String): Result<List<ProjectPlanItem>> =
+        Result.failure(UnsupportedOperationException("getRequirementPlans not supported in mock"))
 
     /** 测试/演示辅助：直接注入工作区操作记录（与 [injectSnapshot] 同模式，供恢复/取消/重试接线验证）。 */
     fun injectWorkspaceOperation(operation: WorkspaceOperation) {

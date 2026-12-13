@@ -62,6 +62,7 @@ import xyz.mederi.ui.aeroui.ArSessionItem
 import xyz.mederi.ui.aeroui.ArSessionType
 import xyz.mederi.ui.aeroui.components.ArIconButton
 import xyz.mederi.ui.aeroui.components.ArSelectableRow
+import xyz.mederi.ui.aeroui.components.arSessionDisplayTitle
 import xyz.mederi.ui.aeroui.theme.LocalArColors
 
 /**
@@ -82,6 +83,8 @@ fun ArSessionListPane(
     modifier: Modifier = Modifier,
     onRenameSession: (ArSessionItem, String) -> Unit = { _, _ -> },
     onDeleteSession: (ArSessionItem) -> Unit = {},
+    /** 占位主聊（列表为空）点击：幂等确保主聊存在并选中（真实主聊项仍走 [onSelectSession]） */
+    onEnsureMainChat: () -> Unit = {},
 ) {
     val colors = LocalArColors.current
     var searchQuery by remember { mutableStateOf("") }
@@ -108,6 +111,9 @@ fun ArSessionListPane(
             if (searchQuery.isBlank()) true
             else it.title.contains(searchQuery.trim(), ignoreCase = true)
         }
+
+    // 占位主聊：列表为空时的合成项（非真实会话）——点击触发幂等 ensureMain 而非选中
+    val isPlaceholderMainChat = sessions.isEmpty()
 
     val isMainChatActive = currentSessionId == mainChat.id || currentSessionId == null
 
@@ -181,9 +187,11 @@ fun ArSessionListPane(
 
         // 2. 「主要聊天」独立常驻按钮（点击进入主要对话）
         ArMainChatItemRow(
-            title = mainChat.title,
+            title = arSessionDisplayTitle(mainChat.title),
             isSelected = isMainChatActive,
-            onClick = { onSelectSession(mainChat) }
+            onClick = {
+                if (isPlaceholderMainChat) onEnsureMainChat() else onSelectSession(mainChat)
+            }
         )
 
         Spacer(modifier = Modifier.height(16.dp))
@@ -370,7 +378,7 @@ private fun ArSideChatItemRow(
                 )
             } else {
                 Text(
-                    text = session.title,
+                    text = arSessionDisplayTitle(session.title),
                     fontSize = 13.sp,
                     fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
                     color = if (isSelected) colors.textPrimary else colors.textSecondary,

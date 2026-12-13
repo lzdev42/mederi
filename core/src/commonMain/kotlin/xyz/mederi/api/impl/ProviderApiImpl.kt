@@ -191,15 +191,31 @@ class ProviderApiImpl(
      * 远端模型列表同步进存储（create(fetchModels) 与 refreshModels 共用）。
      *
      * **只同步列表，不碰已有模型的元数据**（2026-09 机制翻转：系统永不自动纠正存量数据——
-     * 启动回填已移除、刷新只新增模型；目录元数据进入存量模型的唯一通道 = [autoSetupModels] 显式触发）：
+     * 启动回填已移除；目录元数据进入存量模型的唯一通道 = [autoSetupModels] 显式触发）：
      * - 远端新模型：[ModelMerge.createFetched] 构建后落库（origin=FETCHED，带端点+目录元数据），
      *   默认可见规则 = 补足启用至 [DEFAULT_VISIBLE_MODEL_LIMIT] 个
-     * - 已存在模型：一律跳过（存量元数据只属于用户，或经显式「自动设置」更新）
+     * - 远端仍在的模型：一律跳过（存量元数据只属于用户，或经显式「自动设置」更新）
+     * - 远端已不存在的 FETCHED 模型：删除（列表以远端为准，端点下线模型后不再留幽灵模型）
+     * - MANUAL 模型：用户手动添加，远端列表不覆盖，永不随刷新删除
      */
     private suspend fun mergeRemoteModels(providerId: String, remote: List<RemoteModelInfo>) {
         val provider = providerManager.require(providerId)
-        val existingByProviderId = provider.models.associateBy { it.providerModelId }
-        var enabledCount = provider.models.count { it.isEnabled }
+        val remoteIds = remote.map { it.providerModelId }.toSet()
+
+        // 先删远端不再返回的拉取模型；手动模型保留（用户权威，远端无从知晓其存在）
+        var removed = 0
+        val removedIds = mutableSetOf<String>()
+        for (model in provider.models) {
+            if (model.origin == ModelOrigin.FETCHED && model.providerModelId !in remoteIds) {
+                providerManager.deleteModel(providerId, model.id)
+                removedIds += model.id
+                removed++
+            }
+        }
+
+        val remaining = provider.models.filterNot { it.id in removedIds }
+        val existingByProviderId = remaining.associateBy { it.providerModelId }
+        var enabledCount = remaining.count { it.isEnabled }
         var added = 0
         var skippedExisting = 0
         for (info in remote) {
@@ -219,7 +235,7 @@ class ProviderApiImpl(
         }
         DebugLog.event(
             "ProviderApi",
-            "mergeRemoteModels: $added added / $skippedExisting skipped(existing) (provider=$providerId)"
+            "mergeRemoteModels: $added added / $removed removed / $skippedExisting skipped(existing) (provider=$providerId)"
         )
     }
 }

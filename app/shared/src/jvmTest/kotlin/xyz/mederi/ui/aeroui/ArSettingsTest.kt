@@ -1,174 +1,116 @@
 package xyz.mederi.ui.aeroui
 
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.width
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.test.*
-import androidx.compose.ui.test.v2.runComposeUiTest
-import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import xyz.mederi.core.contract.dto.CreateCustomProviderInput
 import xyz.mederi.core.contract.models.ExecutionPermissionMode
 import xyz.mederi.core.contract.models.SandboxSettings
-import xyz.mederi.ui.aeroui.data.ArFakeRepository
 import xyz.mederi.ui.aeroui.mvi.ArWorkspaceIntent
 import xyz.mederi.ui.aeroui.mvi.ArWorkspaceReducer
 import xyz.mederi.ui.aeroui.mvi.ArWorkspaceUiState
-import xyz.mederi.ui.aeroui.settings.ArProviderSettings
-import xyz.mederi.ui.aeroui.settings.ArSettingsScreen
 import xyz.mederi.ui.aeroui.settings.ArSettingsTab
-import xyz.mederi.ui.aeroui.settings.ArTopBarNotification
-import xyz.mederi.ui.aeroui.theme.ArTheme
-import xyz.mederi.ui.aeroui.theme.ArThemeMode
-import xyz.mederi.ui.aeroui.topbar.ArTopBar
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-@OptIn(ExperimentalTestApi::class)
+/**
+ * 设置域行为验证，宿主为真实 MederiAiCore（供应商 API Key 与项目沙盒设置均落 core DB）。
+ * 仅依赖演示数据快照的 UI 用例随 Fake 退役。
+ */
 class ArSettingsTest {
+
     @Test
     fun storesMultipleKeysPerEndpointAndPreservesTheOtherEndpoints() = runBlocking {
-        val repository = ArFakeRepository()
-        val initial = repository.observeSettings().first()
-        val gemini = initial.providers.first { it.id == "gemini" }
-        val added = repository.addProviderApiKey(gemini.id, "Testing", "example-secret-8792").getOrThrow()
-        repository.setDefaultProviderApiKey(gemini.id, added.id).getOrThrow()
+        withArRealHost { host ->
+            val created = host.core.createCustomProvider(
+                CreateCustomProviderInput(
+                    name = "Testing Gateway",
+                    baseUrl = "http://127.0.0.1:1/v1",
+                    apiKey = "initial-secret-1234",
+                ),
+            ).getOrThrow()
+            val other = host.core.createCustomProvider(
+                CreateCustomProviderInput(
+                    name = "Other Gateway",
+                    baseUrl = "http://127.0.0.1:2/v1",
+                    apiKey = "other-secret-9876",
+                ),
+            ).getOrThrow()
+            val repository = host.repository()
+            val initial = repository.observeSettings().first()
+            assertTrue(initial.providers.any { it.id == created.id && it.id != other.id })
+            val initialKeys = initial.providers.first { it.id == created.id }.apiKeys
+            // 真 core 在 >1 个真实 key 时追加不可编辑的 "__rotate__" 虚拟条目，计数按真实 key 比较。
+            fun realKeys(list: List<xyz.mederi.core.contract.models.ApiKeyOption>) =
+                list.filter { it.id != "__rotate__" }
 
-        val providers = repository.observeSettings().first().providers
-        assertEquals(3, providers.first { it.id == gemini.id }.apiKeys.size)
-        assertEquals(added.id, providers.first { it.id == gemini.id }.apiKeys.single { it.isDefault }.id)
-        assertEquals("••••…8792", added.maskedValue)
-        assertEquals(initial.providers.filterNot { it.id == gemini.id }, providers.filterNot { it.id == gemini.id })
+            val added = repository.addProviderApiKey(created.id, "Testing", "example-secret-8792").getOrThrow()
+            val second = repository.addProviderApiKey(created.id, "Backup", "another-secret-2468").getOrThrow()
+            repository.setDefaultProviderApiKey(created.id, added.id).getOrThrow()
 
-        repository.deleteProviderApiKey(gemini.id, added.id).getOrThrow()
-        assertEquals(gemini.apiKeys, repository.observeSettings().first().providers.first { it.id == gemini.id }.apiKeys)
+            val providers = repository.observeSettings().first().providers
+            val endpoint = providers.first { it.id == created.id }
+            assertEquals(realKeys(initialKeys).size + 2, realKeys(endpoint.apiKeys).size)
+            assertTrue(realKeys(initialKeys).all { key -> endpoint.apiKeys.any { it.id == key.id } }, "原有 Key 不得被覆盖")
+            assertEquals(added.id, endpoint.apiKeys.single { it.isDefault }.id)
+            assertTrue(second.id != added.id)
+            assertTrue(added.maskedValue.endsWith("8792"), "脱敏值保留尾号便于识别")
+            assertFalse(added.maskedValue.contains("example-secret-8792"), "脱敏值不得泄漏完整密钥")
+            assertEquals(
+                initial.providers.filterNot { it.id == created.id },
+                providers.filterNot { it.id == created.id },
+                "另一个供应商端点不得被本次写入改变",
+            )
+
+            repository.deleteProviderApiKey(created.id, added.id).getOrThrow()
+            val afterDelete = repository.observeSettings().first().providers.first { it.id == created.id }
+            assertEquals(realKeys(initialKeys).size + 1, realKeys(afterDelete.apiKeys).size)
+            assertTrue(afterDelete.apiKeys.none { it.id == added.id })
+        }
     }
 
     @Test
     fun settingsAndNotificationsDoNotChangeTheActiveWorkspaceRoute() = runBlocking {
-        val repository = ArFakeRepository()
-        val before = ArWorkspaceUiState(
-            currentWorkspace = ArDemoFixtures.sampleWorkspaces.first(),
-            activeRoute = ArScreenRoute.BOARD,
-        )
-        val opened = ArWorkspaceReducer.reduce(before, ArWorkspaceIntent.OpenSettings(ArSettingsTab.PROVIDERS))
-        val detail = ArWorkspaceReducer.reduce(opened, ArWorkspaceIntent.SelectSettingsProvider("gemini"))
-        assertEquals("gemini", detail.settingsProviderId)
-        assertNull(repository.observeSettings().first().notification)
-        repository.refreshProviderModels("gemini").getOrThrow()
-        val withNotification = ArWorkspaceReducer.reduce(detail,
-            ArWorkspaceIntent.SettingsReceived(repository.observeSettings().first()))
-        val notification = requireNotNull(withNotification.settingsData.notification)
-        repository.dismissNotification(notification.id).getOrThrow()
-        assertNull(repository.observeSettings().first().notification)
+        withArRealHost { host ->
+            val repository = host.repository()
+            val before = ArWorkspaceUiState(
+                currentWorkspace = ArWorkspaceItem(id = "ws", name = "Demo", path = "/tmp/demo"),
+                activeRoute = ArScreenRoute.BOARD,
+            )
+            val opened = ArWorkspaceReducer.reduce(before, ArWorkspaceIntent.OpenSettings(ArSettingsTab.PROVIDERS))
+            val detail = ArWorkspaceReducer.reduce(opened, ArWorkspaceIntent.SelectSettingsProvider("provider"))
+            assertEquals("provider", detail.settingsProviderId)
 
-        val closed = ArWorkspaceReducer.reduce(withNotification, ArWorkspaceIntent.CloseSettings)
-        assertEquals(ArScreenRoute.BOARD, closed.activeRoute)
-        assertNull(closed.settingsTab)
-        assertNull(closed.settingsProviderId)
+            val settings = repository.observeSettings().first()
+            assertNull(settings.notification, "真 core 设置流不带演示通知")
+            val withSettings = ArWorkspaceReducer.reduce(detail, ArWorkspaceIntent.SettingsReceived(settings))
+            assertEquals(ArScreenRoute.BOARD, withSettings.activeRoute)
+
+            val closed = ArWorkspaceReducer.reduce(withSettings, ArWorkspaceIntent.CloseSettings)
+            assertEquals(ArScreenRoute.BOARD, closed.activeRoute)
+            assertNull(closed.settingsTab)
+            assertNull(closed.settingsProviderId)
+        }
     }
 
     @Test
     fun sandboxSettingsBelongToTheSelectedProject() = runBlocking {
-        val repository = ArFakeRepository()
-        val project = "project-a"
-        val change = repository.updateSandboxSettings(project, SandboxSettings(mode = ExecutionPermissionMode.FULL_ACCESS))
-        assertTrue(change.isSuccess)
-        val snapshot = repository.observeSettings().first()
-        assertEquals(ExecutionPermissionMode.FULL_ACCESS, snapshot.sandboxes[project]?.mode)
-        assertNull(snapshot.sandboxes["project-b"])
-    }
+        withArRealHost { host ->
+            val projectA = host.createProject("project-a")
+            val projectB = host.createProject("project-b")
+            val repository = host.repository()
 
-    @Test
-    fun providerListShowsOnlyRowsUntilAnEndpointIsSelected() = runComposeUiTest {
-        val snapshot = runBlocking { ArFakeRepository().observeSettings().first() }
-        setContent {
-            ArTheme(mode = ArThemeMode.DARK) {
-                var selected by remember { mutableStateOf<String?>(null) }
-                Box(Modifier.width(364.dp)) {
-                    ArProviderSettings(snapshot.providers, selected, { selected = it }, {}, snapshot.builtinPresets)
-                }
-            }
+            val saved = repository.updateSandboxSettings(
+                projectA,
+                SandboxSettings(mode = ExecutionPermissionMode.FULL_ACCESS),
+            ).getOrThrow()
+            assertEquals(ExecutionPermissionMode.FULL_ACCESS, saved.mode)
+
+            val snapshot = repository.observeSettings().first()
+            assertEquals(ExecutionPermissionMode.FULL_ACCESS, snapshot.sandboxes[projectA]?.mode)
+            assertNull(snapshot.sandboxes[projectB], "沙盒设置必须按项目隔离")
         }
-
-        onNodeWithText("Development").assertDoesNotExist()
-        onNodeWithText("Google Gemini").performClick()
-        onNodeWithText("Development").assertExists()
-        onNodeWithText("Backup").assertExists()
-        onNodeWithText("Team Gateway").assertDoesNotExist()
-    }
-
-    @Test
-    fun compactTopBarKeepsSettingsAndShowsOnlyPendingNotification() = runComposeUiTest {
-        val snapshot = runBlocking { ArFakeRepository().observeSettings().first() }
-        val project = ArDemoFixtures.sampleWorkspaces.first()
-        val notification = mutableStateOf<ArTopBarNotification?>(null)
-        var settingsOpened = false
-        setContent {
-            ArTheme(mode = ArThemeMode.DARK) {
-                Box(Modifier.width(344.dp)) {
-                    ArTopBar(
-                        route = ArScreenRoute.WORKSPACE, appMode = ArAppMode.AGENT, themeMode = ArThemeMode.DARK,
-                        currentWorkspace = project, workspaces = listOf(project),
-                        currentSession = ArDemoFixtures.sampleSessions.first(), sessions = ArDemoFixtures.sampleSessions,
-                        isLeftPaneVisible = true, isRightPaneVisible = true,
-                        onNavigateHome = {}, onSwitchAppMode = {}, onThemeToggle = {},
-                        onToggleLeftPane = {}, onToggleRightPane = {}, onSelectWorkspace = {},
-                        onOpenWorkspaceModal = {}, onSelectSession = {}, onCreateSession = {},
-                        system = snapshot.system, notification = notification.value,
-                        onOpenSettings = { settingsOpened = true }, onOpenSystem = {},
-                        onDismissNotification = { notification.value = null },
-                    )
-                }
-            }
-        }
-
-        val bell = hasContentDescription("通知") or hasContentDescription("Notifications")
-        onNode(bell).assertDoesNotExist()
-        onNode(hasContentDescription("设置") or hasContentDescription("Settings")).performClick()
-        runOnIdle {
-            assertTrue(settingsOpened)
-            notification.value = ArTopBarNotification("model-refresh", "Model refresh fixture")
-        }
-        onNode(bell).performClick()
-        onNodeWithText("Model refresh fixture").assertIsDisplayed()
-        onNode(hasText("关闭通知") or hasText("Dismiss notification")).performClick()
-        onNode(bell).assertDoesNotExist()
-    }
-
-    @Test
-    fun settingsDialogUsesDistinctRowLabelsAndKeepsTheSelectedCategoryReachable() = runComposeUiTest {
-        val data = runBlocking { ArFakeRepository().observeSettings().first() }
-        setContent {
-            ArTheme(mode = ArThemeMode.DARK) {
-                var state by remember {
-                    mutableStateOf(ArWorkspaceUiState(
-                        currentWorkspace = ArDemoFixtures.sampleWorkspaces.first(),
-                        settingsData = data,
-                        settingsTab = ArSettingsTab.GENERAL,
-                    ))
-                }
-                ArSettingsScreen(state.toSettingsScreenState()) { state = ArWorkspaceReducer.reduce(state, it) }
-            }
-        }
-
-        onAllNodes(hasText("界面动效") or hasText("Interface motion")).assertCountEquals(1)
-        onNode(hasText("动效强度") or hasText("Motion level")).assertIsDisplayed()
-        onNode(hasText("显示语言") or hasText("Display language")).assertIsDisplayed()
-        val providers = (hasText("供应商与模型") or hasText("Providers and models")) and isSelectable()
-        onNode(providers).performClick().assertIsSelected()
-        onNodeWithText("Google Gemini").assertIsDisplayed()
-
-        val system = (hasText("系统信息") or hasText("System")) and isSelectable()
-        onNode(system).performClick().assertIsSelected()
-        onNode(hasText("物理内存（RSS）") or hasText("Physical memory (RSS)")).assertIsDisplayed()
-        onNodeWithText("732 MB").assertIsDisplayed()
-        onNodeWithText("384 / 4096 MB").assertIsDisplayed()
     }
 }

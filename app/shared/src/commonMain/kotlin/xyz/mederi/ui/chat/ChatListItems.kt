@@ -202,7 +202,6 @@ data class PlanOverviewItem(
     val planPath: String,
     val status: PlanOverviewStatus,
     val subtasks: List<PlanSubtaskOverview>,
-    val manualCaseIds: List<String> = emptyList(),
 )
 
 sealed interface ArtifactItem {

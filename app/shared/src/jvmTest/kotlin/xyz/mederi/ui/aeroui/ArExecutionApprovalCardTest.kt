@@ -10,8 +10,8 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.v2.runComposeUiTest
+import xyz.mederi.core.contract.models.ExecutionApprovalRequest
 import xyz.mederi.ui.aeroui.components.ArMessageStreamList
-import xyz.mederi.ui.aeroui.data.ArExecutionApprovalFixtures
 import xyz.mederi.ui.aeroui.interaction.ArConversationInteraction
 import xyz.mederi.ui.aeroui.interaction.ArInteractionUiState
 import xyz.mederi.ui.aeroui.mvi.ArWorkspaceIntent
@@ -24,7 +24,25 @@ import kotlin.test.assertEquals
 class ArExecutionApprovalCardTest {
     @Test
     fun messageCardShowsExactScopeAndDispatchesOnlyTheRequestedDecision() = runComposeUiTest {
-        val message = ArExecutionApprovalFixtures.message("conversation")
+        // 审批请求按契约模型直接构造：测的是卡片渲染/派发，而非演示数据内容。
+        val message = ArMessageItem(
+            id = "conversation-execution-approval",
+            isUser = false,
+            authorName = "Mederi",
+            content = "",
+            interaction = ArConversationInteraction.Execution(
+                ExecutionApprovalRequest(
+                    id = "demo-network-approval",
+                    conversationId = "conversation",
+                    executionSessionId = "conversation",
+                    toolName = "bash",
+                    command = "curl -I https://example.com",
+                    cwd = "/workspace/mederi",
+                    access = "network",
+                    reason = "检查文档示例站点能否访问。",
+                ),
+            ),
+        )
         val base = message.interaction as ArConversationInteraction.Execution
         val withPaths = base.copy(request = base.request.copy(paths = listOf("/tmp/First File", "/tmp/Second File")))
         val approval = mutableStateOf(withPaths)

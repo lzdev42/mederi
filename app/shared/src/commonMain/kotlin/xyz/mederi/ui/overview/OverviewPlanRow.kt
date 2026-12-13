@@ -14,7 +14,6 @@ import mederi.app.shared.generated.resources.overview_todo_pending
 import mederi.app.shared.generated.resources.plan_acceptance_report_title
 import mederi.app.shared.generated.resources.plan_open_acceptance_report
 import mederi.app.shared.generated.resources.plan_read_full
-import mederi.app.shared.generated.resources.plan_manual_acceptance
 import mederi.app.shared.generated.resources.plan_status_completed
 import mederi.app.shared.generated.resources.plan_status_in_progress
 import mederi.app.shared.generated.resources.plan_status_pending
@@ -46,21 +45,12 @@ fun OverviewPlanRow(
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var manualPlanId by remember(viewModel.conversationId) { mutableStateOf<String?>(null) }
-    viewModel.planOverviewList.firstOrNull { it.id == manualPlanId && it.status == PlanOverviewStatus.InProgress }?.let { plan ->
-        PlanManualAcceptanceDialog(
-            caseIds = plan.manualCaseIds,
-            onDismiss = { manualPlanId = null },
-            onSubmit = { viewModel.recordPlanManualAcceptance(plan.id, it) }
-        )
-    }
     OverviewPlanContent(
         plans = viewModel.planOverviewList,
         expanded = expanded,
         onToggle = onToggle,
         onApprove = { viewModel.approvePlan(it) },
         onOpenPlan = viewModel::openPlanItem,
-        onManualAcceptance = { manualPlanId = it.id },
         onOpenAcceptanceReport = { plan, title -> viewModel.openPlanAcceptanceReport(plan.id, title) },
         onOpenSpec = { plan, step ->
             // 按钮显隐由 if (step.hasSpec) 保证（OverviewPlanStep）；打开走统一异步读盘入口，spec 原文由契约按需返回
@@ -86,7 +76,6 @@ internal fun OverviewPlanContent(
     onOpenSpec: (PlanOverviewItem, PlanSubtaskOverview) -> Unit,
     modifier: Modifier = Modifier,
     colors: MederiColors = LocalMederiColors.current,
-    onManualAcceptance: (PlanOverviewItem) -> Unit = {},
 ) {
     if (plans.isEmpty()) return
     OverviewAccordionRow(
@@ -107,7 +96,6 @@ internal fun OverviewPlanContent(
                         onOpenAcceptanceReport = { title -> onOpenAcceptanceReport(plan, title) },
                         onOpenSpec = { onOpenSpec(plan, it) },
                         colors = colors,
-                        onManualAcceptance = { onManualAcceptance(plan) }
                     )
                 }
             }
@@ -126,7 +114,6 @@ internal fun OverviewPlanItemContent(
     modifier: Modifier = Modifier,
     colors: MederiColors = LocalMederiColors.current,
     onOpenAcceptanceReport: (String) -> Unit,
-    onManualAcceptance: () -> Unit = {},
 ) {
     var subtasksExpanded by remember(item.id) { mutableStateOf(false) }
     Column(
@@ -156,13 +143,6 @@ internal fun OverviewPlanItemContent(
                     text = stringResource(Res.string.plan_open_acceptance_report),
                     onClick = { onOpenAcceptanceReport(title) },
                     icon = FeatherIcons.FileText,
-                    colors = colors,
-                )
-            }
-            if (item.status == PlanOverviewStatus.InProgress && item.manualCaseIds.isNotEmpty()) {
-                WorkspaceActionButton(
-                    text = stringResource(Res.string.plan_manual_acceptance),
-                    onClick = onManualAcceptance,
                     colors = colors,
                 )
             }

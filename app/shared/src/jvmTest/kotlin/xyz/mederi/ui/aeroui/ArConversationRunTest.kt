@@ -1,130 +1,53 @@
 package xyz.mederi.ui.aeroui
 
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.test.advanceTimeBy
-import kotlinx.coroutines.test.runCurrent
-import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.runBlocking
 import xyz.mederi.core.contract.dto.ChatPromptInput
-import xyz.mederi.core.contract.models.ToolCallState
-import xyz.mederi.ui.aeroui.data.ArFakeRepository
-import xyz.mederi.ui.aeroui.interaction.ArConversationInteraction
+import xyz.mederi.core.contract.models.ConversationStatus
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-@OptIn(ExperimentalCoroutinesApi::class)
+/**
+ * 会话运行域行为验证，宿主为真实 MederiAiCore。
+ *
+ * Fake 的脚本化流式回复 / 中断重放不是真域行为（core 的回复由 LLM 驱动），相关用例永久退役；
+ * 这里断言真 core 可证的运行态：空闲会话不伪造运行中/反馈、未知会话发送与中止必须失败。
+ */
 class ArConversationRunTest {
-    private val conversationId = ArDemoFixtures.sampleSessions.first().id
-    private val otherConversationId = ArDemoFixtures.sampleAssistantSessions.first().id
+
+    private fun prompt(text: String) =
+        ChatPromptInput(text = text, model = null, agent = null, thinkingLevel = null, messageId = null)
 
     @Test
-    fun steeringUsesTheActiveTurnAndStableClientId() = runTest {
-        val repository = ArFakeRepository()
-        val first = launch { repository.sendMessage(conversationId, prompt("先核对项目", "prompt")).getOrThrow() }
-        runCurrent()
-        assertTrue(repository.observeConversationRun(conversationId).first().isRunning)
-        val start = repository.observeMessages(conversationId).first().last()
-        assertEquals("prompt", start.id)
+    fun idleConversationHasNoRunningOrFeedbackState() = runBlocking {
+        withArRealHost { host ->
+            val projectId = host.createProject("P")
+            val conversationId = host.createConversation(projectId)
+            val repository = host.repository()
 
-        advanceTimeBy(2400)
-        runCurrent()
-        val steering = prompt("补充设计约束", "steering")
-        repository.sendMessage(conversationId, steering).getOrThrow()
-        repository.sendMessage(conversationId, steering).getOrThrow()
-        assertFalse(repository.observeConversationRun(otherConversationId).first().isRunning)
+            assertEquals(ConversationStatus.Idle, host.core.getSnapshot(conversationId).getOrThrow().conversation.status)
+            val run = repository.observeConversationRun(conversationId).first()
+            assertFalse(run.isRunning, "真 core 空闲会话不得报运行中")
+            assertFalse(run.isSending)
+            assertNull(run.feedback, "无错误事件时不得伪造反馈条")
+            assertTrue(repository.observeMessages(conversationId).first().isEmpty())
 
-        first.join()
-        val turn = repository.observeMessages(conversationId).first().filter { it.turnId == start.turnId }
-        assertEquals(listOf("prompt", "steering"), turn.filter { it.isUser }.map { it.id })
-        assertEquals(2, turn.count { it.toolCall != null })
-        assertEquals(1, turn.count { it.isFinalAnswer == true })
-        assertTrue(turn.last().isFinalAnswer == true)
-        assertTrue(turn.last().content.contains(steering.text))
-        assertFalse(repository.observeConversationRun(conversationId).first().isRunning)
+            repository.abort(conversationId).getOrThrow()
+            assertFalse(repository.observeConversationRun(conversationId).first().isRunning)
+        }
     }
 
     @Test
-    fun abortKeepsPartialTextWithoutConfirmingDelivery() = runTest {
-        val repository = ArFakeRepository()
-        val running = launch { repository.sendMessage(conversationId, prompt("开始生成", "aborted")).getOrThrow() }
-        advanceTimeBy(2400)
-        runCurrent()
-        val beforeAbort = repository.observeMessages(conversationId).first().last()
-        assertTrue(beforeAbort.isStreaming)
-
-        assertTrue(repository.abort("wrong-session").isFailure)
-        assertTrue(repository.observeConversationRun(conversationId).first().isRunning)
-        repository.abort(conversationId).getOrThrow()
-        running.join()
-
-        val afterAbort = repository.observeMessages(conversationId).first().last()
-        assertEquals(beforeAbort.id, afterAbort.id)
-        assertEquals(beforeAbort.content, afterAbort.content)
-        assertFalse(afterAbort.isStreaming)
-        assertFalse(afterAbort.isFinalAnswer == true)
-        assertFalse(repository.observeConversationRun(conversationId).first().isRunning)
-        assertNull(repository.observeConversationRun(conversationId).first().feedback)
+    fun unknownConversationRejectsSendWhileAbortIsIdempotent() = runBlocking {
+        withArRealHost { host ->
+            val repository = host.repository()
+            assertTrue(host.core.sendMessage("missing-conversation", prompt("测试")).isFailure)
+            // 真 core 的 abort 对未知会话幂等成功（无在飞 turn 可停），不伪造失败
+            repository.abort("missing-conversation").getOrThrow()
+            assertTrue(repository.rollbackAndSend("missing-conversation", "missing-message", prompt("测试")).isFailure)
+        }
     }
-
-    @Test
-    fun interruptionContinuesTheSameTurnAndKeepsThePreviousPartial() = runTest {
-        val repository = ArFakeRepository()
-        repository.sendMessage(conversationId, prompt("/demo interrupt", "interrupted")).getOrThrow()
-
-        val beforeResume = repository.observeMessages(conversationId).first()
-        val partial = beforeResume.last()
-        val feedback = assertNotNull(repository.observeConversationRun(conversationId).first().feedback)
-        assertTrue(feedback.isStreamInterrupted)
-        assertFalse(partial.isStreaming)
-        assertFalse(partial.isFinalAnswer == true)
-        assertFalse(projectArConversationTimeline(beforeResume).any { it is ArTimelineItem.Process && it.key.contains(partial.turnId!!) })
-        assertTrue(repository.dismissConversationFeedback(otherConversationId, feedback.id).isFailure)
-        assertTrue(repository.dismissConversationFeedback(conversationId, "stale-feedback").isFailure)
-
-        val resuming = launch { repository.sendMessage(conversationId, prompt("Continue", "continue")).getOrThrow() }
-        runCurrent()
-        assertNull(repository.observeConversationRun(conversationId).first().feedback)
-        assertTrue(repository.observeConversationRun(conversationId).first().isRunning)
-        resuming.join()
-
-        val turn = repository.observeMessages(conversationId).first().filter { it.turnId == partial.turnId }
-        assertEquals(partial, turn.single { it.id == partial.id })
-        assertEquals(listOf("interrupted", "continue"), turn.filter { it.isUser }.map { it.id })
-        assertEquals(2, turn.count { it.toolCall?.state is ToolCallState.Completed })
-        val delivered = turn.single { it.isFinalAnswer == true }
-        assertTrue(delivered.content.startsWith(partial.content))
-        assertFalse(delivered.isStreaming)
-        assertTrue(projectArConversationTimeline(turn).any { it is ArTimelineItem.Process })
-    }
-
-    @Test
-    fun abortStopsPendingAndRunningToolsAndExecutionApprovalAcceptsOneScopedDecision() = runTest {
-        val repository = ArFakeRepository()
-        val running = launch { repository.sendMessage(conversationId, prompt("开始核对", "tools")).getOrThrow() }
-        advanceTimeBy(900)
-        runCurrent()
-        val activeToolIds = repository.observeMessages(conversationId).first().mapNotNull { it.toolCall?.id }.takeLast(2)
-        assertEquals(2, activeToolIds.size)
-        repository.abort(conversationId).getOrThrow()
-        running.join()
-        val after = repository.observeMessages(conversationId).first()
-        val stopped = after.mapNotNull { it.toolCall }.filter { it.id in activeToolIds }
-        assertEquals(2, stopped.size)
-        assertTrue(stopped.all { it.state is ToolCallState.Failed })
-        val approval = after.mapNotNull { it.interaction as? ArConversationInteraction.Execution }.single()
-        assertTrue(repository.resolveExecutionApproval(otherConversationId, approval.request.id, true).isFailure)
-        repository.resolveExecutionApproval(conversationId, approval.request.id, false).getOrThrow()
-        val decided = repository.observeMessages(conversationId).first()
-            .mapNotNull { it.interaction as? ArConversationInteraction.Execution }.single()
-        assertEquals(false, decided.decision)
-        assertTrue(repository.resolveExecutionApproval(conversationId, approval.request.id, true).isFailure)
-    }
-
-    private fun prompt(text: String, id: String) =
-        ChatPromptInput(text = text, model = null, agent = null, thinkingLevel = null, messageId = id)
 }

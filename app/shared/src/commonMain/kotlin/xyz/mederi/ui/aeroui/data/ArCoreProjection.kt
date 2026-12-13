@@ -1,0 +1,768 @@
+package xyz.mederi.ui.aeroui.data
+
+import xyz.mederi.core.contract.dto.ConversationSnapshot
+import xyz.mederi.core.contract.dto.RawMessageDto
+import xyz.mederi.core.contract.models.BackgroundTaskInfo
+import xyz.mederi.core.contract.models.ChatBlock
+import xyz.mederi.core.contract.models.ChatMessage
+import xyz.mederi.core.contract.models.ChatRole
+import xyz.mederi.core.contract.models.Conversation
+import xyz.mederi.core.contract.models.ConversationStatus
+import xyz.mederi.core.contract.models.PlanApprovalRequest
+import xyz.mederi.core.contract.models.PlanSubtaskItem
+import xyz.mederi.core.contract.models.SubagentBlock
+import xyz.mederi.core.contract.models.SubagentState
+import xyz.mederi.core.contract.models.ToolCallState
+import xyz.mederi.core.contract.models.ToolCallUi
+import xyz.mederi.currentTimeMillis
+import xyz.mederi.ui.aeroui.ArBgTaskItem
+import xyz.mederi.ui.aeroui.ArDocumentRef
+import xyz.mederi.ui.aeroui.ArUserImageAttachment
+import xyz.mederi.ui.aeroui.ArTimelineItem
+import xyz.mederi.ui.aeroui.ArPlanOverviewItem
+import xyz.mederi.ui.aeroui.ArRawMessageItem
+import xyz.mederi.ui.aeroui.ArSubtaskOverview
+import xyz.mederi.ui.aeroui.ArTodoItem
+import xyz.mederi.ui.aeroui.ArAgentJob
+import xyz.mederi.ui.aeroui.ArAgentStatus
+import xyz.mederi.ui.aeroui.ArAgentDispatchItem
+import xyz.mederi.ui.aeroui.ArSubagentEvent
+import xyz.mederi.ui.aeroui.ArMessageItem
+import xyz.mederi.ui.aeroui.ArSessionItem
+import xyz.mederi.ui.aeroui.ArSessionType
+import xyz.mederi.ui.aeroui.projectArConversationTimeline
+import xyz.mederi.ui.aeroui.components.ArConversationFeedback
+import xyz.mederi.ui.aeroui.interaction.ArConversationInteraction
+import xyz.mederi.ui.aeroui.interaction.ArConversationRun
+import xyz.mederi.ui.aeroui.settings.toArPlanApproval
+import xyz.mederi.ui.ParsedEventMessage
+import xyz.mederi.ui.PLAN_CREATION_TOOL_NAMES
+import xyz.mederi.ui.parseEventMessage
+import xyz.mederi.ui.planCallIdentity
+import xyz.mederi.ui.toToolCallUi
+import xyz.mederi.util.ArtifactParser
+import xyz.mederi.util.PromptComposer
+import xyz.mederi.util.TimeFormatter
+import kotlin.time.Instant
+
+/**
+ * 真实 [xyz.mederi.core.contract.AiCore] 契约模型 → ArUI 展示模型的纯投影器（无状态、无副作用）。
+ *
+ * 投影规则与 Fake 演示语义对齐，保证 View / ViewModel 零改动：
+ * - [Conversation] → [ArSessionItem]：会话列表行（标题 / 状态 / 相对时间 / 输入框回填字段）；
+ * - [ChatMessage] → [List]<[ArMessageItem]>：**一个消息按 blocks 拆成多个 Ar 条目**——
+ *   正文/推理/工具调用各自成条（与旧 UI [xyz.mederi.ui.chat.ChatItemsBuilder] 的逐块展平策略一致），
+ *   时间线分组由 [xyz.mederi.ui.aeroui.projectArConversationTimeline] 按块 id 处理；
+ * - [ConversationSnapshot] → [ArConversationRun]：运行态 + 错误反馈；
+ * - [SubagentState] → [ArAgentJob]：子代理卡片。
+ *
+ * 诚实数据原则：core 未提供的字段不造假（无数据的装饰字段留 ArUI 数据类默认值或显示 "-"）。
+ */
+
+// ─────────────────────── 会话列表行 ───────────────────────
+
+/**
+ * [Conversation] → [ArSessionItem]。
+ *
+ * - updatedAt：相对时间串（"刚刚 / N 分钟前 / N 小时前 / N 天前"，由 [formatSessionRelativeTime] 派生），
+ *   由 [formatSessionRelativeTime] 派生（侧栏展示文本）；
+ * - statusText / isRunning：由 [ConversationStatus] 派生（Working → "运行中" / true；
+ *   WaitingUser → "等待批准" / false；Error → "错误" / false；Idle → "空闲"）；
+ * - tokenUsage / maxTokens / usedPercent：会话列表行不渲染 token 概览（概览面板另有真数据源），
+ *   保持数据类默认（不编造用量）；
+ * - modelId / thinkingLevel / apiKeyId / draftText：core 会话绑定字段直传（输入框回填用）；
+ * - projectName：调用方传入的所属项目名（跨项目展示用），默认 null（单工作区视图不携带）；
+ *   updatedAtMillis：[Conversation.updatedAt] epoch 毫秒直传（跨项目排序 / 相对时间派生用）。
+ */
+internal fun Conversation.toArSessionItem(
+    nowMillis: Long = currentTimeMillis(),
+    projectName: String? = null,
+): ArSessionItem {
+    return ArSessionItem(
+        id = id,
+        projectId = projectId ?: "",
+        title = title,
+        updatedAt = formatSessionRelativeTime(updatedAt, nowMillis),
+        projectName = projectName,
+        updatedAtMillis = updatedAt,
+        statusText = when (status) {
+            ConversationStatus.Working -> "运行中"
+            ConversationStatus.WaitingUser -> "等待批准"
+            ConversationStatus.Error -> "错误"
+            // Idle 无法从契约区分「已完成/空闲」（无消息计数字段），统一显示空闲——不编造
+            ConversationStatus.Idle -> "空闲"
+        },
+        isRunning = status == ConversationStatus.Working,
+        tokenUsage = "0",
+        maxTokens = "-",
+        usedPercent = 0,
+        type = sessionType.toArSessionType(),
+        // 计划审批档位：agent 存 AgentMode 名称（"APPROVAL"/"AUTONOMOUS"）→ ArUI "manual"/"auto"；
+        // null/未知 → null（保持可空诚实，由会话级 ?: 工作区级兜底），杜绝 core 模式下审批选择永远回落 local
+        planApprovalMode = agent.toArPlanApproval(),
+        modelId = modelId,
+        thinkingLevel = thinkingLevel,
+        apiKeyId = apiKeyId,
+        draftText = draftText ?: "",
+    )
+}
+
+/**
+ * core 透传的会话类型字符串 → ArUI [ArSessionType] 映射。
+ *
+ * "ASSISTANT_MAIN" / "ASSISTANT_SIDE" 走助理域；其余（"WORK" / null / 未知值）兜底 [ArSessionType.WORK]，
+ * 不崩溃、不丢类型信息（诚实数据原则）。
+ */
+internal fun String?.toArSessionType(): ArSessionType = when (this) {
+    "ASSISTANT_MAIN" -> ArSessionType.ASSISTANT_MAIN
+    "ASSISTANT_SIDE" -> ArSessionType.ASSISTANT_SIDE
+    else -> ArSessionType.WORK
+}
+
+/** 会话/消息相对时间（中文口径）。 */
+internal fun formatSessionRelativeTime(epochMillis: Long, nowMillis: Long): String {
+    val minutes = (nowMillis - epochMillis).coerceAtLeast(0L) / 60_000L
+    return when {
+        minutes < 1L -> "刚刚"
+        minutes < 60L -> "$minutes 分钟前"
+        minutes < 60L * 24L -> "${minutes / 60L} 小时前"
+        else -> "${minutes / 60L / 24L} 天前"
+    }
+}
+
+/** 需求/文档条目相对时间（同 [formatSessionRelativeTime] 口径；真仓储看板投影使用）。 */
+internal fun formatRelativeTime(epochMillis: Long, nowMillis: Long): String =
+    formatSessionRelativeTime(epochMillis, nowMillis)
+
+// ─────────────────────── 消息时间线 ───────────────────────
+
+/**
+ * 快照消息列表 → ArUI 消息条目列表（顺序展平，不分组——分组是
+ * [xyz.mederi.ui.aeroui.projectArConversationTimeline] 的职责）。
+ *
+ * 拆分规则（对齐旧 UI [xyz.mederi.ui.chat.ChatItemsBuilder]）：
+ * - 用户消息（含 File 附件文本）：正文一条（isUser=true）；
+ * - 纯 `<event_message>` 用户消息（子代理唤醒事件）：解析为 [xyz.mederi.ui.aeroui.ArSubagentEvent]
+ *   （Dispatched/Reported）挂到独立条目，不冒充人类用户消息；
+ * - Assistant 消息按块拆分：
+ *   - [ChatBlock.Reasoning] → 折叠行条目（isReasoning=true；活跃态 isReasoningActive 透传——
+ *     流式中且推理块是最后一个内容块时活跃，被正文/工具接续后转「已思考」，时间线折叠为过程）；
+ *   - [ChatBlock.Text] → 正文条目（非空文本才生成）；
+ *   - [ChatBlock.ToolCall] → 工具条目（toolCall 非 null、content 空），
+ *     经 [toToolCallUi] 填 target / isFailed；
+ *   - [ChatBlock.File] → 追加到用户正文条目（图片附件）；
+ *   - [ChatBlock.Document] → 独立文档卡条目（content 空，不走 ArtifactParser）；
+ *   - [ChatBlock.Diff] / [ChatBlock.Unknown] → 首版不展示（core 当前不产生用户可见形态）。
+ * - 挂起交互卡（pendingQuestion / pendingPlanApproval / pendingExecutionApprovals）：
+ *   各自独立条目插在**对应 toolCall 条目之后**（ask_user / write_plan / 申请权限的工具），
+ *   没有可匹配的工具条目时才尾部兜底；core 有 pending 才有卡。
+ * - `hiddenFromUi` 的系统触发消息跳过（core 约定 UI 不渲染）。
+ * - 空角色（Summary 压缩标记）跳过。
+ */
+internal fun projectArMessages(snapshot: ConversationSnapshot): List<ArMessageItem> {
+    val projected = buildList<ArMessageItem> {
+    for (message in snapshot.messages) {
+        if (message.hiddenFromUi) continue
+        when (message.role) {
+            ChatRole.User -> addAll(projectUserMessage(message, snapshot))
+            ChatRole.Assistant -> addAll(projectAssistantMessage(message, snapshot))
+            ChatRole.System, ChatRole.Summary -> {}
+        }
+    }
+    }
+    val pendingInteractions = buildList<ArMessageItem> {
+    // 挂起交互卡：core 有 pending 才投影
+    snapshot.pendingQuestion?.let { question ->
+        add(
+            ArMessageItem(
+                id = "question_${question.id}",
+                isUser = false,
+                authorName = "Mederi",
+                content = "",
+                timestamp = "",
+                interaction = ArConversationInteraction.Question(question),
+            ),
+        )
+    }
+    val pendingPlan = snapshot.pendingPlanApproval
+    if (pendingPlan != null) {
+        val recorded = snapshot.planApprovals.firstOrNull { it.id == pendingPlan.id } ?: pendingPlan
+        add(
+            ArMessageItem(
+                id = "plan_${recorded.id}",
+                isUser = false,
+                authorName = "Mederi",
+                content = "",
+                timestamp = "",
+                interaction = ArConversationInteraction.Plan(recorded),
+            ),
+        )
+    }
+    snapshot.pendingExecutionApprovals
+        .filter { it.conversationId == snapshot.conversation.id }
+        .distinctBy { it.id }
+        .forEach { request ->
+            add(
+                ArMessageItem(
+                    id = "execution_${request.id}",
+                    isUser = false,
+                    authorName = "Mederi",
+                    content = "",
+                    timestamp = "",
+                    interaction = ArConversationInteraction.Execution(request),
+                ),
+            )
+        }
+    }
+
+    // 交互卡锚到触发它的工具调用之后；只在没有匹配工具时保留尾部兜底。
+    val result = projected.toMutableList()
+    pendingInteractions.forEach { card ->
+        val anchor = when (val interaction = card.interaction) {
+            is ArConversationInteraction.Question -> projected.indexOfLast {
+                it.toolCall?.name == "ask_user" && it.toolCall.isPendingLike()
+            }
+            is ArConversationInteraction.Plan -> projected.indexOfLast {
+                it.toolCall?.let { tool -> matchesPlanTool(tool, interaction.request) } == true
+            }
+            is ArConversationInteraction.Execution -> projected.indexOfLast {
+                it.toolCall?.name == interaction.request.toolName && it.toolCall.isPendingLike()
+            }
+            else -> -1
+        }
+        if (anchor >= 0) result.add(result.indexOf(projected[anchor]) + 1, card) else result.add(card)
+    }
+    return result
+}
+
+/** 工具仍在跑或只有历史入参（Pending）时，交互卡才锚到它；已完成工具不代表挂起请求。 */
+private fun ToolCallUi.isPendingLike(): Boolean =
+    state is ToolCallState.Running || state is ToolCallState.Pending
+
+/** 与旧 UI matchPlanCall 同口径：优先 planId，其次 title（失败调用无身份，不参与锚定）。 */
+private fun matchesPlanTool(tool: ToolCallUi, plan: PlanApprovalRequest): Boolean {
+    if (tool.name !in PLAN_CREATION_TOOL_NAMES) return false
+    val (id, title) = planCallIdentity(tool.state)
+    if (!id.isNullOrBlank()) return id == plan.id
+    return !title.isNullOrBlank() && title == plan.title
+}
+
+/** 用户消息 → Ar 条目（正文 + 图片附件 + `<event_message>` 子代理事件拆分）。 */
+private fun projectUserMessage(
+    message: ChatMessage,
+    snapshot: ConversationSnapshot?,
+): List<ArMessageItem> = buildList {
+    val textBlocks = message.blocks.filterIsInstance<ChatBlock.Text>().filter { it.text.isNotBlank() }
+    val eventOnly = textBlocks.isNotEmpty() && textBlocks.all { parseEventMessage(it.text) != null }
+    if (eventOnly) {
+        // 纯子代理唤醒事件：不冒充人类用户消息，投影为时间线事件条目
+        textBlocks.forEach { block ->
+            val parsed = parseEventMessage(block.text) ?: return@forEach
+            add(
+                ArMessageItem(
+                    id = "${message.id}_${block.id}",
+                    isUser = false,
+                    authorName = "Mederi",
+                    content = "",
+                    timestamp = TimeFormatter.formatShortTime(message.createdAt),
+                    turnId = message.turnId,
+                    subagentEvent = parsed.toArSubagentEvent(),
+                ),
+            )
+        }
+        return@buildList
+    }
+    val files = message.blocks.filterIsInstance<ChatBlock.File>()
+    val hasVisibleContent = textBlocks.isNotEmpty() || files.isNotEmpty()
+    if (!hasVisibleContent) return@buildList
+    // 图片附件投影（缩略图）：ChatBlock.File 图片块（剪贴板图片 url 为 base64 data URI，历史为远程 URL）
+    val userImages = files.filter { it.mimeType?.startsWith("image/") == true }
+        .map { ArUserImageAttachment(name = it.name, url = it.url) }
+    // 正文剥离 <pasted_text> 标签（避免气泡显示原始 XML），粘贴大文本卡片化展示
+    val joinedText = textBlocks.joinToString("\n\n") { it.text.trim() }
+    val parsed = PromptComposer.parse(joinedText)
+    add(
+        ArMessageItem(
+            id = message.id,
+            isUser = true,
+            authorName = "You",
+            content = parsed.instruction,
+            timestamp = TimeFormatter.formatShortTime(message.createdAt),
+            turnId = message.turnId,
+            isStreaming = message.isStreaming,
+            messageId = message.id,
+            userImages = userImages,
+            userPastedTexts = parsed.pastedTexts,
+        ),
+    )
+}
+
+/** Assistant 消息 → Ar 条目（按 blocks 展平：推理 / 正文 / 工具）。 */
+private fun projectAssistantMessage(
+    message: ChatMessage,
+    snapshot: ConversationSnapshot?,
+): List<ArMessageItem> = buildList {
+    for ((blockIndex, block) in message.blocks.withIndex()) {
+        when (block) {
+            is ChatBlock.Text -> if (block.text.isNotBlank()) {
+                // <mederi artifact> 标签解析：导言 / 文档卡 / 后记各自成条；无标签时原样单条。
+                // 流式中实时统计来自解析器（正文行数/字数），落成紧凑自描述标签后统计改取属性。
+                val parsed = ArtifactParser.parse(block.text, isStreaming = message.isStreaming)
+                if (parsed.artifact == null) {
+                    add(
+                        ArMessageItem(
+                            id = "${message.id}_${block.id}",
+                            isUser = false,
+                            authorName = message.modelName ?: "",
+                            content = block.text,
+                            timestamp = TimeFormatter.formatShortTime(message.createdAt),
+                            turnId = message.turnId,
+                            isFinalAnswer = message.isFinalAnswer,
+                            isStreaming = message.isStreaming,
+                            turnDiffSummary = message.turnDiffSummary,
+                            messageId = message.id,
+                        ),
+                    )
+                } else {
+                    val artifact = parsed.artifact
+                    if (parsed.preamble.isNotBlank()) {
+                        add(
+                            ArMessageItem(
+                                id = "${message.id}_${block.id}_pre",
+                                isUser = false,
+                                authorName = message.modelName ?: "",
+                                content = parsed.preamble,
+                                timestamp = TimeFormatter.formatShortTime(message.createdAt),
+                                turnId = message.turnId,
+                                isFinalAnswer = message.isFinalAnswer,
+                                isStreaming = false,
+                                turnDiffSummary = null,
+                                messageId = message.id,
+                            ),
+                        )
+                    }
+                    add(
+                        ArMessageItem(
+                            id = "${message.id}_${block.id}_doc",
+                            isUser = false,
+                            authorName = message.modelName ?: "",
+                            content = "",
+                            timestamp = TimeFormatter.formatShortTime(message.createdAt),
+                            turnId = message.turnId,
+                            isFinalAnswer = message.isFinalAnswer,
+                            isStreaming = message.isStreaming,
+                            turnDiffSummary = null,
+                            // 项目归属优先取标签自描述 projectId；旧标签没有时回退会话快照（子代理面板无快照留空）。
+                            document = ArDocumentRef(
+                                projectId = artifact.projectId?.takeIf { it.isNotBlank() }
+                                    ?: snapshot?.conversation?.projectId.orEmpty(),
+                                docId = artifact.docId.orEmpty(),
+                                title = artifact.title,
+                                path = artifact.url.orEmpty(),
+                                mimeType = "text/markdown",
+                                lineCount = artifact.lineCount,
+                                charCount = artifact.charCount,
+                            ),
+                            messageId = message.id,
+                        ),
+                    )
+                    if (parsed.postscript.isNotBlank()) {
+                        add(
+                            ArMessageItem(
+                                id = "${message.id}_${block.id}_post",
+                                isUser = false,
+                                authorName = message.modelName ?: "",
+                                content = parsed.postscript,
+                                timestamp = TimeFormatter.formatShortTime(message.createdAt),
+                                turnId = message.turnId,
+                                isFinalAnswer = message.isFinalAnswer,
+                                isStreaming = message.isStreaming,
+                                turnDiffSummary = message.turnDiffSummary,
+                                messageId = message.id,
+                            ),
+                        )
+                    }
+                }
+            }
+
+            is ChatBlock.Reasoning -> if (block.text.isNotBlank()) {
+                // 无推理阶段自身起终点，不伪造耗时；活跃态对齐旧 ChatItemsBuilder：
+                // 流式中且推理块是最后一个内容块（Reasoning/Text/ToolCall）才活跃，
+                // 被正文/工具接续后转「已思考」。
+                val isReasoningActive = message.isStreaming && blockIndex == message.blocks.indexOfLast {
+                    it is ChatBlock.Reasoning || it is ChatBlock.Text || it is ChatBlock.ToolCall
+                }
+                add(
+                    ArMessageItem(
+                        id = "${message.id}_${block.id}_reasoning",
+                        isUser = false,
+                        authorName = message.modelName ?: "",
+                        content = block.text,
+                        timestamp = TimeFormatter.formatShortTime(message.createdAt),
+                        turnId = message.turnId,
+                        isStreaming = message.isStreaming,
+                        isReasoning = true,
+                        isReasoningActive = isReasoningActive,
+                    ),
+                )
+            }
+
+            is ChatBlock.ToolCall -> {
+                val toolUi = toToolCallUi(block, snapshot)
+                add(
+                    ArMessageItem(
+                        id = "${message.id}_${block.id}",
+                        isUser = false,
+                        authorName = message.modelName ?: "",
+                        content = "",
+                        timestamp = TimeFormatter.formatShortTime(message.createdAt),
+                        turnId = message.turnId,
+                        isFinalAnswer = if (message.isFinalAnswer == true && block === message.blocks.lastOrNull()) message.isFinalAnswer else null,
+                        toolCall = toolUi,
+                        isStreaming = message.isStreaming,
+                        messageId = message.id,
+                    ),
+                )
+            }
+
+            is ChatBlock.Document -> {
+                // id 只绑 docId：流式块 → 完成态替换时块索引/消息 id 可能变化，卡不能因此丢掉重挂载。
+                add(
+                    ArMessageItem(
+                        id = "document_${block.docId}",
+                        isUser = false,
+                        authorName = message.modelName ?: "",
+                        content = "",
+                        timestamp = TimeFormatter.formatShortTime(message.createdAt),
+                        turnId = message.turnId,
+                        isFinalAnswer = message.isFinalAnswer,
+                        isStreaming = message.isStreaming,
+                        messageId = message.id,
+                        document = ArDocumentRef(
+                            projectId = block.projectId,
+                            docId = block.docId,
+                            title = block.title,
+                            path = block.path,
+                            mimeType = block.mimeType,
+                            lineCount = block.lineCount,
+                            charCount = block.charCount,
+                        ),
+                    ),
+                )
+            }
+
+            is ChatBlock.File, is ChatBlock.Diff, is ChatBlock.Unknown -> {}
+        }
+    }
+    // 全空 blocks（纯中间工具结果消息）：跳过——blocks 循环天然不产生条目
+}
+
+// ─────────────────────── 运行态 / 错误反馈 ───────────────────────
+
+/**
+ * 快照 → [ArConversationRun]（isRunning + 两态扫光信号 + 错误反馈）。
+ *
+ * - isRunning：`conversation.status == Working`（会话状态/停止按钮口径，与扫光解耦）；
+ * - 扫光两态：isAwaitingResponse = isRunning && 快照 awaitingModelResponse（等待模型首个输出），
+ *   isCompacting = 快照 compactionRunning（上下文压缩；直通，不受 isRunning 约束）——
+ *   压缩态覆盖等待态，共用同一个流尾标签；不再按子代理集合/时间线末项猜测；
+ * - feedback：`errorMessage != null` 时生成（id 用 core `errorId`，无则用会话 id + "-error"）；
+ *   `errorIsStreamInterrupted` 直传（继续按钮依据）；
+ * - statusHint 是过程态（限流重试中），不进 feedback，仅 isRunning 时随 run 带上（重试横幅数据源）。
+ */
+internal fun projectArConversationRun(
+    snapshot: ConversationSnapshot,
+    dismissedFeedbackIds: Set<String> = emptySet(),
+): ArConversationRun {
+    val isRunning = snapshot.conversation.status == ConversationStatus.Working
+    val error = snapshot.errorMessage
+    val feedback = if (error != null) {
+        val id = snapshot.errorId ?: "${snapshot.conversation.id}-error"
+        if (id in dismissedFeedbackIds) null else {
+            ArConversationFeedback(
+                id = id,
+                summary = error,
+                diagnostic = snapshot.errorDiagnostic ?: "",
+                isStreamInterrupted = snapshot.errorIsStreamInterrupted,
+            )
+        }
+    } else null
+    return ArConversationRun(
+        isRunning = isRunning,
+        isAwaitingResponse = isRunning && snapshot.awaitingModelResponse,
+        isCompacting = snapshot.compactionRunning,
+        // statusHint 仅在工作态有意义（turn 推进即被 core 清除；防御性按 isRunning 收敛，
+        // 防 Idle/Error 快照残留提示串驱动横幅误显）
+        statusHint = snapshot.statusHint?.takeIf { isRunning && it.isNotBlank() },
+        feedback = feedback,
+    )
+}
+
+// ─────────────────────── 子代理 ───────────────────────
+
+/**
+ * [SubagentState] → [ArAgentJob]。
+ *
+ * - status：RUNNING→RUNNING；COMPLETED→SUCCESS；ERROR→FAILED；STOPPED/其他→CANCELLED；
+ * - name：无独立名称，用 role + 短 id（旧 UI 子代理卡片标题语义）；
+ * - durationText：startedAt/completedAt（ISO）解析差值秒；解析失败空串（卡片自会隐藏）；
+ * - resultSummary：COMPLETED 用任务摘要（outputText 首行截断）；FAILED/STOPPED 用 errorMessage；
+ * - tokensUsed：core 无子代理独立 token 计数，空串（卡片 reportMetricOrNull 隐藏）。
+ */
+internal fun SubagentState.toArAgentJob(): ArAgentJob {
+    val agentStatus = when (status) {
+        "RUNNING" -> ArAgentStatus.RUNNING
+        "COMPLETED" -> ArAgentStatus.SUCCESS
+        "ERROR" -> ArAgentStatus.FAILED
+        else -> ArAgentStatus.CANCELLED
+    }
+    return ArAgentJob(
+        id = agentId,
+        name = task.lineSequence().firstOrNull { it.isNotBlank() }?.take(40) ?: agentId,
+        role = role,
+        status = agentStatus,
+        description = briefing.orEmpty(),
+        durationText = formatSubagentDuration(startedAt, completedAt),
+        resultSummary = when (agentStatus) {
+            ArAgentStatus.SUCCESS ->
+                outputText?.lineSequence()?.firstOrNull { it.isNotBlank() }?.take(80) ?: ""
+            ArAgentStatus.FAILED, ArAgentStatus.CANCELLED ->
+                errorMessage ?: ""
+            else -> ""
+        },
+        tokensUsed = "",
+    )
+}
+
+// ─────────────────────── 会话概览快照 ───────────────────────
+
+/**
+ * 快照 + 冷数据 → [ArSessionOverviewSnapshot]（会话概览面板）。
+ *
+ * - usedTokens：[ConversationSnapshot.contextUsedTokens]（与自动压缩触发同源）；
+ * - maxTokens：快照无会话级模型上下文窗口（模型选择域另管），**0 = 无数据**（面板显示 "0k / 0k"——
+   [Core需改动] 后续 core 带出再升级）；
+ * - requestCount / cacheHitPercent：[ConversationSnapshot.requestCount] / tokenUsage.cacheHitSample；
+ * - plans：[ConversationSnapshot.planApprovals]（全量计划审批记录，含历史）；
+ * - todos：[ConversationSnapshot.todos]；
+ * - bgTasks / rawMessages：[BackgroundTaskInfo] / [RawMessageDto] 直投影；
+ * - inputTokensSummary / cacheHitSummary / outputTokensSummary：由 tokenUsage 派生
+   （Fake 同款 formatCompactTokens 口径）。
+ */
+internal fun projectArSessionOverview(
+    snapshot: ConversationSnapshot,
+    rawMessages: List<RawMessageDto>,
+    bgTasks: List<BackgroundTaskInfo>,
+): ArSessionOverviewSnapshot {
+    val usage = snapshot.tokenUsage
+    val cacheSample = usage.cacheHitSample
+    return ArSessionOverviewSnapshot(
+        usedTokens = snapshot.contextUsedTokens,
+        maxTokens = 0L,
+        requestCount = snapshot.requestCount,
+        cacheHitPercent = cacheSample?.percent?.toInt(),
+        inputTokensSummary = if (usage.input > 0) formatCompactTokens(usage.input) else null,
+        cacheHitSummary = cacheSample?.let { sample ->
+            if (sample.readTokens > 0) {
+                val pct = sample.percent?.toInt() ?: 0
+                "${formatCompactTokens(sample.readTokens)} ($pct%)"
+            } else null
+        },
+        outputTokensSummary = if (usage.output > 0) formatCompactTokens(usage.output) else null,
+        bgTasks = bgTasks.map { it.toArBgTaskItem() },
+        plans = snapshot.planApprovals.map { it.toArPlanOverviewItem() },
+        todos = snapshot.todos.map { it.toArTodoItem() },
+        rawMessages = rawMessages.map { it.toArRawMessageItem() },
+    )
+}
+
+/** [BackgroundTaskInfo] → [ArBgTaskItem]（时间 ISO → "M/d HH:mm"；时长秒 → "Ns"）。 */
+private fun BackgroundTaskInfo.toArBgTaskItem() = ArBgTaskItem(
+    id = taskId,
+    title = command ?: description ?: taskId,
+    pid = pid?.toString() ?: "-",
+    status = status,
+    duration = durationSeconds?.let { "${it}s" } ?: "",
+    logSnippet = "",
+)
+
+/** [PlanApprovalRequest] → [ArPlanOverviewItem]：status / version 原样保留，不在数据层压成二态。 */
+private fun PlanApprovalRequest.toArPlanOverviewItem() = ArPlanOverviewItem(
+    id = id,
+    title = title,
+    status = status,
+    version = version,
+    subtasks = subtasks.map { it.toArSubtaskOverview() },
+)
+
+/** [PlanSubtaskItem] → [ArSubtaskOverview]（status 小写化对齐 Fake 口径）。 */
+private fun PlanSubtaskItem.toArSubtaskOverview() = ArSubtaskOverview(
+    index = index,
+    name = name,
+    status = status.lowercase(),
+    hasSpec = hasSpec,
+)
+
+/** core TodoItem → [ArTodoItem]（status 小写化对齐 Fake 口径）。 */
+private fun xyz.mederi.core.contract.models.TodoItem.toArTodoItem() = ArTodoItem(
+    id = id,
+    content = content,
+    status = status.name.lowercase(),
+)
+
+/** [RawMessageDto] → [ArRawMessageItem]（原始 JSON 审计行；时间 ISO → "M/d HH:mm"）。 */
+private fun RawMessageDto.toArRawMessageItem() = ArRawMessageItem(
+    seq = seq.toInt(),
+    role = role,
+    time = TimeFormatter.formatMonthDayTime(createdAt),
+    tokens = listOfNotNull(inputTokens, outputTokens)
+        .takeIf { it.isNotEmpty() }
+        ?.joinToString(" + ") { formatCompactTokens(it) }
+        ?: "-",
+    json = payload,
+)
+
+/** token 简写（1.8k / 184.2k / 1.08M）。 */
+private fun formatCompactTokens(tokens: Long): String = when {
+    tokens >= 1_000_000L -> "${tokens / 1_000_000L}.${(tokens % 1_000_000L) / 100_000L}M"
+    tokens >= 1_000L -> {
+        val whole = tokens / 1_000L
+        val frac = (tokens % 1_000L) / 100L
+        if (frac == 0L) "${whole}k" else "${whole}.${frac}k"
+    }
+    else -> "$tokens"
+}
+
+/** ISO-8601 起止 → "N.Ns"；解析失败或未结束时空串。 */
+private fun formatSubagentDuration(startedAt: String, completedAt: String?): String {
+    if (completedAt.isNullOrBlank()) return ""
+    val start = runCatching { Instant.parse(startedAt) }.getOrNull() ?: return ""
+    val end = runCatching { Instant.parse(completedAt) }.getOrNull() ?: return ""
+    val seconds = (end - start).inWholeMilliseconds / 1000.0
+    return "${seconds}s"
+}
+
+/** `<event_message>` 解析结果 → 时间线子代理事件（派发 / 上报）。 */
+private fun ParsedEventMessage.toArSubagentEvent(): xyz.mederi.ui.aeroui.ArSubagentEvent? {
+    if (agentId.isBlank()) return null
+    return when {
+        eventType.contains("DISPATCHED", ignoreCase = true) || status.contains("DISPATCHED", ignoreCase = true) ->
+            ArSubagentEvent.Dispatched(
+                listOf(ArAgentDispatchItem(agentId, summary.take(40), role)),
+            )
+
+        else -> {
+            val job = ArAgentJob(
+                id = agentId,
+                name = subtaskInfo ?: agentId,
+                role = role,
+                status = when {
+                    status.contains("COMPLETED", ignoreCase = true) -> ArAgentStatus.SUCCESS
+                    status.contains("ERROR", ignoreCase = true) -> ArAgentStatus.FAILED
+                    status.contains("STOPPED", ignoreCase = true) -> ArAgentStatus.CANCELLED
+                    else -> ArAgentStatus.RUNNING
+                },
+                description = "",
+                resultSummary = summary,
+            )
+            ArSubagentEvent.Reported(job)
+        }
+    }
+}
+
+// ─── 子代理面板投影 ───
+
+/**
+ * [SubagentState] → 合成 [ChatMessage]（镜像旧 `ui/chat/SubagentChatItems.build` 的构造，
+ * 但只产出契约消息、不经旧 UI 的 ChatListItem——投影一律复用本文件的
+ * [projectUserMessage] / [projectAssistantMessage] 与时间线分组，保证主对话与
+ * 子代理面板改一处同步生效）。
+ *
+ * 产出消息：
+ * 1. User 消息 = 主代理下发指令（task + briefing）；
+ * 2. Assistant 消息 = [SubagentState.messages] 非空时逐条回填模型元数据；
+ *    为空时兜底单条（扁平 blocks 映射为 ChatBlock，isStreaming 随运行态）。
+ */
+internal fun synthesizeSubagentChatMessages(subagent: SubagentState): List<ChatMessage> {
+    val isRunning = subagent.status.equals("RUNNING", ignoreCase = true)
+    val createdAt = runCatching { Instant.parse(subagent.startedAt).toEpochMilliseconds() }.getOrDefault(0L)
+
+    val instruction = buildString {
+        append(subagent.task)
+        if (!subagent.briefing.isNullOrBlank()) {
+            append("\n\n").append(subagent.briefing)
+        }
+    }
+    val userMsg = ChatMessage(
+        id = "sub_user_${subagent.agentId}",
+        conversationId = subagent.agentId,
+        role = ChatRole.User,
+        blocks = listOf(ChatBlock.Text(id = "t0", text = instruction)),
+        createdAt = createdAt,
+        completedAt = null,
+        parentMessageId = null,
+        model = null,
+        agent = null,
+        workStartedAt = createdAt.takeIf { it > 0 },
+        workCompletedAt = subagent.completedAt?.let {
+            runCatching { Instant.parse(it).toEpochMilliseconds() }.getOrNull()
+        },
+    )
+
+    val assistantMessages = if (subagent.messages.isNotEmpty()) subagent.messages.map { message ->
+        message.copy(
+            model = message.model ?: subagent.modelId.ifBlank { null },
+            modelName = message.modelName ?: subagent.modelName.ifBlank { null },
+            thinkingLevel = message.thinkingLevel ?: subagent.reasoningLevel,
+        )
+    } else {
+        val completedAt = subagent.completedAt?.let { value ->
+            runCatching { Instant.parse(value).toEpochMilliseconds() }.getOrNull()
+        }
+        listOf(
+            ChatMessage(
+                id = "sub_assistant_${subagent.agentId}",
+                conversationId = subagent.agentId,
+                role = ChatRole.Assistant,
+                blocks = subagent.blocks.mapIndexed { idx, block -> block.toChatBlock(idx) },
+                createdAt = createdAt,
+                completedAt = completedAt,
+                parentMessageId = null,
+                model = subagent.modelId.ifBlank { null },
+                agent = null,
+                isStreaming = isRunning,
+                modelName = subagent.modelName.ifBlank { null },
+                thinkingLevel = subagent.reasoningLevel,
+                workStartedAt = createdAt.takeIf { it > 0 },
+                workCompletedAt = completedAt,
+            ),
+        )
+    }
+    return listOf(userMsg) + assistantMessages
+}
+
+/** [SubagentBlock] → [ChatBlock] 映射（SubagentBlock 无 id，用索引造 id 保证唯一）。 */
+private fun SubagentBlock.toChatBlock(index: Int): ChatBlock = when (this) {
+    is SubagentBlock.Reasoning -> ChatBlock.Reasoning(id = "r$index", text = text)
+    is SubagentBlock.ToolCall -> ChatBlock.ToolCall(id = "tc$index", name = name, state = state)
+    is SubagentBlock.Text -> ChatBlock.Text(id = "t$index", text = text)
+}
+
+/**
+ * [SubagentState] → ArUI 时间线（子代理详情面板数据源）。
+ *
+ * 合成消息后逐条复用主对话同一投影（[projectUserMessage] / [projectAssistantMessage]，
+ * snapshot 传 null——旧 UI computeChatItems 同口径）再过 [projectArConversationTimeline]
+ * 分组；不新建平行投影实现。System/Summary 消息合成层不会产生，防御性跳过。
+ */
+internal fun projectArSubagentTimeline(subagent: SubagentState): List<ArTimelineItem> {
+    val messages = synthesizeSubagentChatMessages(subagent)
+    val items = messages.flatMap { message ->
+        when (message.role) {
+            ChatRole.User -> projectUserMessage(message, snapshot = null)
+            ChatRole.Assistant -> projectAssistantMessage(message, snapshot = null)
+            ChatRole.System, ChatRole.Summary -> emptyList()
+        }
+    }
+    return projectArConversationTimeline(items)
+}

@@ -32,7 +32,9 @@ import kotlinx.serialization.json.Json
 import xyz.mederi.api.AgentConfig
 import xyz.mederi.api.SendMessageRequest
 import xyz.mederi.api.exception.MederiWorkspaceException
+import xyz.mederi.artifact.ArtifactMaterializer
 import xyz.mederi.config.MederiIdentity
+import xyz.mederi.config.MederiPaths
 import xyz.mederi.debug.DebugLog
 import xyz.mederi.debug.ErrorCollector
 import xyz.mederi.debug.ErrorContext
@@ -58,7 +60,9 @@ import xyz.mederi.domain.model.MessageStatus
 import xyz.mederi.domain.model.PendingWorkspaceInput
 import xyz.mederi.domain.model.Session
 import xyz.mederi.domain.model.SessionStatus
+import xyz.mederi.domain.model.SessionType
 import xyz.mederi.domain.model.SubagentRole
+import xyz.mederi.question.PendingQuestion
 import xyz.mederi.koog.MANUAL_KEEP_LAST_MESSAGES
 import xyz.mederi.koog.manualCompactionSkipReason
 import xyz.mederi.project.ProjectManager
@@ -86,6 +90,7 @@ import xyz.mederi.tools.ToolFactory
 import xyz.mederi.tools.diff.TurnDiffTracker
 import xyz.mederi.tools.subagent.SubagentConfigManager
 import xyz.mederi.tools.subagent.SubagentManager
+import xyz.mederi.tools.subagent.SubagentProgressBatch
 import xyz.mederi.tools.subagent.SubagentRunnerImpl
 import xyz.mederi.workspace.WorkspaceErrorCode
 import java.net.URI
@@ -144,6 +149,8 @@ class TurnExecutor(
     private val sandboxManager: xyz.mederi.tools.sandbox.SandboxManager = xyz.mederi.tools.sandbox.SandboxManager(eventBus = eventBus),
     private val approvalConversationId: String? = null,
     private val diffStore: DiffStore? = null,
+    /** 需求看板 Manager（项目级，可空；null = kanban_tool 不注册 + 无看板尾部注入）。 */
+    private val requirementManager: xyz.mederi.kanban.RequirementManager? = null,
     private val mcpConnector: McpConnector? = null,
     private val skills: SkillManager? = null,
     private val scope: CoroutineScope = CoroutineScope(
@@ -179,6 +186,10 @@ class TurnExecutor(
     private val modelRequestStore: ModelRequestStore = InMemoryModelRequestStore(),
     private val usageOwnerSessionId: String? = null,
     private val usageEventBus: MutableSharedFlow<MederiEvent> = eventBus,
+    /** 软件工作目录下的项目数据根（由 Mederi.create 从注册表注入）；计划落 projects/<projectId>/plans。 */
+    private val projectsDir: java.io.File? = null,
+    /** artifact 物化器（持久化模式由 Mederi.create 注入；纯内存/测试为 null，保持原行为）。 */
+    private val artifactMaterializer: ArtifactMaterializer? = null,
 ) {
 
     /**
@@ -207,6 +218,8 @@ class TurnExecutor(
         modelRequestStore = modelRequestStore,
         usageEventBus = usageEventBus,
         usageOwnerSessionId = usageOwnerSessionId,
+        projectsDir = projectsDir,
+        artifactMaterializer = artifactMaterializer,
     )
 
     private val subagentManager = SubagentManager(
@@ -360,8 +373,19 @@ class TurnExecutor(
      */
     private class InteractionChanged : RuntimeException()
 
-    /** 唯一输入入口：接收与调度由 Core 决定，客户端无需判断是否正在运行。 */
-    suspend fun sendMessage(sessionId: String, request: SendMessageRequest, subagentRole: SubagentRole? = null) {
+    /**
+     * 唯一输入入口：接收与调度由 Core 决定，客户端无需判断是否正在运行。
+     *
+     * @param subagentActivePlan 子代理（[subagentRole] 非 null）的 `# Active Plan` 段内容（按角色填充，
+     *   当前仅 EXECUTOR 非空；其余角色传 null 不添加内容）。主代理（[subagentRole] == null）忽略此参数，
+     *   仍用 PlanStore/Todo 的活跃计划。
+     */
+    suspend fun sendMessage(
+        sessionId: String,
+        request: SendMessageRequest,
+        subagentRole: SubagentRole? = null,
+        subagentActivePlan: String? = null,
+    ) {
         val stable = request.copy(messageId = request.messageId ?: "msg_${UUID.randomUUID()}")
         var continuingClock: WorkClock? = null
         while (true) {
@@ -426,7 +450,7 @@ class TurnExecutor(
                     }
                     pendingSteerings.remove(sessionId)
                     try {
-                        sendMessageInternal(sessionId, inputLock, stable, subagentRole)
+                        sendMessageInternal(sessionId, inputLock, stable, subagentRole, subagentActivePlan = subagentActivePlan)
                     } catch (e: Throwable) {
                         if (e is InteractionChanged || e is kotlinx.coroutines.CancellationException) throw e
                         val record = ErrorCollector.collect(e, ErrorContext(phase = "send_message", sessionId = sessionId))
@@ -500,6 +524,8 @@ class TurnExecutor(
         subagentRole: SubagentRole? = null,
         resumingWorkspaceInput: Boolean = false,
         hiddenFromUi: Boolean = false,
+        /** 子代理 `# Active Plan` 段内容（按角色填充，仅 EXECUTOR 非空）；主代理忽略（用 PlanStore/Todo）。 */
+        subagentActivePlan: String? = null,
     ) {
         val session = sessionStore.get(sessionId)
             ?: throw NoSuchElementException("Session not found: $sessionId")
@@ -579,13 +605,14 @@ class TurnExecutor(
         val sandboxSettings = sandboxManager.getSettings(session.projectId)
         val instructionReadPolicy = xyz.mederi.tools.sandbox.SandboxPaths(emptyList(), emptyList(), emptyList(),
             deniedPaths = sandboxSettings.deniedPaths)
-        val planStore = xyz.mederi.plan.PlanStore(projectDirs, artifactRoot = artifactDir, authorityRoot = sandboxManager.protectedDirectories.firstOrNull())
+        val planStore = planStoreForProjectOrNull(session.projectId)
         val notebook = xyz.mederi.plan.Notebook(projectDirs, artifactRoot = artifactDir)
-        val activePlan = planStore.loadBySession(sessionId)
+        // 内存模式（无项目数据根）：无计划可注入，动态段整段跳过，对话/子代理照常运行。
+        val activePlan = planStore?.loadBySession(sessionId)
         val activePlanContent = activePlan?.let { p ->
             // 方案A：activePlan 段只挂"动态状态"——主 agent 每轮编排决策（spawn 下一个/verify/converge）
             // 真正需要的实时信息：进度计数、当前指针、最近一次验证结果。子任务的静态详情
-            // （brief/targetFiles/verification 命令/decisions）随 plan.md 落盘在 .mederi/plans/{planId}/plan.md，
+            // （brief/targetFiles/verification 命令/decisions）随 plan.md 落盘在 projects/<projectId>/plans/{planId}/plan.md，
             // 主 agent 需要时 read_file 即可——避免每轮把全量静态骨架重发进 system prompt。
             // 活跃子任务的 spec 仍挂（spawn 前主 agent 确认要用）；其余子任务的 spec 留磁盘。
             buildString {
@@ -626,7 +653,7 @@ class TurnExecutor(
                     }
                 }
                 // 静态详情路径指针（read_file 按需取 brief/targetFiles/verification/decisions/spec 全文）
-                val planMdPath = planStore.getPlanRelativePath(p.id)
+                val planMdPath = planStore?.getPlanRelativePath(p.id)
                 if (planMdPath != null) {
                     appendLine("Static details (brief/files/verification/decisions): read_file $planMdPath")
                     appendLine("Research notes (if researcher ran): read_file ${planMdPath.removeSuffix("plan.md")}research.md")
@@ -677,28 +704,37 @@ class TurnExecutor(
         DebugLog.data("TurnExec", "provider.reasoningParameter", provider.reasoningParameter)
         DebugLog.data("TurnExec", "model (from provider)", "${model.id} (${model.name}), providerModelId=${model.providerModelId}")
 
-        // 子代理用专用执行者/研究者提示词（无 plan/spawn/verify 工具，主代理工作流指令对它全是误导）；
+        // 子代理用专用执行者/研究者/工作者提示词（主代理工作流指令对它全是误导）；
+        // 助理主代理（sessionType 由 API 层创建会话时声明，助理模式 D8）用纯聊天委派提示词；
         // 主代理用完整提示词（含工作流段）。
-        // 是否注入已安装 skills：一律读中心化 AgentCapabilities 表（主代理 + EXECUTOR 注入，RESEARCHER 不注入）。
-        val basePrompt = if (subagentRole != null) {
-            SystemPrompts.forSubagent(subagentRole, model.optimizeForRequestCount)
-        } else {
-            SystemPrompts.build(agentMode, model.optimizeForRequestCount)
+        // 模式切换只读会话声明字段（sessionType），core 不按"属于哪个项目"猜模式（2026-12-09 用户裁定）。
+        // skills 分两层：目录清单按角色读中心化 AgentCapabilities 表（MAIN/RESEARCHER 不自动挂，
+        // EXECUTOR/WORKER/BROWSER 挂）；已激活 skill 的 SKILL.md 正文对所有角色一律注入——
+        // 那是 load_skill 的产出本体，关掉就破坏功能。
+        val isAssistantMain = subagentRole == null && session.sessionType != SessionType.WORK
+        val basePrompt = when {
+            subagentRole != null -> SystemPrompts.forSubagent(subagentRole, model.optimizeForRequestCount)
+            isAssistantMain -> SystemPrompts.forAssistantMain()
+            else -> SystemPrompts.build(agentMode, model.optimizeForRequestCount)
         }
-        val systemPromptWithSkills = if (AgentCapabilities.of(subagentRole).inheritSkills) {
-            val skillList = runCatching { skills?.list() }.getOrElse { e ->
+        val capabilities = AgentCapabilities.of(subagentRole)
+        val skillList = if (capabilities.injectSkillCatalog) {
+            runCatching { skills?.list() }.getOrElse { e ->
                 DebugLog.error("TurnExec", "加载 skills 列表失败（不阻塞 turn）: ${e.message}", e)
                 null
             }
-            // 读会话已激活 skill 全文，注入系统提示词（不进对话历史，不参与压缩）
-            val activeFullTexts = session.activeSkills.mapNotNull { name ->
-                runCatching { skills?.loadFullText(name) }
-                    .onFailure { e -> DebugLog.error("TurnExec", "加载 skill 全文失败: name=$name, ${e.message}", e) }
-                    .getOrNull()
-                    ?.let { name to it }
-            }
-            SystemPrompts.withSkillsAndActive(basePrompt, skillList.orEmpty(), activeFullTexts)
-        } else basePrompt
+        } else emptyList()
+        // 读会话已激活 skill 全文，注入系统提示词（不进对话历史，不参与压缩）；与目录开关无关。
+        val activeFullTexts = session.activeSkills.mapNotNull { name ->
+            runCatching { skills?.loadFullText(name) }
+                .onFailure { e -> DebugLog.error("TurnExec", "加载 skill 全文失败: name=$name, ${e.message}", e) }
+                .getOrNull()
+                ?.let { name to it }
+        }
+        val systemPromptWithSkills = SystemPrompts.withSkillsAndActive(
+            basePrompt, skillList.orEmpty(), activeFullTexts,
+            includeCatalog = capabilities.injectSkillCatalog
+        )
         // AGENTS.md 指令链注入（代码级自动读取）：git 根 → 项目目录浅→深。
         // 每轮重建（文件可能被用户/模型改过）；读取失败不阻塞 turn。
         // 仅主代理（subagentRole == null）注入；子代理（executor/researcher）不注入——
@@ -718,15 +754,42 @@ class TurnExecutor(
         } else {
             systemPromptWithSkills
         }
-        // 装配顺序不变量 = 静态骨架 → skills → AGENTS.md → 动态 plan/todo + 环境信息后缀。
-        // 顺序被 TurnExecutorPromptOrderTest 锁定（OpenAI 按最长前缀缓存，动态内容必须永远在最后）。
+        // 装配顺序不变量 = 静态骨架 + 全部动态段，动态段永远在最后（OpenAI 按最长前缀缓存）。
+        // 具体顺序由 SystemPrompts.composeSystemPrompt 单点定义并被 TurnExecutorPromptOrderTest 锁定：
+        // 主代理 plan/todo → 看板 → 环境；子代理（planLast）看板 → 环境 → plan/todo（Spec 末位）。
         val commandSandbox = xyz.mederi.tools.sandbox.CommandSandbox(projectDirs,
             sandboxSettings.extraWritablePaths, sandboxManager.protectedDirectories, sandboxSettings.deniedPaths)
-        val planTodoSuffix = if (subagentRole == null) SystemPrompts.dynamicSuffix(activePlanContent, activeTodoContent) else ""
+        // 主代理：活跃计划/当前 todo 来自 PlanStore / session；子代理：经统一 subagentActivePlan
+        // 通道按角色填充（当前仅 EXECUTOR 非空，其余角色 null 不添加内容），且子代理不挂 todo。
+        // 两者共用 SystemPrompts.dynamicSuffix 入口，保持"动态段永远在静态骨架之后"的缓存不变量；
+        // 谁排在动态段末尾由 composeSystemPrompt 的 planLast 决定（子代理把 Spec 压在最后）。
+        val effectiveActivePlan = if (subagentRole == null) activePlanContent else subagentActivePlan
+        val effectiveActiveTodo = if (subagentRole == null) activeTodoContent else null
+        val planTodoSuffix = SystemPrompts.dynamicSuffix(effectiveActivePlan, effectiveActiveTodo)
+        // 看板尾部注入：仅主代理（subagentRole == null）。非 DONE 条目一行摘要 + DONE 计数 footer，
+        // 非空才拼；不注入活跃对话/会话列表（活跃对话是给人看的）。生成失败空串不阻塞 turn
+        // （AGENTS.md 加载失败不阻塞先例）。
+        val kanbanSuffix = if (subagentRole == null && requirementManager != null) {
+            val rm = requirementManager
+            runCatching { rm.formatOpenKanbanPrompt(session.projectId) }.getOrElse { e ->
+                DebugLog.error("TurnExec", "看板提示词生成失败（不阻塞 turn）: ${e.message}", e)
+                ""
+            }
+        } else ""
+        // 跨会话可见性：每轮从项目计划根重读非终态计划，拼在看板之后、环境之前；
+        // 内存模式 planStore == null → 空串（诚实跳过，不伪造项目数据）。
+        val activePlansSuffix = xyz.mederi.prompt.ActivePlansSuffix.forProject(planStore)
         val stoppedTasks = backgroundTaskManager.consumeStoppedForSession(sessionId)
         val envSuffix = EnvironmentInfoProvider.build(commandSandbox, projectDirs, stoppedTasks, sandboxSettings, artifactDirectory = artifactDir)
-        val dynamicSuffix = planTodoSuffix + envSuffix
-        val systemPrompt = systemPromptBase + dynamicSuffix
+        val systemPrompt = SystemPrompts.composeSystemPrompt(
+            base = systemPromptBase,
+            kanban = kanbanSuffix,
+            environment = envSuffix,
+            planTodo = planTodoSuffix,
+            activePlans = activePlansSuffix,
+            // 子代理：Spec 是唯一需求来源，排在系统提示词最后；主代理保持 计划/看板/活跃计划 → 环境。
+            planLast = subagentRole != null,
+        )
         DebugLog.data("TurnExec", "agentMode", agentMode)
         DebugLog.data("TurnExec", "activePlan", activePlan?.id ?: "none")
         DebugLog.data("TurnExec", "systemPrompt (first 100)", "${systemPrompt.take(100)}...")
@@ -765,7 +828,7 @@ class TurnExecutor(
         }
 
         sessionStore.update(sessionId, SessionStatus.RUNNING)
-        emit(sessionId, EventType.SESSION_UPDATED)
+        emit(sessionId, EventType.SESSION_UPDATED, payload = mapOf("turnStarted" to "true"))
 
         val planApprovalRequester = xyz.mederi.plan.PlanApprovalRequester(sessionId, eventBus)
         planApprovalRequesters[sessionId] = planApprovalRequester
@@ -816,6 +879,21 @@ class TurnExecutor(
                             val finalId = outcome.candidateMessageId
                             if (finalId != null) {
                                 historyStore.updateMessage(sessionId, finalId) { it.copy(isFinalAnswer = true) }
+                            }
+                            // 完成交付前摘出 artifact：失败只记日志，消息保持原文由启动对账重试，
+                            // 不能因为文件/索引故障拖住 MESSAGE_COMPLETED。
+                            val materializer = artifactMaterializer
+                            if (materializer != null) {
+                                runCatching {
+                                    materializer.materializeTurn(sessionId, turnId, session.projectId)
+                                }.onFailure { error ->
+                                    DebugLog.error("TurnExec", "Artifact materialization failed (raw text kept): ${error.message}", error)
+                                }.getOrNull()?.takeIf { !it.success }?.let { result ->
+                                    DebugLog.error(
+                                        "TurnExec",
+                                        "Artifact materialization failed (raw text kept): ${result.failures.joinToString("; ")}"
+                                    )
+                                }
                             }
                             sessionStore.update(sessionId, SessionStatus.IDLE)
                             val payload = outcome.payload.toMutableMap()
@@ -1007,9 +1085,21 @@ class TurnExecutor(
     }
 
     suspend fun resolveQuestion(sessionId: String, questionId: String, answers: List<List<String>>): Boolean {
-        val requester = questionRequesters[sessionId] ?: return false
-        return requester.resolve(questionId, answers)
+        // 诊断插桩：UI 侧 resolveQuestion 曾经"按钮没反应"（静默 false），此链路原本零日志。
+        // hasRequester=false → 会话无挂起问题请求器（会话 ID 不匹配或 turn 已结束）；
+        // hasRequester=true 且 resolved=false → questionId 不匹配（问题已被回答/拒绝）。
+        val requester = questionRequesters[sessionId]
+        val resolved = requester?.resolve(questionId, answers) == true
+        DebugLog.event(
+            "TurnExec",
+            "resolveQuestion sessionId=$sessionId questionId=$questionId hasRequester=${requester != null} resolved=$resolved"
+        )
+        return resolved
     }
+
+    /** 会话当前挂起的提问（core 内存真相）；无挂起返回 null。纯内存读，不触发 IO。 */
+    fun pendingQuestion(sessionId: String): PendingQuestion? =
+        questionRequesters[sessionId]?.pendingQuestion()
 
     fun getSubagentReport(agentId: String): xyz.mederi.tools.subagent.SubagentManager.SubagentReportData? =
         subagentManager.getReport(agentId)
@@ -1029,50 +1119,24 @@ class TurnExecutor(
     /** 停止浏览器任务（UI/契约入口）；返回停止后状态名，taskId 不存在返回 null。 */
     fun stopBrowserTask(taskId: String): String? = browserTaskManager?.stopTask(taskId)
 
+    /** 唯一计划存储装配点：执行链所有 PlanStore 共用同一项目计划根，与 UI 链同源。无项目数据根时返回 null。 */
+    private fun planStoreForProjectOrNull(projectId: String): xyz.mederi.plan.PlanStore? {
+        val root = projectsDir ?: return null
+        return xyz.mederi.plan.PlanStore(projectId, MederiPaths.projectPlansRoot(root, projectId))
+    }
+
     private suspend fun sessionPlanStore(sessionId: String): xyz.mederi.plan.PlanStore {
         val session = sessionStore.get(sessionId)
             ?: throw xyz.mederi.api.exception.MederiNotFoundException("Session not found: $sessionId")
-        val project = projectManager.get(session.projectId)
-            ?: throw xyz.mederi.api.exception.MederiNotFoundException("Project not found: ${session.projectId}")
-        val workspace = inheritedWorkspace ?: workspaceResolver?.resolve(sessionId)
-        return xyz.mederi.plan.PlanStore(
-            listOf(workspace?.workingDirectory ?: project.directory),
-            artifactRoot = workspace?.artifactDirectory,
-            authorityRoot = sandboxManager.protectedDirectories.firstOrNull()
-        )
+        return planStoreForProjectOrNull(session.projectId)
+            ?: throw xyz.mederi.api.exception.MederiValidationException(
+                xyz.mederi.plan.PLAN_STORAGE_UNAVAILABLE_MESSAGE
+            )
     }
 
     suspend fun getPlanAcceptanceReport(sessionId: String, planId: String): String =
         sessionPlanStore(sessionId).acceptanceReport(sessionId, planId)
             ?: throw xyz.mederi.api.exception.MederiNotFoundException("Plan not found: $planId")
-
-    suspend fun recordPlanManualAcceptance(
-        sessionId: String, planId: String, caseId: String, observed: String, evidence: String, confirmedBy: String
-    ) {
-        if (observed.isBlank() || evidence.isBlank() || confirmedBy.isBlank() ||
-            observed.length > 4000 || evidence.length > 16000 || confirmedBy.length > 200)
-            throw xyz.mederi.api.exception.MederiValidationException("Supply an observed value, evidence and reviewer name within the size limits.")
-        val store = sessionPlanStore(sessionId)
-        val result = store.recordManualAcceptance(sessionId, planId, caseId, observed, evidence, confirmedBy)
-            ?: throw xyz.mederi.api.exception.MederiStateException("Manual case is not available on this session's active approved plan.")
-        val completed = result.status == xyz.mederi.plan.PlanStatus.COMPLETED
-        if (completed) {
-            store.writeWalkthrough(result)
-            store.archive(planId)
-        }
-        eventBus.emit(MederiEvent(
-            type = EventType.PLAN_PROGRESS,
-            sessionId = sessionId,
-            payload = mapOf(
-                "planId" to planId,
-                "action" to if (completed) "completed" else "verified",
-                "subtasks" to xyz.mederi.plan.encodeSubtasksWire(result.subtasks),
-                "passed" to result.subtasks.count { it.status == xyz.mederi.plan.SubtaskStatus.COMPLETED }.toString(),
-                "failed" to result.subtasks.count { it.status == xyz.mederi.plan.SubtaskStatus.FAILED }.toString()
-            ),
-            timestamp = java.time.Instant.now().toString()
-        ))
-    }
 
     suspend fun resolvePlanApproval(
         sessionId: String,
@@ -1094,21 +1158,45 @@ class TurnExecutor(
         // 跨 turn / 重启后批准（"批准与 turn 解耦"）：requester 已随旧 turn 消亡（进程重启后压根不存在），
         // 无法唤醒任何挂起协程。此时把目标计划改 APPROVED 落盘，再以一条内部消息（UI 隐藏、AI 可见）
         // 启动新 turn，让 AI 读到 Active Plan 已是 APPROVED 后自行走执行链（generate_spec → spawn → verify）。
-        // 拒绝（approved=false）无存活 turn 可唤醒、无状态无需变更，直接返回 false（计划保持 PENDING_APPROVAL，
-        // 由用户继续对话或下个 write_plan 处理）。批准模型写入逻辑在上面已统一执行。
-        if (!approved) return false
+        // 2026-12-12 用户拍板：拒绝=作废+终态事件。跨 turn 拒绝也走闭环：待批计划置 VOIDED、发终态事件，
+        // 不启动新 turn；非待批 / 他会话 / 不存在的计划一律 no-op（幂等）。同 turn 拒绝仍在上面的 requester 分支。
+        if (!approved) return rejectPendingPlan(sessionId, planId)
 
         val inputLock = inputLockFor(sessionId)
         return inputLock.withLock { resumeApprovedPlan(sessionId, planId, inputLock) }
     }
 
+    private suspend fun rejectPendingPlan(sessionId: String, planId: String): Boolean {
+        val session = sessionStore.get(sessionId) ?: return false
+        // 内存模式无可恢复的落盘计划：与跨 turn 批准一致，拒绝也直接 no-op。
+        val planStore = planStoreForProjectOrNull(session.projectId) ?: return false
+        val voided = withContext(Dispatchers.IO) {
+            val draft = planStore.load(planId)?.takeIf {
+                it.sessionId == sessionId && it.status == xyz.mederi.plan.PlanStatus.PENDING_APPROVAL
+            } ?: return@withContext null
+            planStore.voidPlan(draft, "用户跨 turn 拒绝：计划未获批准")
+        } ?: return false
+        xyz.mederi.tools.PlanTools.emitVoidedPlans(eventBus, sessionId, listOf(planId))
+
+        eventBus.emit(MederiEvent(
+            type = EventType.PLAN_APPROVAL_RESOLVED,
+            sessionId = sessionId,
+            payload = mapOf(
+                "planId" to planId,
+                "approved" to "false",
+                "version" to voided.version.toString(),
+            ),
+            timestamp = java.time.Instant.now().toString()
+        ))
+
+        DebugLog.event("TurnExec", "cross-turn plan rejection (planId=$planId, sessionId=$sessionId)")
+        return true
+    }
+
     private suspend fun resumeApprovedPlan(sessionId: String, planId: String, inputLock: Mutex): Boolean {
         val session = sessionStore.get(sessionId) ?: return false
-        val project = projectManager.get(session.projectId) ?: return false
-        val execWs = inheritedWorkspace ?: workspaceResolver?.resolve(sessionId)
-        val workingDir = execWs?.workingDirectory ?: project.directory
-        val artifactDir = execWs?.artifactDirectory ?: java.io.File(project.directory, MederiIdentity.projectWorkdirName).absolutePath
-        val planStore = xyz.mederi.plan.PlanStore(listOf(workingDir), artifactRoot = artifactDir, authorityRoot = sandboxManager.protectedDirectories.firstOrNull())
+        // 内存模式无可恢复的落盘计划：跨 turn 批准直接 no-op，不启动新 turn。
+        val planStore = planStoreForProjectOrNull(session.projectId) ?: return false
         val activation = withContext(Dispatchers.IO) {
             val draft = planStore.load(planId)?.takeIf {
                 it.sessionId == sessionId && it.status == xyz.mederi.plan.PlanStatus.PENDING_APPROVAL
@@ -1121,7 +1209,11 @@ class TurnExecutor(
         eventBus.emit(MederiEvent(
             type = EventType.PLAN_APPROVAL_RESOLVED,
             sessionId = sessionId,
-            payload = mapOf("planId" to planId, "approved" to "true"),
+            payload = mapOf(
+                "planId" to planId,
+                "approved" to "true",
+                "version" to activation.plan.version.toString(),
+            ),
             timestamp = java.time.Instant.now().toString()
         ))
 
@@ -1346,7 +1438,8 @@ class TurnExecutor(
                 type = provider.type,
                 reasoningLevel = reasoningLevel,
                 reasoningParameter = provider.reasoningParameter,
-                maxTokens = model.maxTokens
+                maxTokens = model.maxTokens,
+                baseUrl = provider.baseUrl
             )
 
             val koogPrompt = prompt(session.id, params = params) {
@@ -1431,7 +1524,7 @@ class TurnExecutor(
         agentMode: AgentMode,
         verifiedWorkspaceRootProvider: () -> xyz.mederi.workspace.VerifiedWorkspaceRoot? = { null },
         directories: List<String>,
-        planStore: xyz.mederi.plan.PlanStore,
+        planStore: xyz.mederi.plan.PlanStore?,
         notebook: xyz.mederi.plan.Notebook,
         planApprovalRequester: xyz.mederi.plan.PlanApprovalRequester,
         subagentRole: SubagentRole? = null,
@@ -1599,6 +1692,10 @@ class TurnExecutor(
                 questionRequester = questionRequester,
                 agentMode = agentMode,
                 subagentRole = subagentRole,
+                // 助理会话（sessionType 由 API 层创建会话时声明，助理模式 D2）纯聊天工具面：仅 SUBAGENT + ASK_USER。
+                // 模式只读声明字段，core 不按项目归属猜模式（2026-12-09 用户裁定）；
+                // subagentRole!=null（如 WORKER 子代理）必须排除。
+                isAssistantSession = subagentRole == null && session.sessionType != SessionType.WORK,
                 planApprovalRequester = planApprovalRequester,
                 planStore = planStore,
                 notebook = notebook,
@@ -1612,7 +1709,8 @@ class TurnExecutor(
                 subagentConfigManager = subagentConfigManager,
                 skills = skills,
                 backgroundTaskManager = backgroundTaskManager,
-                leaseManager = leaseManager
+                leaseManager = leaseManager,
+                requirementManager = requirementManager
             )
 
             val incrementalPersister = TurnIncrementalPersister(sessionId, historyStore, ledgerDiagnostics, eventBus, toolTimings,
@@ -1840,17 +1938,26 @@ class TurnExecutor(
     ) = scope.launch {
         val timing = StreamTimingLog("SSE-Timing", "delta frames")
         val traceSession = StreamTrace.beginSession(sessionId)
+        // 主 turn 的 MESSAGE_DELTA(text/reasoning) 与子代理流一样经 batcher 120ms 合并再发射，
+        // 避免每帧直发事件（30-60/秒）打满下游观察管道；其余事件类型是屏障——
+        // 合并器先冲刷 pending 旧文本再原样发出，事件顺序保证不变（见 SubagentProgressBatch）。
+        val batcher = SubagentProgressBatch()
+        suspend fun emitBatched(type: EventType, messageId: String?, payload: Map<String, String>) {
+            val event = MederiEvent(type, sessionId, messageId, payload, Instant.now().toString())
+            for (frame in batcher.add(event)) {
+                emit(frame.sessionId, frame.type, frame.messageId, frame.payload)
+            }
+        }
         var exitNote = "drained"
         try {
             for (item in frameChannel) {
                 if (item.eventType != null) {
-                    emit(sessionId, item.eventType, messageId = item.messageId,
-                        payload = item.payload + ("turnId" to turnId))
+                    emitBatched(item.eventType!!, item.messageId, item.payload + ("turnId" to turnId))
                     continue
                 }
                 if (item.started != null) {
-                    emit(sessionId, EventType.MESSAGE_DELTA, messageId = item.messageId,
-                        payload = mapOf("type" to if (item.started) "response_started" else "response_completed", "turnId" to turnId))
+                    emitBatched(EventType.MESSAGE_DELTA, item.messageId,
+                        mapOf("type" to if (item.started) "response_started" else "response_completed", "turnId" to turnId))
                     continue
                 }
                 val frame = item.frame ?: continue
@@ -1859,7 +1966,8 @@ class TurnExecutor(
                         timing.sample(frame.text.length)
                         frame.text.takeIf { it.isNotEmpty() }?.let {
                             StreamTrace.delta(traceSession, "text", it.length)
-                            emitDelta(sessionId, "text", it, item.messageId, turnId)
+                            emitBatched(EventType.MESSAGE_DELTA, item.messageId,
+                                mapOf("type" to "text", "content" to it, "turnId" to turnId))
                         }
                     }
                     is StreamFrame.ReasoningDelta -> {
@@ -1870,7 +1978,8 @@ class TurnExecutor(
                             ?: frame.summary?.takeIf { it.isNotEmpty() }
                         reasoning?.let {
                             StreamTrace.delta(traceSession, "reasoning", it.length)
-                            emitDelta(sessionId, "reasoning", it, item.messageId, turnId)
+                            emitBatched(EventType.MESSAGE_DELTA, item.messageId,
+                                mapOf("type" to "reasoning", "content" to it, "turnId" to turnId))
                         }
                     }
                     is StreamFrame.ToolCallDelta -> {
@@ -1879,7 +1988,9 @@ class TurnExecutor(
                         if (frame.name.isNullOrBlank()) continue
                         timing.sample(frame.content?.length ?: 0)
                         DebugLog.debug("Frame", "ToolCallDelta: name=${frame.name}, contentLen=${frame.content?.length ?: 0}")
-                        emitToolDelta(sessionId, name = frame.name!!, args = frame.content ?: "", complete = false, messageId = item.messageId, turnId = turnId)
+                        emitBatched(EventType.MESSAGE_DELTA, item.messageId,
+                            mapOf("type" to "tool_call", "turnId" to turnId, "name" to frame.name!!,
+                                "content" to (frame.content ?: ""), "state" to "running"))
                     }
                     is StreamFrame.ToolCallComplete -> {
                         // 碎片续片（id/name 空）是 Koog builder 挤兑 pending 槽的副产品，
@@ -1891,7 +2002,9 @@ class TurnExecutor(
                             "ToolCallComplete: name=${frame.name}, argsLen=${frame.content?.length ?: 0}, " +
                                 "argsPreview=${frame.content?.take(120)}"
                         )
-                        emitToolDelta(sessionId, name = frame.name!!, args = frame.content, complete = true, messageId = item.messageId, turnId = turnId)
+                        emitBatched(EventType.MESSAGE_DELTA, item.messageId,
+                            mapOf("type" to "tool_call", "turnId" to turnId, "name" to frame.name!!,
+                                "content" to frame.content, "state" to "completed"))
                     }
                     is StreamFrame.End -> {
                         // End 也是轮次边界（tool loop 每轮一个 End）。finishReason 为空/空白的 End
@@ -1949,6 +2062,11 @@ class TurnExecutor(
             streamWarning.compareAndSet(null, warning)
             streamWarningRecord.compareAndSet(null, record)
         } finally {
+            // 流结束（drained/异常/取消）冲刷 batcher 里 pending 的合并文本尾，不丢最后一截；
+            // emit 内部自捕异常，不会掩盖原始退出路径。
+            batcher.flushNow()?.let { tail ->
+                emit(tail.sessionId, tail.type, tail.messageId, tail.payload)
+            }
             StreamTrace.closeSession(traceSession, note = exitNote)
             timing.close()
         }
@@ -2083,7 +2201,8 @@ class TurnExecutor(
             type = provider.type,
             reasoningLevel = reasoningLevel,
             reasoningParameter = provider.reasoningParameter,
-            maxTokens = model.maxTokens
+            maxTokens = model.maxTokens,
+            baseUrl = provider.baseUrl
         )
         DebugLog.data("TurnExec", "params", params::class.simpleName)
         DebugLog.data("TurnExec", "params.temperature", (params as? ai.koog.prompt.params.LLMParams)?.temperature)
@@ -2226,30 +2345,6 @@ class TurnExecutor(
                 }
             }
             .build()
-    }
-
-    private suspend fun emitDelta(sessionId: String, type: String, content: String, messageId: String, turnId: String) {
-        emit(
-            sessionId = sessionId,
-            type = EventType.MESSAGE_DELTA,
-            messageId = messageId,
-            payload = mapOf("type" to type, "content" to content, "turnId" to turnId)
-        )
-    }
-
-    private suspend fun emitToolDelta(sessionId: String, name: String, args: String, complete: Boolean, messageId: String, turnId: String) {
-        emit(
-            sessionId = sessionId,
-            type = EventType.MESSAGE_DELTA,
-            messageId = messageId,
-            payload = mapOf(
-                "type" to "tool_call",
-                "turnId" to turnId,
-                "name" to name,
-                "content" to args,
-                "state" to if (complete) "completed" else "running"
-            )
-        )
     }
 
     private suspend fun emit(

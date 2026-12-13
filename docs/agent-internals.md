@@ -40,7 +40,7 @@
 | Researcher | 眼睛：只读深度调研，输出完整报告，不做决定、不写文件 | read_file + list_directory（+ MCP 工具） | 一次任务即死 |
 | Executor | 执行已确认任务：计划路径照 spec 执行，5 类 SPEC_FEEDBACK 回报阻塞，适用构建检查由 spec 指定；ad-hoc 路径按 task+briefing 完成任意交付并适当核验，不强套编译/禁测试规则 | 全套（无 plan/spawn/verify/ask_user）+ MCP 工具 + skills 提示词注入 | 一次任务即死 |
 
-> **代理继承策略中心化（硬性）**：主/子代理"是否继承 MCP / 注入 skills"一律读 `AgentCapabilities`（domain/model/AgentCapabilities.kt）这张**唯一表**——`MAIN(true,true)` / `EXECUTOR(true,true)` / `RESEARCHER(true,false)`。TurnExecutor 开 MCP 会话、SystemPrompts 注入 skills 段都只查此表，**禁止**在别处再写 `subagentRole == EXECUTOR` 之类的散装判断。新增子代理角色 = `SubagentRole` 加值 + `AgentCapabilities` 加行 + `of()` 加分支，其余装配自动生效。
+> **代理继承策略中心化（硬性）**：主/子代理"是否继承 MCP / 注入 skills"一律读 `AgentCapabilities`（domain/model/AgentCapabilities.kt）这张**唯一表**——`MAIN(false,false)`（2026-12-09 成本裁定：主代理每 turn 不开 MCP 会话、不自动挂 skills 目录清单；`load_skill("?")` 按需发现）/ `EXECUTOR(false,true)`（不继承 MCP：执行器只写代码；保留 skills 目录清单）/ `RESEARCHER(false,false)`（不继承 MCP、不注入目录清单：只读调研）/ `WORKER(true,true)`（助理模式任务级主代理化身）。TurnExecutor 开 MCP 会话、SystemPrompts 注入 skills **目录清单**都只查此表；已激活 skill 的 SKILL.md 正文对所有角色一律注入，**禁止**在别处再写 `subagentRole == EXECUTOR` 之类的散装判断。新增子代理角色 = `SubagentRole` 加值 + `AgentCapabilities` 加行 + `of()` 加分支，其余装配自动生效。
 
 ### 上下文挂载（防失忆，方案A 2026-09-24）
 

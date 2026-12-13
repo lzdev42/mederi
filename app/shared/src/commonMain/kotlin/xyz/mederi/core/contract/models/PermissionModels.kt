@@ -22,19 +22,7 @@ data class PlanSubtaskItem(
     val index: Int,
     val name: String,
     val status: String = "PENDING",
-    val hasSpec: Boolean = false,
-    val acceptanceCases: List<PlanAcceptanceCaseSummary> = emptyList()
-)
-
-@Serializable
-data class PlanAcceptanceCaseSummary(val id: String, val manual: Boolean = false)
-
-@Serializable
-data class ManualPlanAcceptanceInput(
-    val caseId: String,
-    val observed: String,
-    val evidence: String,
-    val confirmedBy: String
+    val hasSpec: Boolean = false
 )
 
 /**
@@ -53,5 +41,6 @@ data class PlanApprovalRequest(
     val subtaskCount: Int = 0,
     val status: String = "PENDING",
     val subtasks: List<PlanSubtaskItem> = emptyList(),
-    val replacesPlanId: String? = null,
+    /** 同 ID 原地修订后的版本号；>1 且待批时 UI 显示「修订后待重新批准」。 */
+    val version: Int = 1,
 )

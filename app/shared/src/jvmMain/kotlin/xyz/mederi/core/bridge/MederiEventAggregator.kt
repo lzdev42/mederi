@@ -3,14 +3,6 @@ package xyz.mederi.core.bridge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import xyz.mederi.api.SessionApi
 import xyz.mederi.core.contract.ConversationStateReducer
 import xyz.mederi.core.contract.SnapshotReducer
@@ -19,7 +11,6 @@ import xyz.mederi.core.contract.models.ExecutionApprovalRequest
 import xyz.mederi.core.contract.dto.ConversationSnapshot
 import xyz.mederi.core.contract.dto.ConversationState
 import xyz.mederi.core.contract.dto.MessagesPage
-import xyz.mederi.core.contract.models.ChatBlock
 import xyz.mederi.core.contract.models.ChatMessage
 import xyz.mederi.core.contract.models.ConversationStatus
 import xyz.mederi.core.contract.models.ConversationWorkspaceInfo
@@ -27,7 +18,6 @@ import xyz.mederi.core.contract.models.CoreEventType
 import xyz.mederi.core.contract.models.PlanApprovalRequest
 import xyz.mederi.core.contract.models.QuestionRequest
 import xyz.mederi.core.contract.models.SubagentState
-import xyz.mederi.core.contract.models.ToolCallState
 import xyz.mederi.debug.DebugLog
 import xyz.mederi.domain.model.Message
 import xyz.mederi.domain.model.MessagePart
@@ -181,6 +171,8 @@ object MederiEventAggregator {
      * - [subagents] 直接取注入的最终列表（生产装配含 progressEvents 回放）。
      *
      * @param workspaceInfo 工作区投影（active/associated + 活跃操作），与 getSnapshot 同源。
+     * @param pendingQuestion 挂起提问由 core 内存真相（[SessionApi.getPendingQuestion]）提供，
+     *   禁止再从消息/DB 反推——反推拿不到真 id，resolve 必然失败。默认值仅供不关心提问的既有调用/测试。
      * @param mappingCache 可选消息映射缓存：非 null 时首帧映射走缓存（与 refreshPage 共享实例
      *   时，首帧映射结果可被第一次 refreshPage 复用）。生产 observe 经 initialSnapshot lambda
      *   调用本函数、无法传入 flow 内实例（observe 签名不改），因此默认为 null（首帧一次性映射）。
@@ -197,6 +189,7 @@ object MederiEventAggregator {
         mappingCache: ChatMessageMappingCache? = null,
         referencePricing: (Message) -> ModelReferencePricing? = { null },
         providerPricing: (Message) -> ModelReferencePricing? = { null },
+        pendingQuestion: suspend () -> QuestionRequest? = { null },
     ): ConversationSnapshot {
         val session = sessions.get(conversationId)
         val includeImages = session.aiModel?.supportsImages ?: true
@@ -210,17 +203,16 @@ object MederiEventAggregator {
         } else {
             messages.map { MederiModelMapper.toChatMessage(it, toolResults) }
         }
-        // store 重建快照时 hydrate pendingQuestion：session 为 RUNNING 且有 ask_user Pending → 恢复挂起的提问
-        val hydratedQuestion = if (session.status == xyz.mederi.domain.model.SessionStatus.RUNNING) {
-            hydratePendingQuestion(mappedMessages, conversationId)
-        } else null
+        // 挂起提问的唯一真相源：core 内存中的 QuestionRequester（经 SessionApi.getPendingQuestion 注入）。
+        // 不再从消息/DB 反推——反推无法拿到真 id，只能伪造，resolve 必然失败。
+        val livePending = pendingQuestion()
         // T09：初始快照水合工作区投影（active/associated + 活跃操作），与 getSnapshot 保持一致。
         val hydratedWsInfo = workspaceInfo()
         // 单次计划扫描：pending + 全量列表同源（避免 planApproval/planApprovals 各自扫一遍计划目录）
         val hydratedPlans = planHydration()
         val base = ConversationSnapshot(
             conversation = MederiModelMapper.toConversation(session, session.aiModel?.id?.let(modelToProvider)).let { conv ->
-                if (hydratedQuestion != null) conv.copy(status = ConversationStatus.WaitingUser) else conv
+                if (livePending != null) conv.copy(status = ConversationStatus.WaitingUser) else conv
             },
             messages = mappedMessages,
             tokenUsage = usage.tokens,
@@ -232,7 +224,7 @@ object MederiEventAggregator {
             pendingExecutionApprovals = executionApprovals(),
             planApprovals = hydratedPlans.all,
             subagents = subagents(),
-            pendingQuestion = hydratedQuestion,
+            pendingQuestion = livePending,
             requestCount = usage.requestCount,
             lastRequestUsage = usage.lastRequest,
             workspaceInfo = hydratedWsInfo,
@@ -272,54 +264,4 @@ object MederiEventAggregator {
         }
     }
 
-    /**
-     * 从 store 重建快照时 hydrate pendingQuestion：
-     * 扫描已映射的消息列表，找最后一个 ask_user 工具调用处于 Pending（无 ToolResult），
-     * 从工具入参解析 questions 构造 [QuestionRequest]。
-     *
-     * 调用方负责判断 session 状态：仅在 session 为 RUNNING（turn 仍在跑）时调用——
-     * 重启后 session 被 cleanupStaleRunningSessions 复位为 IDLE → 不调用（工具行走"未回答"显示）；
-     * 用户绕过提问发消息后 session 被 abortAndJoin 复位为 IDLE → 不调用；
-     * 仅在"切走再切回"（app 仍运行、QuestionRequester 仍在内存）时恢复可交互卡片。
-     */
-    fun hydratePendingQuestion(
-        messages: List<ChatMessage>,
-        conversationId: String
-    ): QuestionRequest? {
-        val askUserPending = messages.asReversed()
-            .flatMap { it.blocks }
-            .filterIsInstance<ChatBlock.ToolCall>()
-            .firstOrNull { it.name == "ask_user" && it.state is ToolCallState.Pending }
-            ?: return null
-
-        val input = (askUserPending.state as ToolCallState.Pending).input
-        val questionsJson = input["questions"] ?: return null
-
-        val questions = runCatching {
-            val json = Json { ignoreUnknownKeys = true }
-            val elem = json.parseToJsonElement(questionsJson)
-            if (elem is JsonArray) {
-                elem.mapNotNull { item ->
-                    if (item is JsonObject) {
-                        val id = (item["id"] as? JsonPrimitive)?.contentOrNull ?: "q_0"
-                        val prompt = (item["prompt"] as? JsonPrimitive)?.contentOrNull
-                            ?: return@mapNotNull null
-                        val options = (item["options"] as? JsonArray)?.mapNotNull {
-                            (it as? JsonPrimitive)?.contentOrNull
-                        } ?: emptyList()
-                        val multiSelect = (item["multiSelect"] as? JsonPrimitive)?.contentOrNull?.toBooleanStrictOrNull() ?: false
-                        QuestionRequest.Question(id = id, prompt = prompt, options = options, multiSelect = multiSelect)
-                    } else null
-                }
-            } else emptyList()
-        }.getOrDefault(emptyList())
-
-        if (questions.isEmpty()) return null
-
-        return QuestionRequest(
-            id = "pending_${askUserPending.id}",
-            conversationId = conversationId,
-            questions = questions
-        )
-    }
 }

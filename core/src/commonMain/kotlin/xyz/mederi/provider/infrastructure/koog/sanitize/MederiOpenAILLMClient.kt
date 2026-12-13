@@ -8,6 +8,7 @@ import ai.koog.prompt.executor.clients.openai.OpenAIChatParams
 import ai.koog.prompt.executor.clients.openai.OpenAIClientSettings
 import ai.koog.prompt.executor.clients.openai.OpenAILLMClient
 import ai.koog.prompt.executor.clients.openai.OpenAIResponsesParams
+import ai.koog.prompt.executor.clients.openai.base.models.OpenAIMessage
 import ai.koog.prompt.llm.LLMCapability
 import ai.koog.prompt.llm.LLMProvider
 import ai.koog.prompt.llm.LLModel
@@ -19,7 +20,6 @@ import ai.koog.prompt.message.ResponseMetaInfo
 import ai.koog.prompt.params.LLMParams
 import ai.koog.prompt.streaming.StreamFrame
 import ai.koog.prompt.streaming.StreamFrameFlowBuilder
-import ai.koog.prompt.streaming.buildStreamFrameFlow
 import ai.koog.prompt.streaming.emitEnd
 import ai.koog.prompt.streaming.emitReasoningDelta
 import ai.koog.prompt.streaming.emitTextDelta
@@ -57,7 +57,9 @@ import xyz.mederi.debug.StreamTimingLog
 import xyz.mederi.debug.StreamTrace
 import xyz.mederi.http.SseIdleTimeoutException
 import xyz.mederi.http.SSE_IDLE_TIMEOUT
+import xyz.mederi.infrastructure.koog.InboundToolArgumentsResult
 import xyz.mederi.infrastructure.koog.JsonRecordKind
+import xyz.mederi.infrastructure.koog.prepareInboundToolArguments
 import xyz.mederi.infrastructure.koog.requireToolCallArguments
 import xyz.mederi.tools.patch.ApplyPatchProtocol
 import java.net.URI
@@ -79,6 +81,9 @@ class MederiOpenAILLMClient(
 
     private val responsesAPIPath: String = chatCompletionsPath.replace("chat/completions", "responses")
 
+    // 父类 OpenAILLMClient 的 settings 为 private，此处仅保留 baseUrl 供 store 端点探测使用。
+    private val baseUrl: String = settings.baseUrl
+
     // Custom tools are an OpenAI Responses feature, not part of the compatible-server contract.
     private val supportsCustomApplyPatch = runCatching {
         fun isOfficialOrigin(uri: URI): Boolean = uri.scheme.equals("https", ignoreCase = true) &&
@@ -87,6 +92,17 @@ class MederiOpenAILLMClient(
         val endpoint = URI(chatCompletionsPath)
         isOfficialOrigin(URI(settings.baseUrl)) &&
             (!endpoint.isAbsolute && endpoint.rawAuthority == null || isOfficialOrigin(endpoint))
+    }.getOrDefault(false)
+
+    private val isOpenCodeOrigin = runCatching {
+        fun isOpenCodeHost(uri: URI): Boolean = uri.scheme.equals("https", ignoreCase = true) &&
+            uri.host.equals("opencode.ai", ignoreCase = true) && uri.userInfo == null &&
+            (uri.port == -1 || uri.port == 443)
+        val chatEndpoint = URI(chatCompletionsPath)
+        val responsesEndpoint = URI(responsesAPIPath)
+        isOpenCodeHost(URI(settings.baseUrl)) &&
+            (!chatEndpoint.isAbsolute && chatEndpoint.rawAuthority == null || isOpenCodeHost(chatEndpoint)) &&
+            (!responsesEndpoint.isAbsolute && responsesEndpoint.rawAuthority == null || isOpenCodeHost(responsesEndpoint))
     }.getOrDefault(false)
 
     override val clientName: String = MederiOpenAILLMClient::class.java.simpleName
@@ -142,10 +158,45 @@ class MederiOpenAILLMClient(
     private fun promptCacheKey(prompt: Prompt): String? =
         prompt.id.takeIf { it.isNotBlank() }
 
+    /**
+     * 是否为 OpenAI / Azure 官方端点（移植自 opencode detectSupportsStore）。
+     *
+     * 这些端点默认按组织级日志存储未显式拒绝的请求，故显发 `store: false`；
+     * 其他严格兼容端点遇到该字段会 400，所以只命中官方端点时才发。
+     * 只看 baseUrl 的 host 子串，不依赖 provider（构造期只有 settings.baseUrl 可用）。
+     */
+    private fun detectSupportsStore(baseUrl: String): Boolean {
+        val host = runCatching { URI(baseUrl).host }.getOrNull()?.lowercase()
+            ?: baseUrl.lowercase()
+        return host.contains("api.openai.com") ||
+            host.contains(".openai.azure.com") ||
+            host.contains(".cognitiveservices.azure.com") ||
+            host.contains(".services.ai.azure.com")
+    }
+
     private fun withChatPromptCacheKey(prompt: Prompt): LLMParams =
         (prompt.params as? OpenAIChatParams)
             ?.let { p -> promptCacheKey(prompt)?.let { p.copy(promptCacheKey = it) } }
             ?: prompt.params
+
+    /**
+     * Chat 路径的端点默认参数：命中 OpenAI/Azure 官方端点且调用方未显式设置 store 时，
+     * 在 OpenAIChatParams 上补 `store = false`（显式 false 会随请求发出，null 不发）。
+     * 与 [withChatPromptCacheKey] 同点调用；非命中端点零变化，不新增 store 字段。
+     */
+    private fun withEndpointDefaults(params: LLMParams): LLMParams {
+        val chatParams = params as? OpenAIChatParams ?: return params
+        if (chatParams.store != null || !detectSupportsStore(baseUrl)) return chatParams
+        return chatParams.copy(store = false)
+    }
+
+    /** OpenCode API（Zen / Go）要求每条会话请求携带稳定的 `x-opencode-session` 请求头（值为会话 ID）。 */
+    private fun openCodeSessionHeaders(prompt: Prompt): Map<String, String> =
+        if (isOpenCodeOrigin) {
+            promptCacheKey(prompt)?.let { mapOf(OPENCODE_SESSION_HEADER to it) }.orEmpty()
+        } else {
+            emptyMap()
+        }
 
     /**
      * 最近一次流式请求的关闭诊断——`onCompletion` 写入，[xyz.mederi.koog.TurnExecutor] 断流时读取。
@@ -182,20 +233,27 @@ class MederiOpenAILLMClient(
         }
 
         val chatPrompt = sanitizePromptForChatCompletions(prompt)
-        val messages = convertPromptToMessages(chatPrompt, model)
+        val messages = convertChatMessagesWithFullReasoning(chatPrompt, model)
         val llmTools = tools.map { it.toOpenAIChatTool() }
         val toolChoice = chatPrompt.params.toolChoice?.toOpenAIToolChoice()
+        val effectiveParams = withEndpointDefaults(withChatPromptCacheKey(chatPrompt))
+        logChatReasoningParams(effectiveParams)
         val requestJson = super.serializeProviderChatRequest(
             messages = messages,
             model = model,
             tools = llmTools.takeIf { it.isNotEmpty() },
             toolChoice = toolChoice,
-            params = withChatPromptCacheKey(chatPrompt),
+            params = effectiveParams,
             stream = false
         )
         DebugLog.event("SSE", "POST $chatCompletionsPath (stream=false)")
 
-        val rawResponse = postJson(chatCompletionsPath, requestJson, "HTTP POST failed")
+        val rawResponse = postJson(
+            chatCompletionsPath,
+            requestJson,
+            "HTTP POST failed",
+            headers = openCodeSessionHeaders(prompt),
+        )
         DebugLog.data("SSE", "response length", rawResponse.length)
 
         val response = decodeReceivedJson<SanitizedChatCompletionResponse>(
@@ -216,8 +274,10 @@ class MederiOpenAILLMClient(
                     MessagePart.Tool.Call(
                         id = toolCall.id,
                         tool = toolCall.function.name,
-                        args = requireToolCallArguments(
-                            toolCall.function.arguments, tools.firstOrNull { it.name == toolCall.function.name },
+                        args = requireInboundToolCallArguments(
+                            toolCall.function.name,
+                            toolCall.function.arguments,
+                            tools.firstOrNull { it.name == toolCall.function.name },
                         )
                     )
                 )
@@ -257,15 +317,17 @@ class MederiOpenAILLMClient(
 
         // Chat Completions - SanitizedModels 解析 + 共享 SSE 管线
         val chatPrompt = sanitizePromptForChatCompletions(prompt)
-        val messages = convertPromptToMessages(chatPrompt, model)
+        val messages = convertChatMessagesWithFullReasoning(chatPrompt, model)
         val llmTools = tools.map { it.toOpenAIChatTool() }
         val toolChoice = chatPrompt.params.toolChoice?.toOpenAIToolChoice()
+        val effectiveParams = withEndpointDefaults(withChatPromptCacheKey(chatPrompt))
+        logChatReasoningParams(effectiveParams)
         val requestJson = super.serializeProviderChatRequest(
             messages = messages,
             model = model,
             tools = llmTools.takeIf { it.isNotEmpty() },
             toolChoice = toolChoice,
-            params = withChatPromptCacheKey(chatPrompt),
+            params = effectiveParams,
             stream = true
         )
         DebugLog.event("SSE", "POST $chatCompletionsPath (stream=true)")
@@ -275,6 +337,7 @@ class MederiOpenAILLMClient(
             requestBody = requestJson,
             timingLabel = "chat lines",
             logPrefix = "chat",
+            extraHeaders = { openCodeSessionHeaders(prompt) },
             stopOnEmptyData = false,
         ) { dataLines ->
             dataLines
@@ -299,7 +362,12 @@ class MederiOpenAILLMClient(
         DebugLog.event("SSE", "POST $responsesAPIPath (Responses API, stream=false)")
         DebugLog.data("SSE", "request size", requestJson.length)
 
-        val rawResponse = postJson(responsesAPIPath, requestJson, "Responses API POST failed")
+        val rawResponse = postJson(
+            responsesAPIPath,
+            requestJson,
+            "Responses API POST failed",
+            headers = openCodeSessionHeaders(prompt),
+        )
         DebugLog.data("SSE", "response length", rawResponse.length)
 
         val response = decodeReceivedJson<SanitizedResponsesAPIResponse>(
@@ -315,8 +383,9 @@ class MederiOpenAILLMClient(
                     parts.add(
                         MessagePart.Reasoning(
                             id = item.id,
-                            content = item.content.map { it.text ?: "" },
-                            summary = item.summary.map { it.text ?: "" }
+                            content = item.content.mapNotNull { it.text?.takeIf(String::isNotEmpty) },
+                            summary = item.summary.mapNotNull { it.text?.takeIf(String::isNotEmpty) },
+                            encrypted = item.encryptedContent,
                         )
                     )
                 }
@@ -344,7 +413,7 @@ class MederiOpenAILLMClient(
                             id = callId,
                             tool = name,
                             args = if (isCustom) ApplyPatchProtocol.encodeArguments(requireNotNull(item.input) { "Missing apply_patch input" })
-                                else requireToolCallArguments(item.arguments, tools.firstOrNull { it.name == name })
+                                else requireInboundToolCallArguments(name, item.arguments, tools.firstOrNull { it.name == name })
                         )
                     )
                 }
@@ -383,10 +452,11 @@ class MederiOpenAILLMClient(
                 is StreamFrame.TextComplete -> parts.add(MessagePart.Text(frame.text))
                 is StreamFrame.ReasoningComplete -> parts.add(MessagePart.Reasoning(
                     id = frame.id, content = frame.content, summary = frame.summary.orEmpty(),
+                    encrypted = frame.encrypted,
                 ))
                 is StreamFrame.ToolCallComplete -> parts.add(MessagePart.Tool.Call(
                     id = frame.id, tool = frame.name,
-                    args = requireToolCallArguments(frame.content, tools.firstOrNull { it.name == frame.name }),
+                    args = requireInboundToolCallArguments(frame.name, frame.content, tools.firstOrNull { it.name == frame.name }),
                 ))
                 is StreamFrame.End -> completed = frame
                 else -> Unit
@@ -422,6 +492,11 @@ class MederiOpenAILLMClient(
                 topP?.let { put("top_p", it) }
                 topLogprobs?.let { put("top_logprobs", it) }
                 require(background != true) { "Responses background polling is not supported" }
+            }
+            // 命中 OpenAI/Azure 官方端点且未显式设置 store 时显发 store:false，避免组织级日志存储；
+            // 其他端点零变化，不出现 store 键（严格兼容端点对未知字段可能 400）。
+            if (responsesParams?.store == null && detectSupportsStore(baseUrl)) {
+                put("store", false)
             }
             (params.schema as? LLMParams.Schema.JSON)?.let { schema ->
                 require(model.supports(schema.capability)) { "Model ${model.id} does not support schema ${schema.name}" }
@@ -565,7 +640,34 @@ class MederiOpenAILLMClient(
                                         ))
                                     })
                                 }
-                                is MessagePart.Reasoning -> {}
+                                is MessagePart.Reasoning -> {
+                                    // 无状态模式下仅回放带 encrypted_content 的 reasoning item，避免 store=false 时裸 rs_* ID 报 404
+                                    if (model.supports(LLMCapability.Thinking) && !part.encrypted.isNullOrBlank()) {
+                                        add(buildJsonObject {
+                                            put("type", "reasoning")
+                                            part.id?.takeIf { it.isNotBlank() }?.let { put("id", it) }
+                                            put("summary", buildJsonArray {
+                                                part.summary.orEmpty().forEach { text ->
+                                                    add(buildJsonObject {
+                                                        put("type", "summary_text")
+                                                        put("text", text)
+                                                    })
+                                                }
+                                            })
+                                            if (part.content.isNotEmpty()) {
+                                                put("content", buildJsonArray {
+                                                    part.content.forEach { text ->
+                                                        add(buildJsonObject {
+                                                            put("type", "reasoning_text")
+                                                            put("text", text)
+                                                        })
+                                                    }
+                                                })
+                                            }
+                                            put("encrypted_content", part.encrypted)
+                                        })
+                                    }
+                                }
                                 is MessagePart.Attachment -> {}
                             }
                         }
@@ -583,11 +685,64 @@ class MederiOpenAILLMClient(
             }
             put(key, value)
         }
+        val reasoningLog = listOfNotNull(
+            responsesParams?.reasoning?.let { "reasoning=$it" },
+            params.additionalProperties?.get("reasoning")?.let { "additional.reasoning=$it" },
+            params.additionalProperties?.get("thinking")?.let { "additional.thinking=$it" },
+            params.additionalProperties?.get("reasoning_effort")?.let { "additional.reasoning_effort=$it" },
+        )
+        DebugLog.event("SSE", "Responses request reasoning: ${reasoningLog.ifEmpty { listOf("none") }.joinToString(", ")}, additionalKeys=${params.additionalProperties?.keys.orEmpty()}")
     }.toString()
+
+    internal fun convertChatMessagesWithFullReasoning(prompt: Prompt, model: LLModel): List<OpenAIMessage> {
+        val converted = super.convertPromptToMessages(prompt, model)
+        val assistantSources = prompt.messages.filterIsInstance<Message.Assistant>()
+        var assistantIdx = 0
+        return converted.map { msg ->
+            if (msg !is OpenAIMessage.Assistant) return@map msg
+            val source = assistantSources.getOrNull(assistantIdx++) ?: return@map msg
+            val fullReasoning = source.parts
+                .filterIsInstance<MessagePart.Reasoning>()
+                .mapNotNull { part ->
+                    part.content.joinToString("").ifBlank { part.summary.orEmpty().joinToString("") }
+                        .takeIf { it.isNotBlank() }
+                }
+                .joinToString("")
+                .takeIf { it.isNotBlank() }
+            if (fullReasoning == msg.reasoningContent) msg
+            else OpenAIMessage.Assistant(
+                content = msg.content,
+                reasoningContent = fullReasoning,
+                audio = msg.audio,
+                name = msg.name,
+                refusal = msg.refusal,
+                toolCalls = msg.toolCalls,
+                annotations = msg.annotations,
+            )
+        }
+    }
+
+    private fun logChatReasoningParams(params: LLMParams) {
+        val chat = params as? OpenAIChatParams
+        val props = chat?.additionalProperties.orEmpty()
+        DebugLog.event(
+            "SSE",
+            "Chat request reasoning: reasoningEffort=${chat?.reasoningEffort}, additionalProps=$props"
+        )
+    }
 
     private fun requireResponsesCallId(id: String?, tool: String): String {
         require(!id.isNullOrBlank()) { "Missing Responses call_id for tool '$tool'" }
         return id
+    }
+
+    private fun requireInboundToolCallArguments(
+        toolName: String,
+        arguments: String?,
+        descriptor: ToolDescriptor?,
+    ): String = when (val result = prepareInboundToolArguments(toolName, arguments, descriptor)) {
+        is InboundToolArgumentsResult.Valid -> result.arguments
+        is InboundToolArgumentsResult.Invalid -> throw result.fatalException
     }
 
     private fun encodeResponsesContent(part: MessagePart): JsonElement = buildJsonObject {
@@ -655,9 +810,10 @@ class MederiOpenAILLMClient(
             extraHeaders = {
                 // 每次实际收集（包括重试）重新获取凭据；不能把首次 access token
                 // 固定在 client 的默认头里让长任务过期后仍反复发送旧值。
-                if (chatGptPlan) accessTokenProvider?.invoke()?.let {
+                val auth = if (chatGptPlan) accessTokenProvider?.invoke()?.let {
                     mapOf("Authorization" to "Bearer $it")
                 }.orEmpty() else emptyMap()
+                auth + openCodeSessionHeaders(prompt)
             },
             stopOnEmptyData = true,
         ) { dataLines ->
@@ -689,7 +845,102 @@ class MederiOpenAILLMClient(
         val completedText = mutableSetOf<Triple<Int?, Int?, Boolean>>()
         var activeTextPart: Triple<Int?, Int?, Boolean>? = null
 
+        class ReasoningState(
+            var id: String? = null,
+            var outputIndex: Int? = null,
+            val contentParts: LinkedHashMap<Int, StringBuilder> = linkedMapOf(),
+            val summaryParts: LinkedHashMap<Int, StringBuilder> = linkedMapOf(),
+            var encrypted: String? = null,
+            var emitted: Boolean = false,
+        )
+        val reasoningStates = mutableListOf<ReasoningState>()
+        val reasoningByItemId = HashMap<String, ReasoningState>()
+        val reasoningByIndex = HashMap<Int, ReasoningState>()
+        var reasoningTextDeltaCount = 0
+        var reasoningSummaryDeltaCount = 0
+        var reasoningDoneEventCount = 0
+        val observedEventTypes = LinkedHashSet<String>()
+
+        fun resolveReasoningState(itemId: String?, outputIndex: Int?): ReasoningState {
+            val existing = itemId?.let(reasoningByItemId::get)
+                ?: outputIndex?.let(reasoningByIndex::get)
+                ?: if (itemId == null && outputIndex == null) reasoningStates.lastOrNull { !it.emitted }
+                else if (outputIndex == null) reasoningStates.singleOrNull { it.id == null }
+                else null
+            val state = existing ?: ReasoningState(id = itemId, outputIndex = outputIndex).also { reasoningStates.add(it) }
+            if (state.id == null && itemId != null) state.id = itemId
+            if (state.outputIndex == null && outputIndex != null) state.outputIndex = outputIndex
+            itemId?.let { reasoningByItemId[it] = state }
+            outputIndex?.let { reasoningByIndex[it] = state }
+            return state
+        }
+
+        suspend fun emitReasoningDeltaPart(state: ReasoningState, isSummary: Boolean, partIndex: Int, delta: String) {
+            if (delta.isEmpty()) return
+            frames.tryEmitPendingText()
+            val buf = (if (isSummary) state.summaryParts else state.contentParts).getOrPut(partIndex) { StringBuilder() }
+            buf.append(delta)
+            if (isSummary) reasoningSummaryDeltaCount++ else reasoningTextDeltaCount++
+            output.emit(
+                StreamFrame.ReasoningDelta(
+                    id = state.id,
+                    text = if (isSummary) null else delta,
+                    summary = if (isSummary) delta else null,
+                    index = state.outputIndex,
+                )
+            )
+        }
+
+        suspend fun applyReasoningFinalPart(state: ReasoningState, isSummary: Boolean, partIndex: Int, finalText: String) {
+            if (finalText.isEmpty()) return
+            val buf = (if (isSummary) state.summaryParts else state.contentParts).getOrPut(partIndex) { StringBuilder() }
+            val received = buf.toString()
+            val suffix = when {
+                received.isEmpty() -> finalText
+                finalText.startsWith(received) -> finalText.substring(received.length)
+                else -> ""
+            }
+            if (suffix.isNotEmpty()) {
+                emitReasoningDeltaPart(state, isSummary, partIndex, suffix)
+            }
+        }
+
+        suspend fun flushReasoningState(state: ReasoningState) {
+            if (state.emitted) return
+            val content = state.contentParts.values.map { it.toString() }.filter { it.isNotEmpty() }
+            val summary = state.summaryParts.values.map { it.toString() }.filter { it.isNotEmpty() }
+            if (content.isNotEmpty() || summary.isNotEmpty() || !state.encrypted.isNullOrBlank()) {
+                output.emit(
+                    StreamFrame.ReasoningComplete(
+                        id = state.id,
+                        content = content,
+                        summary = summary.ifEmpty { null },
+                        encrypted = state.encrypted,
+                        index = state.outputIndex,
+                    )
+                )
+            }
+            state.emitted = true
+        }
+
+        suspend fun flushPendingReasoning() {
+            reasoningStates.forEach { if (!it.emitted) flushReasoningState(it) }
+        }
+
+        suspend fun reconcileReasoningItem(item: SanitizedResponsesOutputItem, outputIndex: Int?): ReasoningState {
+            val state = resolveReasoningState(item.id, outputIndex)
+            item.encryptedContent?.takeIf { it.isNotBlank() }?.let { state.encrypted = it }
+            item.content.forEachIndexed { idx, part ->
+                part.text?.takeIf { it.isNotEmpty() }?.let { applyReasoningFinalPart(state, isSummary = false, idx, it) }
+            }
+            item.summary.forEachIndexed { idx, part ->
+                part.text?.takeIf { it.isNotEmpty() }?.let { applyReasoningFinalPart(state, isSummary = true, idx, it) }
+            }
+            return state
+        }
+
         suspend fun emitTextPart(key: Triple<Int?, Int?, Boolean>, delta: String) {
+            flushPendingReasoning()
             if (key != activeTextPart) frames.tryEmitPendingText()
             activeTextPart = key
             if (delta.isNotEmpty()) frames.emitTextDelta(delta, key.first)
@@ -697,7 +948,7 @@ class MederiOpenAILLMClient(
 
         suspend fun emitToolFrame(frame: StreamFrame) {
             frames.tryEmitPendingText()
-            frames.tryEmitPendingReasoning()
+            flushPendingReasoning()
             output.emit(frame)
         }
 
@@ -781,10 +1032,13 @@ class MederiOpenAILLMClient(
         }
 
         events.collect { event ->
+            observedEventTypes.add(event.type)
             when (event.type) {
                 "response.output_item.added" -> {
                     val item = event.item ?: return@collect
-                    if (item.isToolCall) {
+                    if (item.type == "reasoning") {
+                        resolveReasoningState(item.id, event.outputIndex)
+                    } else if (item.isToolCall) {
                         val callId = item.requireCallId()
                         val name = item.requireToolName()
                         val index = requireNotNull(event.outputIndex) { "Missing Responses tool output index for call $callId" }
@@ -804,11 +1058,23 @@ class MederiOpenAILLMClient(
                         emitToolFrame(StreamFrame.ToolCallDelta(callId, name, args, index))
                     }
                 }
-                "response.reasoning_text.delta" -> event.delta?.takeIf { it.isNotEmpty() }?.let {
-                    frames.emitReasoningDelta(id = event.itemId, text = it, index = event.outputIndex)
+                "response.reasoning_text.delta" -> event.delta?.takeIf { it.isNotEmpty() }?.let { delta ->
+                    val state = resolveReasoningState(event.itemId, event.outputIndex)
+                    emitReasoningDeltaPart(state, isSummary = false, event.contentIndex ?: 0, delta)
                 }
-                "response.reasoning_summary_text.delta" -> event.delta?.takeIf { it.isNotEmpty() }?.let {
-                    frames.emitReasoningDelta(id = event.itemId, summary = it, index = event.outputIndex)
+                "response.reasoning_text.done" -> (event.text ?: event.delta)?.takeIf { it.isNotEmpty() }?.let { finalText ->
+                    reasoningDoneEventCount++
+                    val state = resolveReasoningState(event.itemId, event.outputIndex)
+                    applyReasoningFinalPart(state, isSummary = false, event.contentIndex ?: 0, finalText)
+                }
+                "response.reasoning_summary_text.delta" -> event.delta?.takeIf { it.isNotEmpty() }?.let { delta ->
+                    val state = resolveReasoningState(event.itemId, event.outputIndex)
+                    emitReasoningDeltaPart(state, isSummary = true, event.summaryIndex ?: event.contentIndex ?: 0, delta)
+                }
+                "response.reasoning_summary_text.done" -> (event.text ?: event.delta)?.takeIf { it.isNotEmpty() }?.let { finalSummary ->
+                    reasoningDoneEventCount++
+                    val state = resolveReasoningState(event.itemId, event.outputIndex)
+                    applyReasoningFinalPart(state, isSummary = true, event.summaryIndex ?: event.contentIndex ?: 0, finalSummary)
                 }
                 "response.output_text.delta", "response.refusal.delta",
                 "response.output_text.done", "response.refusal.done" -> {
@@ -858,12 +1124,18 @@ class MederiOpenAILLMClient(
                 }
                 "response.output_item.done" -> {
                     val item = event.item
-                    val index = indexOf(event)
-                    if (item?.isToolCall == true) {
-                        require(index != null && index in toolMetaByIndex) { "Responses tool item.done without an added item" }
-                    }
-                    if (index != null && index in toolMetaByIndex) {
-                        completeTool(index, finalItem = requireNotNull(item) { "Missing Responses tool item in output_item.done" })
+                    if (item?.type == "reasoning") {
+                        reasoningDoneEventCount++
+                        val state = reconcileReasoningItem(item, event.outputIndex)
+                        flushReasoningState(state)
+                    } else {
+                        val index = indexOf(event)
+                        if (item?.isToolCall == true) {
+                            require(index != null && index in toolMetaByIndex) { "Responses tool item.done without an added item" }
+                        }
+                        if (index != null && index in toolMetaByIndex) {
+                            completeTool(index, finalItem = requireNotNull(item) { "Missing Responses tool item in output_item.done" })
+                        }
                     }
                 }
                 "response.completed", "response.incomplete" -> {
@@ -878,6 +1150,10 @@ class MederiOpenAILLMClient(
                     }
                     val finalTools = mutableMapOf<Int, SanitizedResponsesOutputItem>()
                     for (item in response?.output.orEmpty()) {
+                        if (item.type == "reasoning") {
+                            reconcileReasoningItem(item, outputIndex = null)
+                            continue
+                        }
                         val index = toolIndex(outputIndex = null, itemId = null, item = item)
                         if (item.isToolCall || index != null) {
                             requireNotNull(index) { "Responses terminal tool item without an added item" }
@@ -887,6 +1163,7 @@ class MederiOpenAILLMClient(
                             }
                         }
                     }
+                    flushPendingReasoning()
                     toolMetaByIndex.keys.sorted().forEach { index ->
                         val finalItem = finalTools[index]
                         if (index !in completedTools && index in customInputs) {
@@ -900,6 +1177,14 @@ class MederiOpenAILLMClient(
                         response?.output?.lastOrNull { it.type == "message" }?.status
                             ?: "completed"
                     }
+                    DebugLog.event(
+                        "SSE-Frame",
+                        "responses summary: events=${observedEventTypes.joinToString(",")}, " +
+                            "reasoningTextDeltas=$reasoningTextDeltaCount, " +
+                            "reasoningSummaryDeltas=$reasoningSummaryDeltaCount, " +
+                            "reasoningDone=$reasoningDoneEventCount, " +
+                            "reasoningItems=${reasoningStates.size}, finishReason=$finishReason"
+                    )
                     frames.emitEnd(finishReason, responsesMetaInfo(response?.usage))
                 }
                 "response.failed" -> {
@@ -958,56 +1243,123 @@ class MederiOpenAILLMClient(
     }
 
     // internal 以便 MederiOpenAILLMClientTest 直接驱动流式管线
-    internal fun processStreamingFlow(response: Flow<SanitizedStreamResponse>): Flow<StreamFrame> =
-        buildStreamFrameFlow {
-            var finishReason: String? = null
-            var metaInfo: ResponseMetaInfo? = null
-            var toolCallDeltaCount = 0
-            // 工具调用 index 归一化：部分 OpenAI 兼容端点（deepseek）只在首个 delta 带 index、
-            // 后续续片省略 id 和 index。Koog 的 StreamFrameFlowBuilder 自己会合并续片
-            // （id 相同 or id 空 → appendArgumentsDelta），这里只需要把 index 兜底补上，
-            // 保证 index 序列自洽不抛 UnexpectedPartialToolCallIndex。切不可自己缓冲拆帧——
-            // 之前尝试缓冲后续片再 flush，反而把一次调用拆成 N 个空壳 Complete 帧污染消息历史。
-            var lastToolCallIndex: Int? = null
+    internal fun processStreamingFlow(response: Flow<SanitizedStreamResponse>): Flow<StreamFrame> = flow {
+        var finishReason: String? = null
+        var metaInfo: ResponseMetaInfo? = null
+        var toolCallDeltaCount = 0
+        // 工具调用 index 归一化：部分 OpenAI 兼容端点（deepseek）只在首个 delta 带 index、
+        // 后续续片省略 id 和 index。Koog 的 StreamFrameFlowBuilder 自己会合并续片
+        // （id 相同 or id 空 → appendArgumentsDelta），这里只需要把 index 兜底补上，
+        // 保证 index 序列自洽不抛 UnexpectedPartialToolCallIndex。切不可自己缓冲拆帧——
+        // 之前尝试缓冲后续片再 flush，反而把一次调用拆成 N 个空壳 Complete 帧污染消息历史。
+        var lastToolCallIndex: Int? = null
+        // 并行工具调用按 index 独立成槽累积（与 Responses 路径 toolMetaByIndex/functionInputs
+        // 同构）：Koog builder 只有一个 pending 槽，交错 index 时一边冲刷旧槽一边开新槽，
+        // 把一次调用切成多个残片 Complete。参数文本只 append 不 flush，Complete 仅在流尾
+        // 按 index 升序补发一次。注意 OpenAIStreamToolCall.index 在 Koog 1.4.0 是非空 Int，
+        // 缺省 index 的续片在反序列化时是 0——wireIndex==0 且当前槽非 0 时按续片处理
+        // （deepseek 式省略 index），其余照常按 resolvedIndex 归槽。
+        val toolMetaByIndex = LinkedHashMap<Int, Pair<String?, String?>>()
+        val argsByIndex = HashMap<Int, StringBuilder>()
+        // text/reasoning Complete 冲刷：与 Koog builder 语义对齐——本地累计本段增量，
+        // 工具帧到来或流尾才发 Complete（有 pending 才发），Delta 帧仍即时直发。
+        var pendingText: StringBuilder? = null
+        var pendingTextIndex: Int? = null
+        var pendingReasoningText: StringBuilder? = null
+        var pendingReasoningIndex: Int? = null
 
-            response.collect { chunk ->
-                chunk.choices.firstOrNull()?.let { choice ->
-                    choice.delta.content?.takeIf { it.isNotEmpty() }?.let {
-                        DebugLog.debug("SSE-Frame", "chat textDelta len=${it.length}")
-                        emitTextDelta(it, choice.index)
-                    }
-                    choice.delta.effectiveReasoning?.takeIf { it.isNotEmpty() }?.let { reasoning ->
-                        DebugLog.debug("SSE-Frame", "chat reasoningDelta len=${reasoning.length}")
-                        emitReasoningDelta(text = reasoning, index = choice.index)
-                    }
-                    choice.delta.toolCalls?.forEach { toolCall ->
-                        if (toolCall.index != null) lastToolCallIndex = toolCall.index
-                        toolCallDeltaCount++
-                        DebugLog.event(
-                            "SSE-Frame",
-                            "chat toolCallDelta #$toolCallDeltaCount: id=${toolCall.id}, " +
-                                "wireIndex=${toolCall.index}, resolvedIndex=${toolCall.index ?: lastToolCallIndex}, " +
-                                "name=${toolCall.function?.name}, argsLen=${toolCall.function?.arguments?.length ?: 0}"
-                        )
-                        emitToolCallDelta(
-                            id = toolCall.id,
-                            name = toolCall.function?.name,
-                            // Koog 会把 null 参数合成为 "{}"；空增量保留缺失状态供完整调用校验。
-                            args = toolCall.function?.arguments.orEmpty(),
-                            index = toolCall.index ?: lastToolCallIndex
-                        )
-                    }
-                    choice.finishReason?.takeIf { it.isNotBlank() }?.let {
-                        finishReason = it
-                        DebugLog.event("SSE-Frame", "chat finishReason=$it")
-                    }
-                }
-                chunk.usage?.let { metaInfo = chatMetaInfo(it, metaInfo) }
-            }
-
-            DebugLog.event("SSE-Frame", "chat emitEnd: finishReason=$finishReason, toolCallDeltas=$toolCallDeltaCount, usage=${metaInfo != null}")
-            emitEnd(finishReason, metaInfo)
+        suspend fun flushPendingText() {
+            pendingText?.let { emit(StreamFrame.TextComplete(it.toString(), pendingTextIndex)) }
+            pendingText = null
+            pendingTextIndex = null
         }
+
+        suspend fun flushPendingReasoning() {
+            pendingReasoningText?.let {
+                emit(StreamFrame.ReasoningComplete(id = null, content = listOf(it.toString()), index = pendingReasoningIndex))
+            }
+            pendingReasoningText = null
+            pendingReasoningIndex = null
+        }
+
+        response.collect { chunk ->
+            chunk.choices.firstOrNull()?.let { choice ->
+                choice.delta.content?.takeIf { it.isNotEmpty() }?.let {
+                    DebugLog.debug("SSE-Frame", "chat textDelta len=${it.length}")
+                    flushPendingReasoning()
+                    if (pendingText == null) {
+                        pendingText = StringBuilder(it)
+                        pendingTextIndex = choice.index
+                    } else {
+                        pendingText!!.append(it)
+                    }
+                    emitTextDelta(it, choice.index)
+                }
+                choice.delta.effectiveReasoning?.takeIf { it.isNotEmpty() }?.let { reasoning ->
+                    DebugLog.debug("SSE-Frame", "chat reasoningDelta len=${reasoning.length}")
+                    flushPendingText()
+                    if (pendingReasoningText == null) {
+                        pendingReasoningText = StringBuilder(reasoning)
+                        pendingReasoningIndex = choice.index
+                    } else {
+                        pendingReasoningText!!.append(reasoning)
+                    }
+                    emitReasoningDelta(text = reasoning, index = choice.index)
+                }
+                choice.delta.toolCalls?.forEach { toolCall ->
+                    val wireIndex = toolCall.index
+                    val resolvedIndex = when {
+                        wireIndex == 0 && toolMetaByIndex.isNotEmpty() && 0 !in toolMetaByIndex -> lastToolCallIndex
+                        else -> wireIndex
+                    } ?: lastToolCallIndex
+                    if (resolvedIndex != null) lastToolCallIndex = resolvedIndex
+                    toolCallDeltaCount++
+                    DebugLog.event(
+                        "SSE-Frame",
+                        "chat toolCallDelta #$toolCallDeltaCount: id=${toolCall.id}, " +
+                            "wireIndex=${toolCall.index}, resolvedIndex=$resolvedIndex, " +
+                            "name=${toolCall.function?.name}, argsLen=${toolCall.function?.arguments?.length ?: 0}"
+                    )
+                    flushPendingText()
+                    flushPendingReasoning()
+                    // Koog 会把 null 参数合成为 "{}"；空增量保留缺失状态供完整调用校验。
+                    val argsDelta = toolCall.function?.arguments.orEmpty()
+                    val cleanId = toolCall.id?.takeUnless { it.isBlank() }
+                    val cleanName = toolCall.function?.name
+                    if (resolvedIndex != null) {
+                        val slot = resolvedIndex
+                        val prev = toolMetaByIndex[slot]
+                        toolMetaByIndex[slot] = Pair(
+                            cleanId ?: prev?.first,
+                            cleanName ?: prev?.second,
+                        )
+                        argsByIndex.getOrPut(slot) { StringBuilder() }.append(argsDelta)
+                    }
+                    emitToolCallDelta(
+                        id = toolCall.id,
+                        name = toolCall.function?.name,
+                        content = argsDelta,
+                        index = resolvedIndex,
+                    )
+                }
+                choice.finishReason?.takeIf { it.isNotBlank() }?.let {
+                    finishReason = it
+                    DebugLog.event("SSE-Frame", "chat finishReason=$it")
+                }
+            }
+            chunk.usage?.let { metaInfo = chatMetaInfo(it, metaInfo) }
+        }
+
+        DebugLog.event("SSE-Frame", "chat emitEnd: finishReason=$finishReason, toolCallDeltas=$toolCallDeltaCount, usage=${metaInfo != null}")
+        // 与 builder emitEnd 冲刷顺序一致：ToolCallComplete → TextComplete → ReasoningComplete → End
+        toolMetaByIndex.keys.sorted().forEach { index ->
+            val (id, name) = toolMetaByIndex.getValue(index)
+            emit(StreamFrame.ToolCallComplete(id, name ?: "", argsByIndex[index]?.toString() ?: "{}", index))
+        }
+        flushPendingText()
+        flushPendingReasoning()
+        emitEnd(finishReason, metaInfo)
+    }
 
     // ------------------------------------------------------------------
     // 辅助（Chat / Responses 共享传输与用量清洗）
@@ -1017,12 +1369,14 @@ class MederiOpenAILLMClient(
         path: String,
         requestJson: String,
         failureLabel: String,
+        headers: Map<String, String> = emptyMap(),
     ): String = try {
         httpClient.post(
             path = path,
             requestBody = requestJson,
             requestBodyType = String::class,
-            responseType = String::class
+            responseType = String::class,
+            headers = headers,
         )
     } catch (e: CancellationException) {
         throw e
@@ -1171,4 +1525,8 @@ class MederiOpenAILLMClient(
             cacheWriteTokens?.let { put("cacheWriteTokens", it) }
         }.takeIf { it.isNotEmpty() }
     )
+
+    private companion object {
+        const val OPENCODE_SESSION_HEADER = "x-opencode-session"
+    }
 }

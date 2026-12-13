@@ -32,7 +32,7 @@ data class SanitizedChatCompletionResponse(
 
 @Serializable
 data class SanitizedChoice(
-    val finishReason: String,
+    val finishReason: String? = null,
     val index: Int,
     val message: SanitizedAssistantMessage
 )
@@ -142,6 +142,7 @@ data class SanitizedResponsesStreamEvent(
     @SerialName("item_id") val itemId: String? = null,
     @SerialName("output_index") val outputIndex: Int? = null,
     @SerialName("content_index") val contentIndex: Int? = null,
+    @SerialName("summary_index") val summaryIndex: Int? = null,
     val delta: String? = null,
     val text: String? = null,
     val refusal: String? = null,
@@ -167,7 +168,8 @@ data class SanitizedResponsesOutputItem(
     @SerialName("call_id") val callId: String? = null,
     val name: String? = null,
     val arguments: String? = null,
-    val input: String? = null
+    val input: String? = null,
+    @SerialName("encrypted_content") val encryptedContent: String? = null,
 )
 
 /**

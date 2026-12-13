@@ -10,6 +10,8 @@ import compose.icons.FeatherIcons
 import compose.icons.feathericons.Minus
 import compose.icons.feathericons.Plus
 import mederi.app.shared.generated.resources.Res
+import mederi.app.shared.generated.resources.ar_agents_assistant_only
+import mederi.app.shared.generated.resources.ar_agents_key_missing
 import mederi.app.shared.generated.resources.input_default_tag
 import mederi.app.shared.generated.resources.settings_agents_apikey_inherit
 import mederi.app.shared.generated.resources.settings_agents_apikey_label
@@ -25,13 +27,13 @@ import mederi.app.shared.generated.resources.settings_agents_inherit_reasoning
 import mederi.app.shared.generated.resources.settings_agents_model_label
 import mederi.app.shared.generated.resources.settings_agents_reasoning_label
 import mederi.app.shared.generated.resources.settings_agents_reset
-import mederi.app.shared.generated.resources.settings_panel_not_set
 import mederi.app.shared.generated.resources.settings_stepper_decrease
 import mederi.app.shared.generated.resources.settings_stepper_increase
 import mederi.app.shared.generated.resources.subagent_role_browser_brain
 import mederi.app.shared.generated.resources.subagent_role_browser_operator
 import mederi.app.shared.generated.resources.subagent_role_executor
 import mederi.app.shared.generated.resources.subagent_role_researcher
+import mederi.app.shared.generated.resources.subagent_role_worker
 import org.jetbrains.compose.resources.stringResource
 import xyz.mederi.core.contract.models.API_KEY_ROTATION_ID
 import xyz.mederi.core.contract.models.ModelOption
@@ -65,7 +67,7 @@ internal fun ArAgentSettings(
                     )
                 }
                 Text(count.toString(), color = LocalArColors.current.textPrimary)
-                if (count < 32) {
+                if (count < 16) {
                     ArIconButton(
                         icon = FeatherIcons.Plus,
                         onClick = { onCommand(ArSettingsCommand.SetAgentConcurrency(count + 1)) },
@@ -92,9 +94,16 @@ internal fun ArAgentSettings(
             val roleName = when (agent.role) {
                 "EXECUTOR" -> stringResource(Res.string.subagent_role_executor)
                 "RESEARCHER" -> stringResource(Res.string.subagent_role_researcher)
+                "WORKER" -> stringResource(Res.string.subagent_role_worker)
                 "BROWSER_OPERATOR" -> stringResource(Res.string.subagent_role_browser_operator)
                 "BROWSER_BRAIN" -> stringResource(Res.string.subagent_role_browser_brain)
                 else -> agent.displayName
+            }
+            // WORKER 仅用于助理模式执行任务（工作模式不启动），描述固定为助理模式说明而非 core 元数据
+            val roleDescription = if (agent.role == "WORKER") {
+                stringResource(Res.string.ar_agents_assistant_only)
+            } else {
+                agent.description.takeIf(String::isNotBlank)
             }
             ArSettingsGroup(roleName) {
                 ArSettingsRow(
@@ -102,7 +111,7 @@ internal fun ArAgentSettings(
                     description = if (agent.modelId == null && parentModel != null) {
                         stringResource(Res.string.settings_agents_effective_desc, parentModel.name)
                     } else {
-                        agent.description.takeIf(String::isNotBlank)
+                        roleDescription
                     },
                 ) {
                     ArSettingChoiceMenu(
@@ -135,7 +144,7 @@ internal fun ArAgentSettings(
                         }
                     }
                     ArSettingsRow(stringResource(Res.string.settings_agents_apikey_label)) {
-                        ArSettingChoiceMenu(agent.apiKeyId, keyChoices, stringResource(Res.string.settings_panel_not_set)) {
+                        ArSettingChoiceMenu(agent.apiKeyId, keyChoices, agent.apiKeyId?.let { stringResource(Res.string.ar_agents_key_missing, it) }) {
                             onCommand(ArSettingsCommand.SetAgent(agent.role, agent.withConfig(apiKeyId = it)))
                         }
                     }

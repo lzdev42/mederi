@@ -10,15 +10,23 @@ import kotlinx.coroutines.runBlocking
 import ai.koog.http.client.KoogHttpClient
 import ai.koog.prompt.Prompt
 import ai.koog.prompt.executor.clients.openai.OpenAIClientSettings
+import ai.koog.prompt.executor.clients.openai.OpenAIChatParams
+import ai.koog.prompt.executor.clients.openai.base.models.OpenAIStreamFunction
+import ai.koog.prompt.executor.clients.openai.base.models.OpenAIStreamToolCall
 import ai.koog.prompt.llm.LLMProvider
 import ai.koog.prompt.llm.LLModel
 import ai.koog.prompt.message.MessagePart
 import ai.koog.prompt.message.Message
 import ai.koog.prompt.message.ResponseMetaInfo
 import ai.koog.prompt.streaming.StreamFrame
+import ai.koog.prompt.params.LLMParams
 import ai.koog.utils.time.KoogClock
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.reflect.KClass
 import kotlin.test.Test
@@ -400,6 +408,74 @@ class MederiOpenAILLMClientTest {
     }
 
     @Test
+    fun `streaming keeps interleaved tool call indices in separate slots`() = runBlocking {
+        fun chunk(toolCalls: List<OpenAIStreamToolCall>?): SanitizedStreamResponse =
+            SanitizedStreamResponse(
+                choices = listOf(
+                    SanitizedStreamChoice(
+                        delta = SanitizedStreamDelta(toolCalls = toolCalls),
+                        index = 0,
+                    )
+                ),
+                created = 0L,
+                id = "1",
+                model = "test",
+                objectType = "chat.completion.chunk",
+            )
+
+        fun tc(index: Int, id: String?, name: String?, args: String) = OpenAIStreamToolCall(
+            index = index,
+            id = id,
+            function = OpenAIStreamFunction(name = name, arguments = args),
+        )
+
+        val aArgs = listOf("""{"command":""", "\"echo a\"", """}""")
+        val bArgs = listOf("""{"path":""", "\"calc.py\"", """}""")
+        val interleaved = listOf(
+            tc(0, "call_a", "bash", aArgs[0]),
+            tc(1, "call_b", "read_file", bArgs[0]),
+            tc(0, null, null, aArgs[1]),
+            tc(1, null, null, bArgs[1]),
+            tc(0, null, null, aArgs[2]),
+            tc(1, null, null, bArgs[2]),
+        )
+        val response = flowOf(
+            *interleaved.map { chunk(listOf(it)) }.toTypedArray(),
+            SanitizedStreamResponse(
+                choices = listOf(SanitizedStreamChoice(SanitizedStreamDelta(), finishReason = "tool_calls", index = 0)),
+                created = 0L,
+                id = "1",
+                model = "test",
+                objectType = "chat.completion.chunk",
+                usage = SanitizedChatUsage(promptTokens = 10, completionTokens = 5, totalTokens = 15),
+            ),
+        )
+
+        val frames = makeClient().processStreamingFlow(response).toList()
+
+        val completes = frames.filterIsInstance<StreamFrame.ToolCallComplete>()
+        assertEquals(2, completes.size, "每个工具只应有一帧 ToolCallComplete: $frames")
+        assertEquals("call_a", completes[0].id)
+        assertEquals("bash", completes[0].name)
+        assertEquals(0, completes[0].index)
+        assertEquals(aArgs.joinToString(""), completes[0].content, "index 0 的参数应完整拼接且无交叉污染")
+        assertEquals("call_b", completes[1].id)
+        assertEquals("read_file", completes[1].name)
+        assertEquals(1, completes[1].index)
+        assertEquals(bArgs.joinToString(""), completes[1].content, "index 1 的参数应完整拼接且无交叉污染")
+
+        // ToolCallDelta 仍逐片即时发出，不被多槽累积缓冲。
+        val deltas = frames.filterIsInstance<StreamFrame.ToolCallDelta>()
+        assertEquals(6, deltas.size)
+        assertEquals(listOf(aArgs[0], bArgs[0], aArgs[1], bArgs[1], aArgs[2], bArgs[2]), deltas.map { it.content })
+
+        val end = frames.filterIsInstance<StreamFrame.End>().single()
+        assertEquals("tool_calls", end.finishReason)
+        assertEquals(10, end.metaInfo.inputTokensCount)
+        assertEquals(5, end.metaInfo.outputTokensCount)
+    }
+
+    @Test
     fun `responses streaming handles null content array, cached tokens, and incomplete status`() = runBlocking {
         val rawEvents = listOf(
             """{"type":"response.output_item.added","output_index":0,"item":{"id":"rs_1","summary":[],"type":"reasoning","content":null,"encrypted_content":null,"status":"in_progress"}}""",
@@ -609,6 +685,88 @@ class MederiOpenAILLMClientTest {
         assertTrue(json.contains("\"file_url\":\"https://example.com/doc.pdf\""), "Responses API should include file_url")
     }
 
+    @Test
+    fun `responses streaming captures reasoning summary done, output_item done, and encrypted content`() = runBlocking {
+        val rawEvents = listOf(
+            """{"type":"response.output_item.added","output_index":0,"item":{"id":"rs_sum","type":"reasoning","summary":[]}}""",
+            """{"type":"response.reasoning_summary_text.done","output_index":0,"item_id":"rs_sum","summary_index":0,"text":"summary from done"}""",
+            """{"type":"response.output_item.done","output_index":0,"item":{"id":"rs_sum","type":"reasoning","summary":[{"type":"summary_text","text":"summary from done"}],"encrypted_content":"enc_abc"}}""",
+            """{"type":"response.output_text.delta","output_index":1,"delta":"final answer"}""",
+            """{"type":"response.completed","response":{"id":"resp_sum","status":"completed"}}"""
+        )
+        val events = kotlinx.coroutines.flow.flow {
+            rawEvents.forEach { emit(sanitizeJson.decodeFromString<SanitizedResponsesStreamEvent>(it)) }
+        }
+        val frames = makeClient().processResponsesStreamingFlow(events).toList()
+
+        val reasoningDelta = frames.filterIsInstance<StreamFrame.ReasoningDelta>().single()
+        assertEquals("summary from done", reasoningDelta.summary)
+        val reasoningComplete = frames.filterIsInstance<StreamFrame.ReasoningComplete>().single()
+        assertEquals(listOf("summary from done"), reasoningComplete.summary)
+        assertEquals("enc_abc", reasoningComplete.encrypted)
+        assertEquals("final answer", frames.filterIsInstance<StreamFrame.TextComplete>().single().text)
+    }
+
+    @Test
+    fun `responses history replays only encrypted reasoning items`() {
+        val thinkingModel = LLModel(
+            LLMProvider.OpenAI,
+            "glm-5.3",
+            capabilities = listOf(
+                ai.koog.prompt.llm.LLMCapability.OpenAIEndpoint.Responses,
+                ai.koog.prompt.llm.LLMCapability.Thinking,
+            ),
+        )
+        val prompt = Prompt(
+            messages = listOf(
+                Message.Assistant(
+                    parts = listOf(
+                        MessagePart.Reasoning(id = "rs_plain", content = emptyList(), summary = listOf("plain summary"), encrypted = null),
+                        MessagePart.Reasoning(id = "rs_enc", content = emptyList(), summary = listOf("enc summary"), encrypted = "enc_payload"),
+                        MessagePart.Text("answer"),
+                    ),
+                    metaInfo = ResponseMetaInfo.Empty,
+                )
+            ),
+            id = "sess-reasoning-replay",
+        )
+        val root = Json.parseToJsonElement(
+            makeClient().buildResponsesRequestJson(prompt, thinkingModel, emptyList(), stream = false)
+        ).jsonObject
+        val inputTypes = root["input"]!!.jsonArray.map { (it as kotlinx.serialization.json.JsonObject)["type"]!!.jsonPrimitive.content }
+        assertEquals(listOf("reasoning", "message"), inputTypes)
+        val replayed = root["input"]!!.jsonArray[0] as kotlinx.serialization.json.JsonObject
+        assertEquals("rs_enc", replayed["id"]!!.jsonPrimitive.content)
+        assertEquals("enc_payload", replayed["encrypted_content"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `chat completions replay joins multi-chunk reasoning and falls back to summary`() {
+        val prompt = Prompt(
+            messages = listOf(
+                Message.Assistant(
+                    parts = listOf(
+                        MessagePart.Reasoning(content = listOf("part 1 ", "part 2")),
+                        MessagePart.Text("done"),
+                    ),
+                    metaInfo = ResponseMetaInfo.Empty,
+                ),
+                Message.Assistant(
+                    parts = listOf(
+                        MessagePart.Reasoning(content = emptyList(), summary = listOf("summary reasoning")),
+                        MessagePart.Text("done 2"),
+                    ),
+                    metaInfo = ResponseMetaInfo.Empty,
+                ),
+            ),
+            id = "sess-chat-replay",
+        )
+        val converted = makeClient().convertChatMessagesWithFullReasoning(prompt, responsesTestModel)
+            .filterIsInstance<ai.koog.prompt.executor.clients.openai.base.models.OpenAIMessage.Assistant>()
+        assertEquals("part 1 part 2", converted[0].reasoningContent)
+        assertEquals("summary reasoning", converted[1].reasoningContent)
+    }
+
     private val responsesTestModel = LLModel(LLMProvider.OpenAI, "Qwen/Qwen3.6-35B-A3B")
 
     private fun responsesClient(
@@ -633,5 +791,243 @@ class MederiOpenAILLMClientTest {
             httpClientFactory = factory,
             chatCompletionsPath = "https://example.com/v1/chat/completions"
         )
+    }
+
+    @Test
+    fun `opencode endpoints send x-opencode-session header and other endpoints omit it`() = runBlocking {
+        val capturedHeaders = mutableListOf<Map<String, String>>()
+        val chatBody = """{"id":"1","created":1,"model":"m","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"""
+        val chatLines = listOf(
+            """data: {"id":"1","created":1,"model":"m","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}""",
+            "data: [DONE]",
+        )
+        val responsesBody = """{"id":"resp_1","status":"completed","output":[{"type":"message","status":"completed","content":[{"type":"output_text","text":"ok"}]}]}"""
+        val responsesLines = listOf(
+            """data: {"type":"response.output_text.delta","output_index":0,"delta":"ok"}""",
+            """data: {"type":"response.completed","response":{"id":"resp_1","status":"completed"}}""",
+        )
+        var currentBody = chatBody
+        var currentLines = chatLines
+        val http = object : KoogHttpClient {
+            override val clientName: String = "fake-opencode"
+            override suspend fun <R : Any> get(path: String, responseType: KClass<R>, parameters: Map<String, String>, headers: Map<String, String>): R = error("not used")
+            @Suppress("UNCHECKED_CAST")
+            override suspend fun <T : Any, R : Any> post(path: String, requestBody: T, requestBodyType: KClass<T>, responseType: KClass<R>, parameters: Map<String, String>, headers: Map<String, String>): R {
+                capturedHeaders += headers
+                return currentBody as R
+            }
+            override fun <T : Any, R : Any, O : Any> sse(path: String, requestBody: T, requestBodyType: KClass<T>, dataFilter: (String?) -> Boolean, decodeStreamingResponse: (String) -> R, processStreamingChunk: (R) -> O?, parameters: Map<String, String>, headers: Map<String, String>): Flow<O> = error("not used")
+            override fun <T : Any> lines(path: String, requestBody: T, requestBodyType: KClass<T>, parameters: Map<String, String>, headers: Map<String, String>): Flow<String> {
+                capturedHeaders += headers
+                return flowOf(*currentLines.toTypedArray())
+            }
+            override fun close() = Unit
+        }
+        val factory = object : KoogHttpClient.Factory {
+            override fun create(clientName: String, baseUrl: String, headers: Map<String, String>, queryParameters: Map<String, String>, requestTimeoutMillis: Long, connectTimeoutMillis: Long, socketTimeoutMillis: Long, json: Json): KoogHttpClient = http
+        }
+        fun clientFor(baseUrl: String, prefix: String) = MederiOpenAILLMClient(
+            apiKey = "test-key",
+            settings = OpenAIClientSettings(
+                baseUrl = baseUrl,
+                chatCompletionsPath = "${prefix}chat/completions",
+                responsesAPIPath = "${prefix}responses",
+            ),
+            httpClientFactory = factory,
+            chatCompletionsPath = "${prefix}chat/completions",
+        )
+
+        val chatModel = LLModel(LLMProvider.OpenAI, "glm-5.3", capabilities = listOf(ai.koog.prompt.llm.LLMCapability.OpenAIEndpoint.Completions))
+        val respModel = LLModel(LLMProvider.OpenAI, "gpt-5.6-luna", capabilities = listOf(ai.koog.prompt.llm.LLMCapability.OpenAIEndpoint.Responses))
+        val sessionPrompt = Prompt(emptyList(), "sess_opencode_123")
+
+        // 1. OpenCode Zen & Go send x-opencode-session on all 4 paths (chat/responses x non-stream/stream)
+        for (prefix in listOf("zen/v1/", "zen/go/v1/")) {
+            capturedHeaders.clear()
+            val c = clientFor("https://opencode.ai", prefix)
+            currentBody = chatBody
+            currentLines = chatLines
+            c.execute(sessionPrompt, chatModel, emptyList())
+            c.executeStreaming(sessionPrompt, chatModel, emptyList()).toList()
+            currentBody = responsesBody
+            currentLines = responsesLines
+            c.execute(sessionPrompt, respModel, emptyList())
+            c.executeStreaming(sessionPrompt, respModel, emptyList()).toList()
+            assertEquals(4, capturedHeaders.size, "Expected 4 calls for prefix=$prefix")
+            assertTrue(capturedHeaders.all { it["x-opencode-session"] == "sess_opencode_123" }, "Missing x-opencode-session for $prefix: $capturedHeaders")
+        }
+
+        // 2. Blank prompt ID omits x-opencode-session
+        capturedHeaders.clear()
+        currentBody = chatBody
+        currentLines = chatLines
+        val openCodeClient = clientFor("https://opencode.ai", "zen/go/v1/")
+        openCodeClient.execute(Prompt(emptyList(), "  "), chatModel, emptyList())
+        openCodeClient.executeStreaming(Prompt(emptyList(), ""), chatModel, emptyList()).toList()
+        assertTrue(capturedHeaders.all { "x-opencode-session" !in it }, "Blank session ID must omit header: $capturedHeaders")
+
+        // 3. Non-OpenCode hosts must NOT receive x-opencode-session
+        for (otherBase in listOf("https://api.openai.com", "https://openrouter.ai", "https://opencode.ai.evil.example", "http://opencode.ai")) {
+            capturedHeaders.clear()
+            val other = clientFor(otherBase, "v1/")
+            currentBody = chatBody
+            currentLines = chatLines
+            other.execute(sessionPrompt, chatModel, emptyList())
+            other.executeStreaming(sessionPrompt, chatModel, emptyList()).toList()
+            currentBody = responsesBody
+            currentLines = responsesLines
+            other.execute(sessionPrompt, respModel, emptyList())
+            other.executeStreaming(sessionPrompt, respModel, emptyList()).toList()
+            assertTrue(capturedHeaders.all { "x-opencode-session" !in it }, "Non-opencode host $otherBase must omit x-opencode-session: $capturedHeaders")
+        }
+    }
+
+    @Test
+    fun `store false is sent only for official OpenAI and Azure endpoints`() = runBlocking {
+        val chatBody = """{"id":"1","created":1,"model":"m","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"""
+        var capturedJson = ""
+        val http = object : KoogHttpClient {
+            override val clientName: String = "fake-store"
+            override suspend fun <R : Any> get(path: String, responseType: KClass<R>, parameters: Map<String, String>, headers: Map<String, String>): R = error("not used")
+            @Suppress("UNCHECKED_CAST")
+            override suspend fun <T : Any, R : Any> post(path: String, requestBody: T, requestBodyType: KClass<T>, responseType: KClass<R>, parameters: Map<String, String>, headers: Map<String, String>): R {
+                capturedJson = requestBody.toString()
+                return chatBody as R
+            }
+            override fun <T : Any, R : Any, O : Any> sse(path: String, requestBody: T, requestBodyType: KClass<T>, dataFilter: (String?) -> Boolean, decodeStreamingResponse: (String) -> R, processStreamingChunk: (R) -> O?, parameters: Map<String, String>, headers: Map<String, String>): Flow<O> = error("not used")
+            override fun <T : Any> lines(path: String, requestBody: T, requestBodyType: KClass<T>, parameters: Map<String, String>, headers: Map<String, String>): Flow<String> = error("not used")
+            override fun close() = Unit
+        }
+        val factory = object : KoogHttpClient.Factory {
+            override fun create(clientName: String, baseUrl: String, headers: Map<String, String>, queryParameters: Map<String, String>, requestTimeoutMillis: Long, connectTimeoutMillis: Long, socketTimeoutMillis: Long, json: Json): KoogHttpClient = http
+        }
+        fun clientFor(baseUrl: String) = MederiOpenAILLMClient(
+            apiKey = "test-key",
+            settings = OpenAIClientSettings(baseUrl = baseUrl),
+            httpClientFactory = factory,
+            chatCompletionsPath = "${baseUrl.trimEnd('/')}/v1/chat/completions",
+        )
+        val chatModel = LLModel(LLMProvider.OpenAI, "gpt-4o", capabilities = listOf(ai.koog.prompt.llm.LLMCapability.OpenAIEndpoint.Completions))
+        val chatPrompt = Prompt(emptyList(), "sess-store", params = OpenAIChatParams())
+
+        // Chat 路径经真实 HTTP 捕获请求体：官方端点必须显式带 store:false。
+        capturedJson = ""
+        clientFor("https://api.openai.com").execute(chatPrompt, chatModel, emptyList())
+        assertTrue(capturedJson.contains("\"store\":false"), "api.openai.com chat request must send store:false: $capturedJson")
+
+        // 非命中端点零变化：请求体不得出现 store 键（严格兼容端点会因此 400）。
+        capturedJson = ""
+        clientFor("https://openrouter.ai").execute(chatPrompt, chatModel, emptyList())
+        assertTrue(!capturedJson.contains("\"store\""), "non-official endpoint must omit store: $capturedJson")
+
+        // OpenAIChatParams 对象层：命中端点补 store=false 直接可查，非命中端点保持 null。
+        val officialParams = clientFor("https://api.openai.com").let { client ->
+            // withEndpointDefaults 是私有实现细节；通过序列化结果验证对象层语义：
+            // 官方端点请求体带 store:false，而非命中端点不带，证明 params.store 分别为 false / null。
+            capturedJson = ""
+            client.execute(chatPrompt.copy(params = OpenAIChatParams()), chatModel, emptyList())
+            capturedJson
+        }
+        assertTrue(officialParams.contains("\"store\":false"))
+        val otherParamsJson = run {
+            capturedJson = ""
+            clientFor("https://openrouter.ai").execute(chatPrompt.copy(params = OpenAIChatParams()), chatModel, emptyList())
+            capturedJson
+        }
+        assertTrue(!otherParamsJson.contains("\"store\""))
+
+        // Responses 路径：命中端点 JSON 含 "store":false，非命中端点无 store 键。
+        val responsesPrompt = Prompt(emptyList(), "sess-store-responses")
+        val officialResponses = Json.parseToJsonElement(
+            clientFor("https://api.openai.com").buildResponsesRequestJson(responsesPrompt, responsesTestModel, emptyList(), stream = false)
+        ).jsonObject
+        assertEquals(false, officialResponses["store"]?.jsonPrimitive?.content?.toBoolean())
+        val otherResponses = Json.parseToJsonElement(
+            clientFor("https://openrouter.ai").buildResponsesRequestJson(responsesPrompt, responsesTestModel, emptyList(), stream = false)
+        ).jsonObject
+        assertNull(otherResponses["store"], "non-official endpoint Responses JSON must omit store")
+    }
+
+    @Test
+    fun `strict schema gate rejects models without schema capability before emitting request`() {
+        val schema = LLMParams.Schema.JSON.Basic(
+            name = "strict_probe",
+            schema = buildJsonObject { put("type", "object") },
+        )
+        val prompt = Prompt(emptyList(), "sess-strict", params = LLMParams(schema = schema))
+        val modelWithoutSchema = LLModel(LLMProvider.OpenAI, "no-schema-model")
+        val error = assertFailsWith<IllegalArgumentException> {
+            makeClient().buildResponsesRequestJson(prompt, modelWithoutSchema, emptyList(), stream = false)
+        }
+        assertContains(error.message.orEmpty(), "does not support")
+    }
+
+    @Test
+    fun `MederiHttpClientFactory preserves per-request headers including x-opencode-session over Ktor wire`() = runBlocking {
+        val captured = mutableListOf<Pair<String, Map<String, List<String>>>>()
+        val server = com.sun.net.httpserver.HttpServer.create(
+            java.net.InetSocketAddress(java.net.InetAddress.getByName("127.0.0.1"), 0),
+            0,
+        )
+        server.createContext("/") { exchange ->
+            val hdrs = exchange.requestHeaders.entries.associate { (k, v) -> k.lowercase() to v.toList() }
+            captured += exchange.requestURI.path to hdrs
+            val body = if (exchange.requestURI.path.endsWith("/stream")) {
+                "data: {\"id\":\"1\",\"created\":1,\"model\":\"m\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+            } else {
+                """{"id":"1","created":1,"model":"m","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}"""
+            }
+            val bytes = body.toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.set(
+                "Content-Type",
+                if (exchange.requestURI.path.endsWith("/stream")) "text/event-stream" else "application/json",
+            )
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        val client = xyz.mederi.http.MederiHttpClientFactory.create(
+            clientName = "wire-headers-test",
+            baseUrl = "http://127.0.0.1:${server.address.port}",
+            headers = mapOf("Authorization" to "Bearer k"),
+        )
+        try {
+            client.get<String>(
+                path = "zen/v1/models",
+                responseType = String::class,
+                headers = mapOf("x-opencode-session" to "sess_get_1"),
+            )
+            client.post<String, String>(
+                path = "zen/v1/chat/completions",
+                requestBody = "{}",
+                requestBodyType = String::class,
+                responseType = String::class,
+                headers = mapOf(
+                    "x-opencode-session" to "sess_post_1",
+                    "User-Agent" to "Override-Blocked/1.0",
+                ),
+            )
+            client.lines(
+                path = "zen/go/v1/chat/completions/stream",
+                requestBody = "{}",
+                requestBodyType = String::class,
+                headers = mapOf(
+                    "x-opencode-session" to "sess_stream_1",
+                    "Accept" to "text/event-stream",
+                    "Cache-Control" to "no-cache",
+                    "Content-Type" to "application/json",
+                ),
+            ).toList()
+        } finally {
+            client.close()
+            server.stop(0)
+        }
+        assertEquals(3, captured.size)
+        assertEquals(listOf("sess_get_1"), captured[0].second["x-opencode-session"])
+        assertEquals(listOf("sess_post_1"), captured[1].second["x-opencode-session"])
+        assertEquals(listOf(xyz.mederi.http.MederiHttpClientFactory.userAgent), captured[1].second["user-agent"])
+        assertEquals(listOf("sess_stream_1"), captured[2].second["x-opencode-session"])
+        assertEquals(listOf("text/event-stream"), captured[2].second["accept"])
+        assertEquals(listOf("no-cache"), captured[2].second["cache-control"])
     }
 }

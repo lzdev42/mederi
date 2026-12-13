@@ -48,12 +48,7 @@ JBR 由 `actions/setup-java` 下载，查询版本时使用 GitHub Actions 自�
 macOS 应用和镜像卷显示为 `Mederi`，bundle identifier 为 `xyz.mederi`。脚本在 Linux 和 Windows 上生成绿色版。
 绿色版表示解压即用，不表示用户数据存进程序目录：默认数据仍在 `~/.mederi`。
 
-打包脚本每次打包时自动拉取并解压最新版标准 Obscura（Stealth 浏览器可执行文件 `obscura` 及配套 worker）：
-- Desktop：macOS 部署于 `Contents/Resources/`（带 ad-hoc 签名），Linux/Windows 部署于 `resources/`；
-- Server：完整版与 API 版均部署于各自根目录下的 `resources/`。
-测试与离线打包可通过 `--skip-obscura` 跳过下载。
-
-运行时解析（零设置面）：发布包固定目录（macOS `.app` Contents/Resources、桌面/服务端 `resources/`）→ PATH 开发兜底；落空即不注册 obscura 后端，browser 工具缺席。运行时永远 `mcp --stealth --allow-private-network`（关闭 SSRF 拦截，兼容本机代理 fake-ip DNS），不可配。
+发布包不再下载或内置 Obscura 浏览器二进制，也不对其做签名。运行时仍按固定目录（macOS `.app` Contents/Resources、桌面/服务端 `resources/`）→ PATH 解析：从发布包启动时通常落空，不注册 obscura 后端，browser 工具缺席；开发机 PATH 上有 `obscura` 时仍可用。
 
 ## 启动
 

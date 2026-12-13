@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -40,6 +41,7 @@ import compose.icons.feathericons.ChevronRight
 import compose.icons.feathericons.File
 import compose.icons.feathericons.Minimize2
 import compose.icons.feathericons.Play
+import compose.icons.feathericons.Settings
 import compose.icons.feathericons.Square
 import compose.icons.feathericons.Trash2
 import compose.icons.feathericons.X
@@ -48,6 +50,7 @@ import mederi.app.shared.generated.resources.ar_overview_auto_compact_threshold
 import mederi.app.shared.generated.resources.ar_overview_bg_tasks_count
 import mederi.app.shared.generated.resources.ar_overview_bg_tasks_title
 import mederi.app.shared.generated.resources.ar_overview_cache_hit
+import mederi.app.shared.generated.resources.ar_overview_subagent_configure
 import mederi.app.shared.generated.resources.ar_overview_cancel_job
 import mederi.app.shared.generated.resources.ar_overview_compact
 import mederi.app.shared.generated.resources.ar_overview_context_title
@@ -105,7 +108,8 @@ fun ArSessionOverviewPane(
     cacheHitSummary: String? = null,
     outputTokensSummary: String? = null,
     bgTasks: List<ArBgTaskItem>,
-    plans: List<ArPlanOverviewItem>,
+    /** 已退役（会话概览不再展示计划区）；保留兼容既有调用，计划统一在项目面板展示。 */
+    plans: List<ArPlanOverviewItem> = emptyList(),
     documents: List<ArDocumentItem>,
     todos: List<ArTodoItem>,
     mcps: List<ArMcpItem>,
@@ -116,6 +120,7 @@ fun ArSessionOverviewPane(
     onToggleRow: (String) -> Unit,
     onChangeThreshold: (Int) -> Unit,
     onOpenCompact: () -> Unit,
+    isCompacting: Boolean = false,
     onToggleMcp: (Int) -> Unit,
     onRemoveSkill: (Int) -> Unit,
     onToggleRaw: (Int) -> Unit,
@@ -125,13 +130,21 @@ fun ArSessionOverviewPane(
     onCollapse: () -> Unit,
     modifier: Modifier = Modifier,
     containerColor: Color = Color.Transparent,
+    /** 以下四个计划回调已随会话概览计划区删除，保留默认空实现仅为兼容既有调用。 */
     onOpenPlan: (ArPlanOverviewItem) -> Unit = {},
+    onOpenPlanDetail: (ArPlanOverviewItem) -> Unit = {},
     onOpenSpec: (ArPlanOverviewItem, Int, String) -> Unit = { _, _, _ -> },
     onOpenReport: (ArPlanOverviewItem) -> Unit = {},
+    onOpenAgentJob: (String) -> Unit = {},
+    onConfigureSubagents: () -> Unit = {},
 ) {
     val colors = LocalArColors.current
 
-    val pct = if (maxTokens > 0) ((usedTokens * 100) / maxTokens).toInt() else 0
+    // -1 = 缺数据占位：不把未到达的 token 统计伪装成 "0k / 0%"，统一渲染 "-"
+    val hasTokenData = usedTokens >= 0 && maxTokens > 0
+    val pct = if (hasTokenData) ((usedTokens * 100) / maxTokens).toInt() else null
+    val tokenSummary = if (hasTokenData) "${usedTokens / 1000}k / $pct%" else "-"
+    val tokenDetail = if (hasTokenData) "${usedTokens / 1000}k / ${maxTokens / 1000}k tokens" else "-"
     val runningAgents = agentJobs.count { it.status == ArAgentStatus.RUNNING }
     val runningBg = bgTasks.count { it.status == "running" }
     val enabledMcps = mcps.count { it.enabled }
@@ -175,7 +188,7 @@ fun ArSessionOverviewPane(
                     onToggle = { onToggleRow("context") },
                     summaryContent = {
                         Text(
-                            text = "${usedTokens / 1000}k / $pct%",
+                            text = tokenSummary,
                             fontSize = 11.sp,
                             color = colors.textSecondary
                         )
@@ -188,7 +201,7 @@ fun ArSessionOverviewPane(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "${usedTokens / 1000}k / ${maxTokens / 1000}k tokens",
+                                text = tokenDetail,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = colors.textPrimary
@@ -197,18 +210,23 @@ fun ArSessionOverviewPane(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(colors.bgHover)
-                                    .clickable(onClick = onOpenCompact)
+                                    .clickable(enabled = !isCompacting, onClick = onOpenCompact)
+                                    .testTag("ar-overview-compact")
                                     .padding(horizontal = 7.dp, vertical = 3.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
                                     imageVector = FeatherIcons.Minimize2,
                                     contentDescription = null,
-                                    tint = colors.accentStrong,
+                                    tint = if (isCompacting) colors.textMuted else colors.accentStrong,
                                     modifier = Modifier.size(11.dp)
                                 )
                                 Spacer(modifier = Modifier.width(3.dp))
-                                Text(text = stringResource(Res.string.ar_overview_compact), fontSize = 10.5.sp, color = colors.accentStrong)
+                                Text(
+                                    text = stringResource(Res.string.ar_overview_compact),
+                                    fontSize = 10.5.sp,
+                                    color = if (isCompacting) colors.textMuted else colors.accentStrong,
+                                )
                             }
                         }
 
@@ -222,7 +240,7 @@ fun ArSessionOverviewPane(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .fillMaxWidth(pct.coerceIn(0, 100) / 100f)
+                                    .fillMaxWidth((pct?.coerceIn(0, 100) ?: 0) / 100f)
                                     .height(5.dp)
                                     .background(colors.accent)
                             )
@@ -321,6 +339,14 @@ fun ArSessionOverviewPane(
                     title = stringResource(Res.string.ar_overview_subagent_title),
                     isExpanded = expandedRowId == "subagent",
                     onToggle = { onToggleRow("subagent") },
+                    headActionContent = {
+                        ArIconButton(
+                            icon = FeatherIcons.Settings,
+                            onClick = onConfigureSubagents,
+                            contentDescription = stringResource(Res.string.ar_overview_subagent_configure),
+                            size = 20.dp
+                        )
+                    },
                     summaryContent = {
                         Text(
                             text = stringResource(Res.string.ar_overview_subagent_running, runningAgents),
@@ -336,6 +362,7 @@ fun ArSessionOverviewPane(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(colors.bgSubtle)
+                                    .clickable { onOpenAgentJob(job.id) }
                                     .padding(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -412,19 +439,6 @@ fun ArSessionOverviewPane(
                         }
                     }
                 }
-            }
-
-            // 5. 计划与子任务
-            item {
-                ArOverviewPlans(
-                    sessionId = session?.id,
-                    plans = plans,
-                    isExpanded = expandedRowId == "plans",
-                    onToggle = { onToggleRow("plans") },
-                    onOpenPlan = onOpenPlan,
-                    onOpenSpec = onOpenSpec,
-                    onOpenReport = onOpenReport,
-                )
             }
 
             // 6. 会话文档

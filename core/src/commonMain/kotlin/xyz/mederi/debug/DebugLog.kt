@@ -1,6 +1,7 @@
 package xyz.mederi.debug
 
 import xyz.mederi.config.MederiIdentity
+import java.io.File
 
 /**
  * 统一调试日志工具：总开关 + 分级（DEBUG/INFO/ERROR）+ 调用点位置。
@@ -41,6 +42,15 @@ object DebugLog {
     /** layer 白名单；null = 全部输出 */
     @Volatile
     var layers: Set<String>? = null
+
+    /**
+     * 诊断落盘目录（软件工作目录 `debug/`），由 [xyz.mederi.Mederi.create] 装配时注入。
+     *
+     * null = 没有装配持久化根（纯内存模式）：HTTP 失败转储等诊断不写盘。
+     * 本对象是进程级单例，注入/清空都在装配层一处完成，其他埋点只读此值。
+     */
+    @Volatile
+    var logDirectory: File? = null
 
     // ==================== 分级埋点 ====================
 

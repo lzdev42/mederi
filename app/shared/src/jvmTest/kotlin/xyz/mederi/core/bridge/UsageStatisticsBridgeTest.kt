@@ -1,9 +1,11 @@
 package xyz.mederi.core.bridge
 
 import java.nio.file.Path
+import java.io.File
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createTempDirectory
 import kotlinx.coroutines.runBlocking
+import xyz.mederi.Mederi
 import xyz.mederi.core.contract.models.ApiKeyOption
 import xyz.mederi.core.contract.models.ProtocolType
 import xyz.mederi.core.contract.models.ProviderConfig
@@ -83,8 +85,14 @@ class UsageStatisticsBridgeTest {
     @Test
     fun realCoreReturnsLedgerBackedStatisticsInsteadOfContractFallback() = runBlocking {
         val scratch = Path.of("../../temp").createDirectories()
-        val configDir = createTempDirectory(scratch, "usage-statistics-").toFile()
-        val core = MederiAiCore(configDir.absolutePath)
+        val configRoot = createTempDirectory(scratch, "usage-statistics-").toFile()
+        // 工作目录必须随 configDir 一起隔离：否则 data.db 落在默认 <user.home>/Mederi，
+        // 跨用例/跨运行共享账本，空库断言会被历史统计污染（与 core workspace 测试同口径）。
+        val setup = Mederi.create {
+            configDir = configRoot.absolutePath
+            workingDirectory = File(configRoot, "work").absolutePath
+        }
+        val core = MederiAiCore(configRoot.absolutePath)
         try {
             core.initialize().getOrThrow()
             val stats = core.getUsageStatistics().getOrThrow()
@@ -96,7 +104,8 @@ class UsageStatisticsBridgeTest {
             assertEquals("USD", stats.currency)
         } finally {
             core.shutdown()
-            configDir.deleteRecursively()
+            setup.dataDatabaseManager?.drainAndClose(2000)
+            configRoot.deleteRecursively()
         }
     }
 }

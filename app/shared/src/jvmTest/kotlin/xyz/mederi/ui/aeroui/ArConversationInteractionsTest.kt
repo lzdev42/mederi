@@ -9,13 +9,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.compose.ui.unit.dp
+import xyz.mederi.core.contract.models.PlanApprovalRequest
+import xyz.mederi.core.contract.models.PlanSubtaskItem
+import xyz.mederi.core.contract.models.QuestionRequest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import xyz.mederi.ui.aeroui.components.ArMessageStreamList
 import xyz.mederi.ui.aeroui.components.ArPlanApprovalCard
 import xyz.mederi.ui.aeroui.components.ArQuestionCard
-import xyz.mederi.ui.aeroui.data.ArFakeRepository
-import xyz.mederi.ui.aeroui.data.ArInteractionFixtures
 import xyz.mederi.ui.aeroui.interaction.ArConversationInteraction
 import xyz.mederi.ui.aeroui.interaction.ArInteractionUiState
 import xyz.mederi.ui.aeroui.mvi.ArWorkspaceIntent
@@ -31,8 +32,8 @@ import kotlin.test.assertTrue
 class ArConversationInteractionsTest {
     @Test
     fun interactionCardsUseTheConversationColumnWidth() = runComposeUiTest {
-        val question = ArInteractionFixtures.assistantQuestion("chat").interaction as ArConversationInteraction.Question
-        val plan = ArInteractionFixtures.workspacePlan("chat").interaction as ArConversationInteraction.Plan
+        val question = assistantQuestion("chat").interaction as ArConversationInteraction.Question
+        val plan = workspacePlan("chat").interaction as ArConversationInteraction.Plan
         val width = mutableStateOf(720.dp)
         val declined = mutableStateOf(false)
         setContent {
@@ -71,41 +72,9 @@ class ArConversationInteractionsTest {
     }
 
     @Test
-    fun fakeRepliesUpdateOnlyTheRequestedCard() = runBlocking {
-        val repository = ArFakeRepository()
-        val assistant = ArDemoFixtures.sampleAssistantSessions.first().id
-        val workspaceSession = ArDemoFixtures.sampleSessions.first().id
-        val question = repository.observeMessages(assistant).first().single().interaction as ArConversationInteraction.Question
-        val plan = repository.observeMessages(workspaceSession).first().last().interaction as ArConversationInteraction.Plan
-
-        assertTrue(repository.resolveQuestion(workspaceSession, question.request.id, emptyList()).isFailure)
-        assertTrue(repository.resolveQuestion(assistant, question.request.id, listOf(listOf("顶栏"))).isFailure)
-        val answers = listOf(listOf("顶栏"), listOf("物理内存", "JVM 堆内存"), listOf("窄屏可操作"))
-        repository.resolveQuestion(assistant, question.request.id, answers).getOrThrow()
-        val resolved = repository.observeMessages(assistant).first().single().interaction as ArConversationInteraction.Question
-        assertEquals(answers, resolved.answers)
-        assertFalse(resolved.declined)
-        assertTrue(repository.resolveQuestion(assistant, question.request.id, emptyList()).isFailure)
-
-        assertTrue(repository.getPlanDocument(workspaceSession, plan.request.id).getOrThrow().startsWith("# "))
-        assertTrue(repository.getPlanDocument(assistant, plan.request.id).isFailure)
-        assertEquals(plan, repository.observeMessages(workspaceSession).first().last().interaction)
-        repository.resolvePlanApproval(workspaceSession, plan.request.id, false).getOrThrow()
-        val rejected = repository.observeMessages(workspaceSession).first().last().interaction as ArConversationInteraction.Plan
-        assertEquals("REJECTED", rejected.request.status)
-        assertTrue(repository.resolvePlanApproval(workspaceSession, plan.request.id, true).isFailure)
-
-        val declineRepository = ArFakeRepository()
-        declineRepository.resolveQuestion(assistant, question.request.id, emptyList()).getOrThrow()
-        val declined = declineRepository.observeMessages(assistant).first().single().interaction as ArConversationInteraction.Question
-        assertNull(declined.answers)
-        assertTrue(declined.declined)
-    }
-
-    @Test
     fun questionPagesSubmitOneOrderedAnswerListFromTheMessageStream() = runComposeUiTest {
-        val assistant = ArDemoFixtures.sampleAssistantSessions.first().id
-        val messages = runBlocking { ArFakeRepository().observeMessages(assistant).first() }
+        val assistant = "conversation-question"
+        val messages = listOf(assistantQuestion(assistant))
         val actions = mutableListOf<ArWorkspaceIntent>()
         setContent {
             ArTheme(ArThemeMode.DARK) {
@@ -131,8 +100,8 @@ class ArConversationInteractionsTest {
 
     @Test
     fun viewingPlanAndDecidingDispatchDifferentActions() = runComposeUiTest {
-        val session = ArDemoFixtures.sampleSessions.first().id
-        val plan = runBlocking { ArFakeRepository().observeMessages(session).first().last() }
+        val session = "conversation-plan"
+        val plan = workspacePlan(session)
         val actions = mutableListOf<ArWorkspaceIntent>()
         setContent {
             ArTheme(ArThemeMode.DARK) {
@@ -145,4 +114,44 @@ class ArConversationInteractionsTest {
         onNode(hasText("批准并执行") or hasText("Approve & run")).performClick()
         runOnIdle { assertTrue((actions.last() as ArWorkspaceIntent.DecidePlan).approved) }
     }
+
+    /** 交互卡输入按契约模型直接构造，测的是流/卡片响应，而非演示数据内容。 */
+    private fun assistantQuestion(conversationId: String) = ArMessageItem(
+        id = "assistant-overview-question",
+        isUser = false,
+        authorName = "Mederi",
+        content = "",
+        interaction = ArConversationInteraction.Question(
+            QuestionRequest(
+                id = "overview-question",
+                conversationId = conversationId,
+                questions = listOf(
+                    QuestionRequest.Question("placement", "资源用量入口放在哪里？", listOf("顶栏", "系统设置", "会话概览")),
+                    QuestionRequest.Question("metrics", "系统页需要显示哪些资源指标？", listOf("物理内存", "JVM 堆内存"), multiSelect = true),
+                    QuestionRequest.Question("constraints", "还有哪些需要保留的交互约束？"),
+                ),
+            ),
+        ),
+    )
+
+    private fun workspacePlan(conversationId: String) = ArMessageItem(
+        id = "workspace-resource-plan",
+        isUser = false,
+        authorName = "Mederi",
+        content = "",
+        interaction = ArConversationInteraction.Plan(
+            PlanApprovalRequest(
+                id = "overview-resources-plan",
+                conversationId = conversationId,
+                planPath = "plans/overview-resource-display.md",
+                title = "统一会话概览的资源用量展示",
+                summary = "复用现有资源数据，在概览、顶栏与系统设置中统一物理内存和 JVM 堆的展示口径。",
+                subtaskCount = 2,
+                subtasks = listOf(
+                    PlanSubtaskItem(0, "核对当前资源用量的数据来源"),
+                    PlanSubtaskItem(1, "调整展示并验证窄屏布局"),
+                ),
+            ),
+        ),
+    )
 }

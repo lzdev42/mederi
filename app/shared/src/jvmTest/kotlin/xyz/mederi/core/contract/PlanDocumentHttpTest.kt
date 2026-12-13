@@ -44,9 +44,11 @@ class PlanDocumentHttpTest {
             val project = core.createProject(CreateProjectInput("Document", projectDir.path)).getOrThrow()
             val conversation = core.createConversation(project.id).getOrThrow()
             val otherConversation = core.createConversation(project.id).getOrThrow()
-            val store = PlanStore(listOf(projectDir.path), authorityRoot = config.path)
+            val paths = requireNotNull(core.runtimePaths)
+            val store = PlanStore(project.id, paths.projectPlansRoot(project.id))
             store.save(Plan(
                 id = "plan_doc",
+                projectId = "test-proj",
                 sessionId = conversation.id,
                 title = "按需读盘",
                 summary = "plan summary",

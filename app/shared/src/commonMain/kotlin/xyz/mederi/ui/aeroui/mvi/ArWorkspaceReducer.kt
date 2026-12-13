@@ -1,7 +1,12 @@
 package xyz.mederi.ui.aeroui.mvi
 
+import okio.ByteString.Companion.toByteString
+import xyz.mederi.core.contract.models.ImageAttachment
+import xyz.mederi.core.contract.models.PastedTextAttachment
 import xyz.mederi.core.contract.models.PlanApprovalRequest
 import xyz.mederi.core.contract.models.PlanSubtaskItem
+import xyz.mederi.core.contract.models.UpdateSubagentGlobalSettingsInput
+import xyz.mederi.currentTimeMillis
 import xyz.mederi.ui.aeroui.ArAppMode
 import xyz.mederi.ui.aeroui.ArScreenRoute
 import xyz.mederi.ui.aeroui.ArSessionType
@@ -111,6 +116,57 @@ object ArWorkspaceReducer {
                     reviewPaths = intent.paths,
                 )
             }
+            is ArWorkspaceIntent.DockFilesReceived -> state.updateDock {
+                // 真实 diff 文件并入 snapshot.files（按 path 合并，真数据优先）：
+                // Fake observeDock 流持续发 DockReceived 覆写 snapshot，直接整表覆写会被刷回——
+                // 合并后真 diff 文件在 Fake 流里没有同 path 项，得以留存
+                val merged = intent.files.associateBy { it.path }
+                val kept = snapshot.files.filter { it.path !in merged }
+                copy(snapshot = snapshot.copy(files = kept + intent.files))
+            }
+            is ArWorkspaceIntent.OpenArtifact -> state.updateDock {
+                copy(
+                    tool = ArDockTool.READER,
+                    readerArtifact = intent.artifact,
+                    readerDocument = null,
+                    showChanges = false,
+                )
+            }
+            is ArWorkspaceIntent.OpenDocument -> state.updateDock {
+                copy(
+                    tool = ArDockTool.READER,
+                    readerArtifact = null,
+                    readerDocument = ArDocumentReaderState.Loading(intent.document),
+                    showChanges = false,
+                )
+            }
+            is ArWorkspaceIntent.DocumentReaderLoaded ->
+                state.updateDock {
+                    if (readerDocument?.document?.docId == intent.document.docId &&
+                        readerDocument?.document?.projectId == intent.document.projectId
+                    ) {
+                        copy(readerDocument = ArDocumentReaderState.Content(intent.document, intent.markdown))
+                    } else this
+                }
+            is ArWorkspaceIntent.DocumentReaderFailed ->
+                state.updateDock {
+                    if (readerDocument?.document?.docId == intent.document.docId &&
+                        readerDocument?.document?.projectId == intent.document.projectId
+                    ) {
+                        copy(readerDocument = ArDocumentReaderState.Error(intent.document, intent.message))
+                    } else this
+                }
+            // 子代理面板开合：纯本地态即时切换（数据切片 subagentPanel 由 VM 流刷新，reducer 不动它）；
+            // 切会话收起不在此处——SelectSession 无 reducer 分支（VM 切换时同步清 subagentPanelAgentId）
+            is ArWorkspaceIntent.OpenSubagentPanel -> state.copy(subagentPanelAgentId = intent.agentId)
+            ArWorkspaceIntent.CloseSubagentPanel -> state.copy(subagentPanelAgentId = null)
+            // 会话子代理弹窗开/关：本地态即时切换；数据切片由 VM 异步拉取回填（SessionAgentDialogUpdated）
+            ArWorkspaceIntent.OpenSessionAgentDialog -> state.copy(
+                sessionAgentDialog = ArSessionAgentDialogState(
+                    sessionId = state.currentSession?.id ?: "",
+                ),
+            )
+            ArWorkspaceIntent.CloseSessionAgentDialog -> state.copy(sessionAgentDialog = null)
             is ArWorkspaceIntent.TimelineReceived -> {
                 if (state.currentSession?.id == intent.timeline.sessionId) {
                     state.copy(sessionTimeline = intent.timeline)
@@ -121,10 +177,23 @@ object ArWorkspaceReducer {
             is ArWorkspaceIntent.InteractionStarted -> state.copy(interactions = state.interactions.copy(
                 submitting = state.interactions.submitting + intent.key,
                 failed = state.interactions.failed - intent.key,
+                failureReasons = state.interactions.failureReasons - intent.key,
             ))
             is ArWorkspaceIntent.InteractionFinished -> state.copy(interactions = state.interactions.copy(
                 submitting = state.interactions.submitting - intent.key,
                 failed = if (intent.success) state.interactions.failed - intent.key else state.interactions.failed + intent.key,
+                expired = if (intent.success) state.interactions.expired - intent.key else state.interactions.expired,
+                failureReasons = when {
+                    intent.success -> state.interactions.failureReasons - intent.key
+                    intent.reason.isNullOrBlank() -> state.interactions.failureReasons - intent.key
+                    else -> state.interactions.failureReasons + (intent.key to intent.reason)
+                },
+            ))
+            is ArWorkspaceIntent.InteractionExpired -> state.copy(interactions = state.interactions.copy(
+                submitting = state.interactions.submitting - intent.key,
+                failed = state.interactions.failed - intent.key,
+                failureReasons = state.interactions.failureReasons - intent.key,
+                expired = state.interactions.expired + intent.key,
             ))
             is ArWorkspaceIntent.OpenPlanDocument -> state.copy(interactions = state.interactions.copy(
                 planDocument = ArPlanDocumentView(
@@ -171,6 +240,44 @@ object ArWorkspaceReducer {
                 ))
             }
 
+            is ArWorkspaceIntent.OpenPlanDetail -> state.copy(
+                planDetail = ArPlanDetailUi(
+                    planId = intent.planId,
+                    projectId = intent.projectId,
+                    title = state.projectPlans.firstOrNull { it.id == intent.planId }?.title.orEmpty(),
+                ),
+            )
+            ArWorkspaceIntent.ClosePlanDetail -> state.copy(planDetail = null)
+            is ArWorkspaceIntent.PlanDetailReceived -> if (state.planDetail?.planId != intent.detail.planId) {
+                state
+            } else {
+                state.copy(planDetail = intent.detail)
+            }
+            is ArWorkspaceIntent.PlanDetailReadFailed -> if (state.planDetail?.planId != intent.planId) {
+                state
+            } else {
+                state.copy(planDetail = state.planDetail.copy(loading = false, loadError = intent.message))
+            }
+            ArWorkspaceIntent.OpenPlanDetailDocument -> {
+                val detail = state.planDetail?.takeIf { !it.loading && it.sessionId.isNotBlank() } ?: return state
+                state.copy(
+                    interactions = state.interactions.copy(
+                        planDocument = ArPlanDocumentView(
+                            request = PlanApprovalRequest(
+                                id = detail.planId,
+                                conversationId = detail.sessionId,
+                                planPath = "projects/${detail.projectId}/plans/${detail.planId}/plan.md",
+                                title = detail.title,
+                                summary = detail.summary,
+                                status = detail.status,
+                                version = detail.version,
+                            ),
+                            displayTitle = detail.title,
+                        ),
+                    ),
+                )
+            }
+
             is ArWorkspaceIntent.OpenSettings -> state.copy(
                 settingsTab = intent.tab, settingsProviderId = null, settingsSaveFailed = false,
             )
@@ -191,6 +298,8 @@ object ArWorkspaceReducer {
                 settingsProviderId = state.settingsProviderId?.takeIf { id -> intent.data.providers.any { it.id == id } },
             )
             ArWorkspaceIntent.SettingsSaveFailed -> state.copy(settingsSaveFailed = true)
+
+            // 工作目录已接真：真值经 observeWorkingDirectory 回流收敛；本地不抢先改值，杜绝假成功
 
             // 1. 导航与布局
             is ArWorkspaceIntent.NavigateTo -> state.copy(activeRoute = intent.route)
@@ -224,36 +333,142 @@ object ArWorkspaceReducer {
             // 2. 工作区与输入配置
             is ArWorkspaceIntent.ChangeBranch -> state.copy(currentBranch = intent.branch)
             is ArWorkspaceIntent.ChangeSandbox -> state.copy(currentSandbox = intent.sandbox)
+            is ArWorkspaceIntent.ChangeAssistantSandbox -> state.copy(assistantSandbox = intent.sandbox)
             is ArWorkspaceIntent.ChangePlanApproval -> state.copy(currentPlanApproval = intent.approval)
             is ArWorkspaceIntent.ChangeApiKey -> {
-                val keyName = intent.apiKeyId?.let { id ->
-                    state.settingsData.providers.firstNotNullOfOrNull { p ->
-                        p.apiKeys.firstOrNull { it.id == id }?.name
+                // 显式选择：更新 keyId/label，并按当前模型所属供应商写入 per-provider 记忆（解析不出供应商则不写）
+                val providers = state.settingsData.providers
+                val providerId = providers.firstOrNull { p ->
+                    p.models.any {
+                        it.id == state.currentModel || it.providerModelId == state.currentModel || it.name == state.currentModel
                     }
-                } ?: "default"
-                state.copy(currentApiKeyId = intent.apiKeyId, currentApiKey = keyName)
+                }?.id
+                state.copy(
+                    currentApiKeyId = intent.apiKeyId,
+                    currentApiKey = resolveArApiKeyName(intent.apiKeyId, providers) ?: "",
+                    selectedApiKeyIds = if (providerId != null) {
+                        state.selectedApiKeyIds + (providerId to intent.apiKeyId)
+                    } else {
+                        state.selectedApiKeyIds
+                    },
+                )
             }
-            is ArWorkspaceIntent.ChangeModel -> state.copy(currentModel = intent.model)
+            is ArWorkspaceIntent.ChangeModel -> {
+                // 切模型联动 API Key（与 hydrate / uiState 聚合共用 resolveArApiKeySelection 口径）：
+                // 当前 key 归属新模型供应商则保留；否则 per-provider 记忆 → 供应商默认 key（不写记忆）
+                val keyId = resolveArApiKeySelection(
+                    modelIdOrName = intent.model,
+                    providers = state.settingsData.providers,
+                    remembered = state.selectedApiKeyIds,
+                    persistedKey = state.currentApiKeyId,
+                )
+                if (keyId == state.currentApiKeyId) {
+                    state.copy(currentModel = intent.model)
+                } else {
+                    state.copy(
+                        currentModel = intent.model,
+                        currentApiKeyId = keyId,
+                        currentApiKey = resolveArApiKeyName(keyId, state.settingsData.providers) ?: "",
+                    )
+                }
+            }
             is ArWorkspaceIntent.ChangeReasoning -> state.copy(currentReasoning = intent.reasoning)
             is ArWorkspaceIntent.UpdateComposerDraft -> {
                 val sid = state.currentSession?.id
                 if (sid == null) state.copy(homeDraft = intent.text)
-                else state.copy(sessionDrafts = state.sessionDrafts + (sid to intent.text))
+                else state.copy(
+                    sessionDrafts = state.sessionDrafts + (sid to intent.text),
+                    // 用户写出非空草稿 = 新的用户决定，释放「已清空」标记（空文本不算，防清空窗口被提前打开）
+                    clearedDrafts = if (intent.text.isEmpty()) state.clearedDrafts else state.clearedDrafts - sid,
+                )
             }
+            // 草稿冲刷落库：条件写入（判等不变更则 no-op 引用不变，防无意义重组）；sessionId 显式携带（防切会话竞态）
+            is ArWorkspaceIntent.PersistComposerDraft -> {
+                val sid = intent.sessionId
+                if (sid.isNotEmpty() && state.sessionDrafts[sid] != intent.text) {
+                    state.copy(
+                        sessionDrafts = state.sessionDrafts + (sid to intent.text),
+                        clearedDrafts = if (intent.text.isEmpty()) state.clearedDrafts else state.clearedDrafts - sid,
+                    )
+                } else state
+            }
+            // 首页草稿冲刷：条件写入 homeDraft（首页无会话落库目标，MVI 状态即唯一真理源）
+            is ArWorkspaceIntent.PersistHomeDraft ->
+                if (state.homeDraft != intent.text) state.copy(homeDraft = intent.text) else state
             is ArWorkspaceIntent.AddComposerAttachment -> state.copy(
                 pendingAttachments = state.pendingAttachments + intent.attachment,
             )
             is ArWorkspaceIntent.RemoveComposerAttachment -> state.copy(
                 pendingAttachments = state.pendingAttachments.filterIndexed { idx, _ -> idx != intent.index },
             )
-            ArWorkspaceIntent.ClearComposerAttachments -> state.copy(pendingAttachments = emptyList())
+            ArWorkspaceIntent.ClearComposerAttachments -> state.copy(
+                pendingAttachments = emptyList(),
+                pendingImages = emptyList(),
+                pendingPastedTexts = emptyList(),
+            )
+            // 剪贴板粘贴大文本卡片化：空文本 no-op；index 从 1 递增（对齐老 UI addPastedText 口径）
+            is ArWorkspaceIntent.AttachPastedText -> {
+                val trimmed = intent.text.trim()
+                if (trimmed.isEmpty()) state
+                else {
+                    val idx = state.pendingPastedTexts.size + 1
+                    val item = PastedTextAttachment(
+                        id = "pasted_${currentTimeMillis()}_$idx",
+                        index = idx,
+                        text = trimmed,
+                        lineCount = trimmed.count { it == '\n' } + 1,
+                        charCount = trimmed.length,
+                    )
+                    state.copy(pendingPastedTexts = state.pendingPastedTexts + item)
+                }
+            }
+            // 移除粘贴文本后按序重排 index（对齐老 UI removePastedText mapIndexed 重编号）
+            is ArWorkspaceIntent.RemovePastedText -> state.copy(
+                pendingPastedTexts = state.pendingPastedTexts
+                    .filter { it.id != intent.id }
+                    .mapIndexed { index, item -> item.copy(index = index + 1) },
+            )
+            // 图片能力门禁（剔除放行）：允许入列，仅当当前模型不支持图片时设一次性轻提示（取模型显示名，回落 currentModel）
+            is ArWorkspaceIntent.AttachImage -> {
+                val nextIndex = state.pendingImages.size + 1
+                val ext = when (intent.mimeType) {
+                    "image/jpeg", "image/jpg" -> "jpg"
+                    "image/gif" -> "gif"
+                    "image/webp" -> "webp"
+                    else -> "png"
+                }
+                val base64 = intent.bytes.toByteString().base64()
+                val item = ImageAttachment(
+                    id = "img_${currentTimeMillis()}_$nextIndex",
+                    name = "clipboard-image-$nextIndex.$ext",
+                    mimeType = intent.mimeType,
+                    bytes = intent.bytes,
+                    base64DataUrl = "data:${intent.mimeType};base64,$base64",
+                    width = intent.width,
+                    height = intent.height,
+                )
+                val notice = if (!state.modelSupportsImages) {
+                    resolveArModelOption(state.currentModel, state.settingsData.providers)?.name
+                        ?: state.currentModel
+                } else {
+                    state.imageStrippedNotice
+                }
+                state.copy(pendingImages = state.pendingImages + item, imageStrippedNotice = notice)
+            }
+            is ArWorkspaceIntent.RemoveImage -> state.copy(
+                pendingImages = state.pendingImages.filter { it.id != intent.id },
+            )
+            ArWorkspaceIntent.DismissImageStrippedNotice -> state.copy(imageStrippedNotice = null)
             is ArWorkspaceIntent.InsertSkillCommand -> {
                 val prefix = "/skill ${intent.skillName} "
-                val current = state.composerDraft
+                val current = intent.baseText
                 val next = if (current.startsWith("/skill")) prefix else "$current$prefix"
                 val sid = state.currentSession?.id
                 if (sid == null) state.copy(homeDraft = next)
-                else state.copy(sessionDrafts = state.sessionDrafts + (sid to next))
+                else state.copy(
+                    sessionDrafts = state.sessionDrafts + (sid to next),
+                    clearedDrafts = state.clearedDrafts - sid,
+                )
             }
             ArWorkspaceIntent.OpenWorkspaceModal -> state.copy(isWorkspaceModalOpen = true)
             ArWorkspaceIntent.CloseWorkspaceModal -> state.copy(isWorkspaceModalOpen = false)
@@ -265,6 +480,8 @@ object ArWorkspaceReducer {
                     currentSession = null,
                     activeRoute = ArScreenRoute.HOME,
                     pendingAttachments = emptyList(),
+                    pendingImages = emptyList(),
+                    pendingPastedTexts = emptyList(),
                 )
             is ArWorkspaceIntent.OpenChat -> {
                 val session = state.assistantSessions.find { it.id == intent.chatId }
@@ -279,14 +496,60 @@ object ArWorkspaceReducer {
             // 4. 需求看板导航与抽屉
             is ArWorkspaceIntent.OpenBoard -> state.copy(activeRoute = ArScreenRoute.BOARD)
             is ArWorkspaceIntent.CloseBoard -> state.copy(activeRoute = ArScreenRoute.WORKSPACE)
-            is ArWorkspaceIntent.OpenRequirementDetail -> state.copy(activeRequirementDrawer = intent.requirement)
-            is ArWorkspaceIntent.CloseRequirementDetail -> state.copy(activeRequirementDrawer = null)
+            is ArWorkspaceIntent.OpenRequirementDetail ->
+                state.copy(activeRequirementDrawer = intent.requirement, activeRequirementDetail = null)
+            is ArWorkspaceIntent.CloseRequirementDetail ->
+                state.copy(
+                    activeRequirementDrawer = null,
+                    activeRequirementDetail = null,
+                    activeRequirementPlansForId = null,
+                    activeRequirementPlans = emptyList(),
+                    activeRequirementPlanReport = null,
+                )
+            is ArWorkspaceIntent.ApproveRequirement -> state.copy(
+                reviewSubmittingRequirementIds = state.reviewSubmittingRequirementIds + intent.requirementId,
+            )
+            is ArWorkspaceIntent.RejectRequirement -> state.copy(
+                reviewSubmittingRequirementIds = state.reviewSubmittingRequirementIds + intent.requirementId,
+            )
+            is ArWorkspaceIntent.ReviewFinished -> state.copy(
+                reviewSubmittingRequirementIds = state.reviewSubmittingRequirementIds - intent.requirementId,
+            )
+            is ArWorkspaceIntent.LoadRequirementPlans -> if (state.activeRequirementPlansForId == intent.requirementId) {
+                state
+            } else {
+                state.copy(activeRequirementPlansForId = intent.requirementId, activeRequirementPlans = emptyList())
+            }
+            is ArWorkspaceIntent.RequirementPlansLoaded -> if (state.activeRequirementPlansForId != intent.requirementId) {
+                state
+            } else {
+                state.copy(activeRequirementPlans = intent.plans)
+            }
+            is ArWorkspaceIntent.OpenRequirementPlanReport -> state.copy(
+                activeRequirementPlanReport = ArRequirementPlanReportUi(
+                    planId = intent.plan.id,
+                    title = intent.plan.title,
+                ),
+            )
+            is ArWorkspaceIntent.RequirementPlanReportLoaded -> if (state.activeRequirementPlanReport?.planId != intent.planId) {
+                state
+            } else {
+                state.copy(
+                    activeRequirementPlanReport = state.activeRequirementPlanReport.copy(
+                        content = intent.content,
+                        loading = false,
+                    ),
+                )
+            }
+            ArWorkspaceIntent.CloseRequirementPlanReport -> state.copy(activeRequirementPlanReport = null)
             is ArWorkspaceIntent.OpenAddTaskModal -> state.copy(isAddTaskModalOpen = true)
             is ArWorkspaceIntent.CloseAddTaskModal -> state.copy(isAddTaskModalOpen = false)
 
-            // 5. 文档中心抽屉
+            // 5. 文档中心抽屉与新建弹窗
             is ArWorkspaceIntent.OpenDocDetail -> state.copy(activeDocDrawer = intent.doc)
             is ArWorkspaceIntent.CloseDocDetail -> state.copy(activeDocDrawer = null)
+            is ArWorkspaceIntent.OpenDocCreateModal -> state.copy(isDocCreateModalOpen = true)
+            is ArWorkspaceIntent.CloseDocCreateModal -> state.copy(isDocCreateModalOpen = false)
 
             // 6. 会话概览手风琴与上下文压缩
             is ArWorkspaceIntent.ToggleOverviewRow -> state.copy(
@@ -306,6 +569,12 @@ object ArWorkspaceReducer {
             is ArWorkspaceIntent.OpenWelcomeModal -> state.copy(isWelcomeModalOpen = true)
             is ArWorkspaceIntent.CloseWelcomeModal -> state.copy(isWelcomeModalOpen = false)
             is ArWorkspaceIntent.SkipInstallAndProceed -> state.copy(isWelcomeModalOpen = false)
+
+            // 8. 助理模式右侧面板（纯本地状态：Tab 切换 / 任务详情开合）
+            is ArWorkspaceIntent.SelectAssistantPanelTab -> state.copy(assistantPanelTab = intent.tab)
+            is ArWorkspaceIntent.ToggleAssistantTaskDetail -> state.copy(
+                assistantTaskDetailId = if (state.assistantTaskDetailId == intent.taskId) null else intent.taskId,
+            )
 
             // 其余含 Repository 副作用 / Effect / 订阅的 Intent 由 ViewModel 处理，Reducer 原样透传
             else -> state

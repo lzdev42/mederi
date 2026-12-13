@@ -9,7 +9,9 @@ import xyz.mederi.debug.DebugLog
 
 data class PlanApprovalResult(
     val approved: Boolean,
-    val superseded: Boolean = false
+    val superseded: Boolean = false,
+    /** 等待已解除，但批准未提交成功（草案在请求后被改写），工具需重读当前版本。 */
+    val failed: Boolean = false
 )
 
 class PlanApprovalRequester(
@@ -18,6 +20,7 @@ class PlanApprovalRequester(
 ) {
     private class Pending(
         val id: String,
+        val version: Int,
         val commitApproval: () -> Boolean,
         val result: CompletableDeferred<PlanApprovalResult> = CompletableDeferred(),
     )
@@ -32,10 +35,10 @@ class PlanApprovalRequester(
         summary: String = "",
         subtaskCount: Int,
         subtasksJson: String = "",
-        replacesPlanId: String? = null,
+        version: Int = 1,
         commitApproval: () -> Boolean,
     ): PlanApprovalResult {
-        val request = Pending(planId, commitApproval)
+        val request = Pending(planId, version, commitApproval)
         synchronized(lock) {
             pending?.result?.complete(PlanApprovalResult(approved = false, superseded = true))
             pending = request
@@ -52,12 +55,12 @@ class PlanApprovalRequester(
             "planPath" to planPath,
             "title" to title,
             "summary" to summary,
-            "subtaskCount" to subtaskCount.toString()
+            "subtaskCount" to subtaskCount.toString(),
+            "version" to version.toString(),
         )
         if (subtasksJson.isNotBlank()) {
             payloadMap["subtasks"] = subtasksJson
         }
-        replacesPlanId?.let { payloadMap["replacesPlanId"] = it }
 
         return try {
             eventBus.emit(MederiEvent(
@@ -73,11 +76,12 @@ class PlanApprovalRequester(
     }
 
     suspend fun resolve(planId: String, approved: Boolean): Boolean {
-        val request = synchronized(lock) {
+        val (request, failed) = synchronized(lock) {
             val request = pending?.takeIf { it.id == planId } ?: return false
-            if (approved && !request.commitApproval()) return false
+            // 草案在等待期间被改写时 approveDraft 返回 null：仍须解除等待，让工具重读当前版本。
+            val failed = approved && !request.commitApproval()
             pending = null
-            request
+            request to failed
         }
         try {
             eventBus.emit(MederiEvent(
@@ -85,12 +89,16 @@ class PlanApprovalRequester(
                 sessionId = sessionId,
                 payload = mapOf(
                     "planId" to planId,
-                    "approved" to approved.toString()
+                    "approved" to (approved && !failed).toString(),
+                    "version" to request.version.toString(),
                 ),
                 timestamp = Instant.now().toString()
             ))
         } finally {
-            request.result.complete(PlanApprovalResult(approved = approved))
+            request.result.complete(
+                if (failed) PlanApprovalResult(approved = false, failed = true)
+                else PlanApprovalResult(approved = approved)
+            )
         }
         return true
     }
@@ -98,7 +106,22 @@ class PlanApprovalRequester(
     fun hasPending(): Boolean = synchronized(lock) { pending?.result?.isActive == true }
 
     fun cancelAll() = synchronized(lock) {
-        pending?.result?.complete(PlanApprovalResult(approved = false, superseded = true))
+        val request = pending ?: return@synchronized
         pending = null
+        // 中断/回滚同样要发终态事件，否则 UI 的 pendingPlanApproval 卡无终态。
+        try {
+            eventBus.tryEmit(MederiEvent(
+                type = EventType.PLAN_APPROVAL_RESOLVED,
+                sessionId = sessionId,
+                payload = mapOf(
+                    "planId" to request.id,
+                    "approved" to "false",
+                    "version" to request.version.toString(),
+                ),
+                timestamp = Instant.now().toString()
+            ))
+        } finally {
+            request.result.complete(PlanApprovalResult(approved = false, superseded = true))
+        }
     }
 }

@@ -11,7 +11,11 @@ import ai.koog.prompt.streaming.StreamFrame
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import xyz.mederi.domain.model.AIModel
-import xyz.mederi.infrastructure.koog.toAssistantMessageSafe
+import xyz.mederi.infrastructure.koog.InboundToolArgumentsResult
+import xyz.mederi.infrastructure.koog.JsonRecordException
+import xyz.mederi.infrastructure.koog.MALFORMED_TOOL_ARGS_PLACEHOLDER
+import xyz.mederi.infrastructure.koog.prepareInboundToolArguments
+import xyz.mederi.infrastructure.koog.toAssistantMessagePrepared
 import xyz.mederi.provider.ApiKeyResolver
 import xyz.mederi.provider.domain.model.Provider
 import xyz.mederi.provider.domain.model.ReasoningLevel
@@ -109,7 +113,8 @@ open class BrowserLLMHelper(
     private val providerManager: ProviderManager,
     private val aiModel: AIModel,
     private val reasoningLevel: ReasoningLevel,
-    private val apiKeyId: String? = null
+    private val apiKeyId: String? = null,
+    private val clientOverrideForTesting: LLMClient? = null
 ) : BrowserLLMCaller {
 
     var provider: Provider? = null
@@ -124,6 +129,13 @@ open class BrowserLLMHelper(
      * 根据当前 [aiModel] 动态解析归属的 Provider 和 API Key 并实例化 LLMClient。
      */
     suspend fun resolveClient(): LLMClient? {
+        clientOverrideForTesting?.let { overrideClient ->
+            // 测试注入路径同样要回填 provider，否则后续 error("provider not resolved") 拦截；
+            // 按 aiModel 反查归属 provider，与正常解析路径同一语义。
+            provider = providerManager.listWithoutKeys()
+                .firstOrNull { it.models.any { m -> m.id == aiModel.id } }
+            return overrideClient
+        }
         val p = providerManager.listWithoutKeys()
             .firstOrNull { it.models.any { m -> m.id == aiModel.id } }
             ?: return null
@@ -154,7 +166,8 @@ open class BrowserLLMHelper(
             type = p.type,
             reasoningLevel = reasoningLevel,
             reasoningParameter = p.reasoningParameter,
-            maxTokens = aiModel.maxTokens
+            maxTokens = aiModel.maxTokens,
+            baseUrl = p.baseUrl
         )
 
         // vision 门控：模型支持图片且拿到截图时才拼 image part
@@ -199,7 +212,8 @@ open class BrowserLLMHelper(
             type = p.type,
             reasoningLevel = reasoningLevel,
             reasoningParameter = p.reasoningParameter,
-            maxTokens = aiModel.maxTokens
+            maxTokens = aiModel.maxTokens,
+            baseUrl = p.baseUrl
         )
 
         val sendImage = image != null && aiModel.supportsImages
@@ -222,18 +236,48 @@ open class BrowserLLMHelper(
             }
         }
 
-        val assistant = activeClient.execute(koogPrompt, koogModel, tools = tools.map { it.descriptor })
+        val descriptors = tools.map { it.descriptor }
+        // client 层对坏 JSON 工具参数抛 JsonRecordException（fatal 原样上抛会炸浏览器单步调用）；
+        // 浏览器端降级：不执行坏调用，把精简反馈并入 text 前缀（不新增 DTO 字段，消费端零改动）。
+        val assistant = try {
+            activeClient.execute(koogPrompt, koogModel, tools = descriptors)
+        } catch (e: JsonRecordException) {
+            // e.message 为类别原因（如 "Invalid JSON arguments for tool"）；record 含定位与脱敏详情。
+            val feedback = buildString {
+                append(e.message.orEmpty().ifBlank { "Invalid tool arguments" })
+                appendLine()
+                append(e.record)
+            }
+            return BrowserLLMResponse(text = "[tool arguments invalid: $feedback]")
+        }
+        val malformedFeedback = mutableListOf<String>()
         val text = extractText(assistant)
-        val toolCalls = assistant.parts.filterIsInstance<MessagePart.Tool.Call>().map {
-            BrowserToolCall(
-                id = it.id,
-                name = it.tool,
-                argsJson = it.args
-            )
+        val toolCalls = assistant.parts.filterIsInstance<MessagePart.Tool.Call>().map { call ->
+            // execute 成功路径上 client 层已校验；此处复查兜住非 Mederi client 的实现差异，
+            // Invalid 者降级为占位符 args + 精简反馈（与 execute 抛错路径同一降级语义）。
+            when (val check = prepareInboundToolArguments(call.tool, call.args, descriptors.firstOrNull { it.name == call.tool })) {
+                is InboundToolArgumentsResult.Valid -> BrowserToolCall(
+                    id = call.id,
+                    name = call.tool,
+                    argsJson = check.arguments,
+                )
+                is InboundToolArgumentsResult.Invalid -> {
+                    malformedFeedback += "[tool '${call.tool}' arguments invalid: ${check.aiFeedback}]"
+                    BrowserToolCall(
+                        id = call.id,
+                        name = call.tool,
+                        argsJson = MALFORMED_TOOL_ARGS_PLACEHOLDER,
+                    )
+                }
+            }
         }
         val reasoning = assistant.parts.filterIsInstance<MessagePart.Reasoning>().firstOrNull()?.content?.joinToString("\n")
+        val finalText = if (malformedFeedback.isEmpty()) text else buildString {
+            malformedFeedback.forEach { appendLine(it) }
+            append(text)
+        }
         return BrowserLLMResponse(
-            text = text,
+            text = finalText,
             toolCalls = toolCalls,
             reasoning = reasoning
         )
@@ -244,7 +288,8 @@ open class BrowserLLMHelper(
      *
      * 解析 client / prompt / model / params 与 [callWithTools] 完全一致；随后
      * `executeStreaming` 逐帧收集：reasoning/text 增量经 120ms 窗口聚合实时推出，
-     * End 帧时用 [toAssistantMessageSafe] 重建最终结构化回复并发 [BrowserLLMStreamEvent.Completed]。
+     * End 帧时用 [toAssistantMessagePrepared] 重建最终结构化回复（坏 JSON 工具参数降级为
+     * 占位符 args + 精简反馈进 text，不再抛 fatal）并发 [BrowserLLMStreamEvent.Completed]。
      */
     override suspend fun callWithToolsStreaming(
         systemPrompt: String,
@@ -264,7 +309,8 @@ open class BrowserLLMHelper(
             type = p.type,
             reasoningLevel = reasoningLevel,
             reasoningParameter = p.reasoningParameter,
-            maxTokens = aiModel.maxTokens
+            maxTokens = aiModel.maxTokens,
+            baseUrl = p.baseUrl
         )
 
         // vision 门控：模型支持图片且拿到截图时才拼 image part（与 callWithTools 一致）
@@ -310,8 +356,9 @@ open class BrowserLLMHelper(
             batcher.flushIfDue()?.let { emit(it) }
         }
 
-        // 用完整帧列表重建最终响应（提取逻辑与 callWithTools 一致）
-        val assistant = frames.toAssistantMessageSafe()
+        // 用完整帧列表重建最终响应（提取逻辑与 callWithTools 一致）；
+        // 坏 JSON 工具参数不抛：prepared 已把对应调用替换为占位符 args，反馈进 text 尾部每条一行。
+        val (assistant, malformed) = frames.toAssistantMessagePrepared(tools.map { it.descriptor })
         val text = extractText(assistant)
         val toolCalls = assistant.parts.filterIsInstance<MessagePart.Tool.Call>().map {
             BrowserToolCall(
@@ -321,7 +368,11 @@ open class BrowserLLMHelper(
             )
         }
         val reasoning = assistant.parts.filterIsInstance<MessagePart.Reasoning>().firstOrNull()?.content?.joinToString("\n")
-        emit(BrowserLLMStreamEvent.Completed(BrowserLLMResponse(text = text, toolCalls = toolCalls, reasoning = reasoning)))
+        val finalText = if (malformed.isEmpty()) text else buildString {
+            append(text)
+            malformed.forEach { appendLine(it.aiFeedback) }
+        }.trimEnd()
+        emit(BrowserLLMStreamEvent.Completed(BrowserLLMResponse(text = finalText, toolCalls = toolCalls, reasoning = reasoning)))
     }
 
     companion object {

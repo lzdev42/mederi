@@ -36,11 +36,17 @@ internal fun ArDockResizeHandle(
     onDragState: (Boolean) -> Unit,
     onResize: (Dp) -> Unit,
     modifier: Modifier = Modifier,
+    side: ArDrawerSide = ArDrawerSide.END,
 ) {
     val colors = LocalArColors.current
     val label = stringResource(Res.string.ar_dock_resize)
     val density = LocalDensity.current
-    val drag = rememberDraggableState { delta -> onResize(with(density) { -delta.toDp() }) }
+    // onResize 入参符号统一为「正值 = 变宽」：END（右栏，默认）在右缘向左拖变宽（delta 取负），
+    // START（左栏）向右拖变宽（delta 取正）；键盘方向同理镜像。
+    val drag = rememberDraggableState { delta ->
+        val change = with(density) { delta.toDp() }
+        onResize(if (side == ArDrawerSide.END) -change else change)
+    }
     Box(
         modifier = modifier.width(10.dp).fillMaxHeight()
             .semantics { contentDescription = label }
@@ -48,8 +54,8 @@ internal fun ArDockResizeHandle(
             .onKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
                 when (event.key) {
-                    Key.DirectionLeft -> onResize(24.dp)
-                    Key.DirectionRight -> onResize(-24.dp)
+                    Key.DirectionLeft -> onResize(if (side == ArDrawerSide.END) 24.dp else -24.dp)
+                    Key.DirectionRight -> onResize(if (side == ArDrawerSide.END) -24.dp else 24.dp)
                     else -> return@onKeyEvent false
                 }
                 true

@@ -23,13 +23,13 @@ class PlanStoreCorruptionTest {
 
     private val tmpDir = File.createTempFile("mederi-plan-corrupt-test", "").apply {
         delete(); mkdirs()
-        File(this, ".mederi/plans").mkdirs()
     }
 
-    private val planStore = PlanStore(listOf(tmpDir.absolutePath))
+    private val planStore = testPlanStore(tmpDir)
 
     private fun makePlan(): Plan = Plan(
         id = "plan_${UUID.randomUUID().toString().take(8)}",
+        projectId = "test-proj",
         title = "t",
         summary = "s",
         sessionId = "sess_test",
@@ -52,8 +52,8 @@ class PlanStoreCorruptionTest {
     @Test
     fun `load throws SerializationException for corrupt plan json`() {
         val corruptId = "plan_corrupt_load"
-        File(tmpDir, ".mederi/plans/$corruptId").mkdirs()
-        File(tmpDir, ".mederi/plans/$corruptId/plan.json").writeText("{ broken json")
+        File(testProjectPlansRoot(tmpDir), "plans/$corruptId").mkdirs()
+        File(testProjectPlansRoot(tmpDir), "plans/$corruptId/plan.json").writeText("{ broken json")
 
         val e = assertFailsWith<SerializationException> {
             planStore.load(corruptId)
@@ -66,8 +66,8 @@ class PlanStoreCorruptionTest {
         val good = makePlan()
         planStore.save(good)
         val corruptId = "plan_corrupt01"
-        File(tmpDir, ".mederi/plans/$corruptId").mkdirs()
-        File(tmpDir, ".mederi/plans/$corruptId/plan.json").writeText("{ broken json")
+        File(testProjectPlansRoot(tmpDir), "plans/$corruptId").mkdirs()
+        File(testProjectPlansRoot(tmpDir), "plans/$corruptId/plan.json").writeText("{ broken json")
 
         // loadActive 是 allPlans() 的公开出口：坏目录被跳过、正常计划照常返回
         val active = planStore.loadActive()
@@ -80,8 +80,8 @@ class PlanStoreCorruptionTest {
         val good = makePlan()
         planStore.save(good)
         val corruptId = "plan_corrupt02"
-        File(tmpDir, ".mederi/plans/$corruptId").mkdirs()
-        File(tmpDir, ".mederi/plans/$corruptId/plan.json").writeText("{ broken json")
+        File(testProjectPlansRoot(tmpDir), "plans/$corruptId").mkdirs()
+        File(testProjectPlansRoot(tmpDir), "plans/$corruptId/plan.json").writeText("{ broken json")
 
         // listBySession 是列表聚合路径（loadBySession/voidActivePlans 复用）：
         // 一个坏 plan.json 不得挡住整个会话的计划列表——记日志后跳过，其余照常返回

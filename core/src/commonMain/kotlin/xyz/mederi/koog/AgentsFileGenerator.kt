@@ -80,7 +80,8 @@ class AgentsFileGenerator(
             type = provider.type,
             reasoningLevel = ReasoningLevel.NONE,
             reasoningParameter = provider.reasoningParameter,
-            maxTokens = aiModel.maxTokens
+            maxTokens = aiModel.maxTokens,
+            baseUrl = provider.baseUrl
         )
 
         val registry = ToolRegistry {

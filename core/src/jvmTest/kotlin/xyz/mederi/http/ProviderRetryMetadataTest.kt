@@ -16,8 +16,11 @@ import ai.koog.prompt.llm.LLMCapability
 import ai.koog.prompt.llm.LLMProvider
 import ai.koog.prompt.llm.LLModel
 import xyz.mederi.provider.infrastructure.koog.sanitize.MederiOpenAILLMClient
+import xyz.mederi.config.MederiIdentity
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
+import java.io.File
+import java.nio.file.Files
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
@@ -38,6 +41,24 @@ import kotlin.test.assertTrue
 
 /** 三种 LLM API 使用同一 HTTP 工厂；本地服务器覆盖非流式、lines 和 Google SSE。 */
 class ProviderRetryMetadataTest {
+    // 失败转储写入 JVM 属性解析的配置根目录 debug/ 下；本类的失败响应用例会触发落盘，
+    // 重定向到独立临时目录，避免测试转储挤掉真实诊断目录里留痕的转储（上限 50 个）。
+    private var previousConfigDir: String? = null
+    private lateinit var tempRoot: File
+
+    @kotlin.test.BeforeTest
+    fun redirectDumpDir() {
+        tempRoot = Files.createTempDirectory("provider-retry-metadata-test").toFile()
+        previousConfigDir = System.setProperty(MederiIdentity.PRODUCT_NAME + ".config.dir", tempRoot.absolutePath)
+    }
+
+    @kotlin.test.AfterTest
+    fun restoreDumpDir() {
+        previousConfigDir?.let { System.setProperty(MederiIdentity.PRODUCT_NAME + ".config.dir", it) }
+            ?: System.clearProperty(MederiIdentity.PRODUCT_NAME + ".config.dir")
+        if (::tempRoot.isInitialized) tempRoot.deleteRecursively()
+    }
+
     private suspend fun withServer(handler: (HttpExchange) -> Unit, block: suspend (KoogHttpClient, String) -> Unit) {
         val server = HttpServer.create(InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0)
         val executor = Executors.newCachedThreadPool { runnable ->

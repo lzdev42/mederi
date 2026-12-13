@@ -40,6 +40,8 @@ import androidx.compose.ui.state.ToggleableState
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.HelpCircle
 import mederi.app.shared.generated.resources.Res
+import mederi.app.shared.generated.resources.ar_question_expired
+import mederi.app.shared.generated.resources.ar_question_failure_reason
 import mederi.app.shared.generated.resources.ar_question_submission_failed
 import mederi.app.shared.generated.resources.ar_question_submitting
 import mederi.app.shared.generated.resources.question_cancel
@@ -69,12 +71,31 @@ internal fun ArQuestionCard(
     declined: Boolean,
     submitting: Boolean,
     failed: Boolean,
+    expired: Boolean = false,
+    failureReason: String? = null,
     onSubmit: (List<List<String>>) -> Unit,
     onDecline: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = LocalArColors.current
     if (answers != null || declined) {
         ArQuestionSummary(request, answers.orEmpty(), declined, modifier)
+        return
+    }
+    if (expired) {
+        ArSurface(modifier.fillMaxWidth(), color = colors.bgSurfaceStrong) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(ArDimens.SpacingLg),
+                verticalArrangement = Arrangement.spacedBy(ArDimens.SpacingSm),
+            ) {
+                Text(
+                    text = stringResource(Res.string.ar_question_expired),
+                    color = colors.textSecondary,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
+        }
         return
     }
     val questions = request.questions
@@ -94,7 +115,6 @@ internal fun ArQuestionCard(
     val response = questions.mapIndexed { index, item ->
         draft.answers.getOrElse(index) { AnswerDraft() }.response(item)
     }
-    val colors = LocalArColors.current
 
     ArSurface(modifier.fillMaxWidth(), color = colors.bgSurfaceStrong) {
         Column(
@@ -151,9 +171,13 @@ internal fun ArQuestionCard(
                 )
             }
             if (submitting || failed) {
-                val status = if (submitting) Res.string.ar_question_submitting else Res.string.ar_question_submission_failed
+                val text = when {
+                    submitting -> stringResource(Res.string.ar_question_submitting)
+                    !failureReason.isNullOrBlank() -> stringResource(Res.string.ar_question_failure_reason, failureReason)
+                    else -> stringResource(Res.string.ar_question_submission_failed)
+                }
                 Text(
-                    text = stringResource(status),
+                    text = text,
                     color = if (submitting) colors.textSecondary else colors.red,
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },

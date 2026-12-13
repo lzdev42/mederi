@@ -13,6 +13,17 @@ import xyz.mederi.domain.model.SubagentRole
  */
 class PromptCompositionTest {
 
+    /** 顺序断言统一入口：先断存在再比顺序，杜绝 indexOf 恒真（-1 < 正数）式空断言。 */
+    private fun assertOrdered(prompt: String, message: String, vararg sections: String) {
+        var prev = -1
+        for (section in sections) {
+            val idx = prompt.indexOf(section)
+            assertTrue(idx >= 0, "[$message] 段落缺失: \"$section\"（提示词与测试已漂移，先修漂移再谈顺序）")
+            assertTrue(idx > prev, "[$message] 段落顺序错误: \"$section\" 应在 index $prev 之后，实际 $idx")
+            prev = idx
+        }
+    }
+
     @Test
     fun onlyMainAgentPromptsRequireRepliesBeforeToolsAndUpdatesAfterAnnouncedSteps() {
         val heading = "## Respond before acting"
@@ -41,6 +52,33 @@ class PromptCompositionTest {
                 assertTrue(prompt.indexOf(GeneralPrompts.PRINCIPLES) < start)
             }
         }
+    }
+
+    @Test
+    fun mermaidRulesAppearAtMostOncePerPromptOutput() {
+        // SSOT：Mermaid 围栏规范唯一定义在 PromptGuides.MERMAID_GUIDELINES；
+        // 其他段落（如 OUTPUT_FORMAT 的 Delivery Surface）不得复述围栏规则，只做指针引用。
+        // 挂载与否是各配方的自由（EXECUTOR 不挂）；断言的是"挂了就不超过一份"。
+        val keySentence = "info string is exactly `mermaid`"
+        val prompts = AgentMode.entries.map { SystemPrompts.build(it) } +
+            listOf(SubagentRole.EXECUTOR, SubagentRole.RESEARCHER).map { SystemPrompts.forSubagent(it) }
+        prompts.forEach { prompt ->
+            val count = countOccurrences(prompt, keySentence)
+            assertTrue(
+                count <= 1,
+                "Mermaid 围栏规则句 \"$keySentence\" 在单份拼装输出中至多出现 1 次（MERMAID_GUIDELINES 为唯一来源），实际 $count 次"
+            )
+        }
+    }
+
+    private fun countOccurrences(text: String, needle: String): Int {
+        var count = 0
+        var idx = text.indexOf(needle)
+        while (idx >= 0) {
+            count++
+            idx = text.indexOf(needle, idx + needle.length)
+        }
+        return count
     }
 
     @Test
@@ -92,7 +130,12 @@ class PromptCompositionTest {
             assertTrue(prompt.contains(PromptGuides.PLAN_OVERVIEW_GUIDE))
             assertTrue(prompt.contains(PromptGuides.PLAN_APPENDIX_GUIDE))
             assertTrue(prompt.contains(PromptGuides.SPEC_WRITING_GUIDE))
-            assertTrue(prompt.indexOf("## Mandatory pre-dispatch self-check") < prompt.indexOf("# Plan Loop —"))
+            // "Mandatory pre-dispatch self-check" 段已随 a641663d 的 SPEC_WRITING_GUIDE 精简移除；
+            // 现行 spec 纪律锚点 = SPEC_WRITING_GUIDE 在 Plan Loop 步骤（含 generate_spec）之前。
+            assertOrdered(
+                prompt, "main prompt",
+                "# Spec Writing Guide — software Plan Loop only", "# Plan Loop — complex software development only"
+            )
         }
     }
 
@@ -102,9 +145,17 @@ class PromptCompositionTest {
         val subagentPrompts = listOf(SubagentRole.EXECUTOR, SubagentRole.RESEARCHER).map { SystemPrompts.forSubagent(it) }
         (mainPrompts + subagentPrompts).forEach { prompt ->
             assertTrue(prompt.contains("put them in one batch and reason over the results"))
+        }
+        // 写者专属操作纪律（普通并行调用/bash 合并）只挂可写角色；RESEARCHER 只读不挂
+        val writerPrompts = mainPrompts + listOf(SystemPrompts.forSubagent(SubagentRole.EXECUTOR))
+        writerPrompts.forEach { prompt ->
             assertTrue(prompt.contains("Use ordinary parallel tool calls in the same response"))
             assertTrue(prompt.contains("successful results and revisit only what is missing"))
         }
+        val researcherPrompt = SystemPrompts.forSubagent(SubagentRole.RESEARCHER)
+        assertFalse(researcherPrompt.contains("Use ordinary parallel tool calls in the same response"), "研究者无写工具，不应挂写者专属操作段")
+        assertFalse(researcherPrompt.contains("one bash call"), "研究者无 shell，不应含 bash 合并调用指导")
+        assertFalse(researcherPrompt.contains("Writing-capable agents must"), "研究者不承担地图维护义务段")
         mainPrompts.forEach { prompt ->
             assertTrue(prompt.contains("independent generate_spec calls together in one response"))
             assertTrue(prompt.contains("Send write_plan alone and wait for specs"))
@@ -120,10 +171,15 @@ class PromptCompositionTest {
             val prompts = AgentMode.entries.map { SystemPrompts.build(it, enabled) } +
                 listOf(SubagentRole.EXECUTOR, SubagentRole.RESEARCHER).map { SystemPrompts.forSubagent(it, enabled) }
             prompts.forEach { prompt ->
-                assertEquals(enabled, prompt.contains("This model is billed per request"))
-                assertEquals(enabled, prompt.contains("Input and output tokens add no cost"))
+                assertEquals(enabled, prompt.contains("billing is dominated by request count"))
+                assertEquals(enabled, prompt.contains("Economize on requests, not on tokens"))
                 assertEquals(enabled, prompt.contains("Read together all files you can already locate"))
                 assertEquals(!enabled, prompt.contains("Use the project map and targeted searches to pick files and line ranges"))
+            }
+            // 写者专属段（含后台命令纪律）只挂可写角色；RESEARCHER 只读不挂
+            val writerPrompts = AgentMode.entries.map { SystemPrompts.build(it, enabled) } +
+                listOf(SystemPrompts.forSubagent(SubagentRole.EXECUTOR, enabled))
+            writerPrompts.forEach { prompt ->
                 assertTrue(prompt.contains("Keep background commands, overlapping writes, and dependencies out"))
             }
         }

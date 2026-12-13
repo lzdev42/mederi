@@ -18,6 +18,11 @@ import xyz.mederi.api.impl.SessionApiImpl
 import xyz.mederi.api.impl.SandboxApiImpl
 import xyz.mederi.api.impl.SkillApiImpl
 import xyz.mederi.api.impl.SubagentConfigApiImpl
+import xyz.mederi.artifact.ArtifactMaterializer
+import xyz.mederi.artifact.ArtifactEnvelopeRestore
+import xyz.mederi.artifact.DocumentFileStore
+import xyz.mederi.artifact.DocumentStore
+import xyz.mederi.artifact.SqliteDocumentCascade
 import xyz.mederi.tools.subagent.SubagentConfigManager
 import xyz.mederi.config.ConfigMigrationRequester
 import xyz.mederi.config.MederiConfig
@@ -90,7 +95,8 @@ import xyz.mederi.store.sqlite.SqliteSettingsStore
  * ```
  */
 class Mederi private constructor(
-    private val paths: MederiPaths?,
+    /** 双根存储注册表；纯内存模式（无 configDir）为 null。 */
+    val paths: MederiPaths?,
     val historyStore: HistoryStore?,
     val settingsStore: SettingsStore,
     val sandboxManager: xyz.mederi.tools.sandbox.SandboxManager,
@@ -131,8 +137,73 @@ class Mederi private constructor(
      */
     val modelCatalog: xyz.mederi.metadata.ModelCatalog,
     /** data.db 存储管理器（单写队列宿主）；纯内存模式（无 configDir）为 null。 */
-    val dataDatabaseManager: DatabaseManager? = null
+    val dataDatabaseManager: DatabaseManager? = null,
+    /** 需求看板 Manager（data.db 项目级，含修订记录强制门禁）；纯内存模式（无 configDir）为 null。 */
+    val kanban: xyz.mederi.kanban.RequirementManager? = null,
+    /** artifact 物化器（data.db + 项目文档根齐备时创建；纯内存模式为 null）。 */
+    val artifactMaterializer: ArtifactMaterializer? = null,
+    /** 存量 DocumentRef → 紧凑标签的启动迁移器（与物化器同源 Store；物化器为 null 时也为 null）。 */
+    val artifactEnvelopeRestore: ArtifactEnvelopeRestore? = null,
+    /** documents 索引（data.db）；纯内存模式为 null。 */
+    val documentStore: DocumentStore? = null,
+    /** 项目文档正文文件存储；纯内存模式为 null。 */
+    val documentFileStore: DocumentFileStore? = null
 ) {
+    /**
+     * 设置软件工作目录（真持久化：settings [ProjectManager.WORKING_DIRECTORY_KEY]）。
+     *
+     * 建目标骨架（工作根 + core 自管槽位 + `assistant/`）+ 写 settings + 重绑既有助理隐藏项目
+     * （ID / 会话 projectId 不动）。后续助理会话挂 `<path>/assistant/`。
+     *
+     * 不搬移、不删除任何存量数据，也不伪装即时迁移：运行中的 config.db / data.db 句柄仍指向
+     * 旧路径，新写入（含助理项目与后续会话数据）生效于下次重启。目标目录不可创建/不可写时
+     * 抛 [xyz.mederi.api.exception.MederiValidationException]，绝不静默回退到旧目录。
+     */
+    suspend fun setWorkingDirectory(path: String) {
+        require(path.isNotBlank()) { "Working directory must not be blank" }
+        val dir = java.io.File(path)
+        fun requireWritable(directory: java.io.File) {
+            if (!(directory.exists() || directory.mkdirs()) || !directory.isDirectory || !directory.canWrite()) {
+                throw xyz.mederi.api.exception.MederiValidationException(
+                    "Working directory is not writable: ${directory.absolutePath}"
+                )
+            }
+        }
+        requireWritable(dir)
+        val skeleton = MederiPaths(paths?.configRoot ?: dir, dir)
+        skeleton.ensureCoreDirectories()
+        listOf(
+            skeleton.dataDir, skeleton.skillsDir, skeleton.authDir, skeleton.debugDir,
+            skeleton.planEvidenceDir, skeleton.projectsDir, skeleton.worktreesDir, skeleton.workspaceSnapshotsDir,
+        ).forEach(::requireWritable)
+        val assistantDir = java.io.File(dir, ProjectManager.ASSISTANT_PROJECT_DIR_NAME)
+        requireWritable(assistantDir)
+        settingsStore.set(ProjectManager.WORKING_DIRECTORY_KEY, dir.absolutePath)
+        projectManager.rebindAssistantProject(dir.absolutePath)
+    }
+
+    /** 只读当前工作目录：settings 键是唯一真理源，未设置返回 null。 */
+    suspend fun getWorkingDirectory(): String? = settingsStore.get(ProjectManager.WORKING_DIRECTORY_KEY)
+
+    /**
+     * 按项目 + docId 读取已物化的文档正文：只信 documents 索引里的 (projectId, path)，
+     * 绝不采用消息里的绝对/展示路径。优先 content_md 备份，备份为空时读索引中的项目文档文件；
+     * 两者都取不到按 NotFound 处理（含文件已被删除或索引路径不可信）。
+     */
+    suspend fun readProjectDocument(projectId: String, docId: String): String {
+        // docId 全局唯一：projectId 缺失（旧标签/快照未就绪）或与索引不一致时按唯一键定位；
+        // 文件读取用行内真实 project_id，不信任调用方参数。
+        val document = documentStore?.findByProjectDoc(projectId, docId)
+            ?: documentStore?.findByDoc(docId)
+            ?: throw xyz.mederi.api.exception.MederiNotFoundException("Document not found: $docId")
+        val content = document.contentMd.takeIf { it.isNotBlank() }
+            ?: documentFileStore?.let { files ->
+                runCatching { files.read(document.projectId.orEmpty(), document.path).takeIf { it.isNotBlank() } }.getOrNull()
+            }
+            ?: throw xyz.mederi.api.exception.MederiNotFoundException("Document content unavailable: $docId")
+        return content
+    }
+
     companion object {
 
         /**
@@ -192,33 +263,17 @@ class Mederi private constructor(
             xyz.mederi.http.MederiHttpClientFactory.userAgent = config.userAgent
 
             val configDir = config.configDir?.let { expandUserHome(it) }
-
-            val paths = configDir?.let { dirPath ->
-                MederiPaths(dirPath).also { it.ensureDirectories() }
-            }
-
-            // === 旧版存储文件清理（须经用户批准，绝不擅删） ===
-            if (paths != null) {
-                handleLegacyFiles(paths, config.configMigrationRequester)
-            }
+            val configRoot = configDir?.let { java.io.File(it) }
+            // config.db 必须先打开：工作目录（settings 键）就存在这张库里。
+            configRoot?.mkdirs()
 
             // === 双库 driver：config.db（配置）/ data.db（会话数据） ===
             // driver 由装配层创建并共享；store 实现只接收 driver。
             // Schema.create 必须在此处执行（store 不再自建连接），.sq 全部用 IF NOT EXISTS，重复调用安全。
-            val configDriver = paths?.let {
-                createDriver(it.configDatabaseFile.absolutePath)
+            val configDriver = configRoot?.let { root ->
+                createDriver(MederiPaths.configDatabaseFile(root).absolutePath)
                     .also { driver -> MederiConfigDatabase.Schema.create(driver) }
             }
-            val dataDriver = paths?.let {
-                createDriver(it.dataDatabaseFile.absolutePath)
-                    .also { driver ->
-                        MederiDataDatabase.Schema.create(driver)
-                        migrateDataDb(driver)
-                    }
-            }
-            // data.db 存储管理器（B）：driver 经 Schema/迁移初始化后收口进 DatabaseManager，
-            // 四个 data store 共享其单写队列（写操作唯一串行入口，写竞争在构造上消失）。
-            val dataDbm = dataDriver?.let { DatabaseManager(it) }
 
             // === 配置库 store（config.db） ===
             val apiKeyStore = config.apiKeyStore
@@ -241,9 +296,58 @@ class Mederi private constructor(
                 ?: configDriver?.let { SqliteSettingsStore(it) }
                 ?: InMemorySettingsStore()
 
+            // === 软件工作目录解析：显式配置 > config.db settings 键 > 默认 <user.home>/Mederi ===
+            // SettingsStore 契约是 suspend；create 是同步工厂（与旧文件清理同例），在启动路径阻塞读取。
+            val storedWorkingDirectory = kotlinx.coroutines.runBlocking {
+                settingsStore.get(ProjectManager.WORKING_DIRECTORY_KEY)
+            }
+            val workingDirectory = config.workingDirectory
+                ?.takeIf { it.isNotBlank() }
+                ?.let(::expandUserHome)
+                ?: storedWorkingDirectory?.takeIf { it.isNotBlank() }
+                ?: MederiPaths.defaultWorkingRoot().absolutePath
+            val workingRoot = java.io.File(workingDirectory)
+            if (configRoot != null) {
+                // 自动落位：首次启动（键未设置）建目录并把选择持久化，后续重启沿用同一目录。
+                if (storedWorkingDirectory.isNullOrBlank()) {
+                    workingRoot.mkdirs()
+                    kotlinx.coroutines.runBlocking {
+                        settingsStore.set(ProjectManager.WORKING_DIRECTORY_KEY, workingRoot.absolutePath)
+                    }
+                }
+            }
+
+            val paths = configRoot?.let { MederiPaths(it, workingRoot).also { p -> p.ensureDirectories() } }
+            // 诊断落盘目录由装配层单点注入；纯内存模式清空注入，不写家目录。
+            xyz.mederi.debug.DebugLog.logDirectory = paths?.debugDir
+
+            // === 旧版存储文件清理（须经用户批准，绝不擅删） ===
+            if (paths != null) {
+                handleLegacyFiles(paths, config.configMigrationRequester)
+            }
+
+            val dataDriver = paths?.let {
+                createDriver(it.dataDatabaseFile.absolutePath)
+                    .also { driver ->
+                        MederiDataDatabase.Schema.create(driver)
+                        migrateDataDb(driver)
+                    }
+            }
+            // data.db 存储管理器（B）：driver 经 Schema/迁移初始化后收口进 DatabaseManager，
+            // 四个 data store 共享其单写队列（写操作唯一串行入口，写竞争在构造上消失）。
+            val dataDbm = dataDriver?.let { DatabaseManager(it) }
+
+            // artifact 物化：documents 索引随 data.db，正文随项目文档根；两者缺一即纯内存语义。
+            // 必须先于 historyStore 建好，才能把级联注入其删除事务（无循环依赖）。
+            val documentStore = dataDbm?.let(::DocumentStore)
+            val documentFileStore = paths?.projectsDir?.let(::DocumentFileStore)
+            val documentCascade = dataDbm?.let { db ->
+                documentStore?.let { SqliteDocumentCascade(db, it, documentFileStore) }
+            }
+
             // === 数据库 store（data.db） ===
             val historyStore = config.historyStore
-                ?: dataDbm?.let { SqliteHistoryStore(it) }
+                ?: dataDbm?.let { SqliteHistoryStore(it, documentCascade = documentCascade) }
                 ?: InMemoryHistoryStore()
 
             val sessionStore = config.sessionStore
@@ -268,10 +372,11 @@ class Mederi private constructor(
             // === Manager 层装配 ===
             val mcpConnector = McpConnector(mcpServerStore)
             val chatGptAuth = xyz.mederi.provider.oauth.ChatGptOAuthManager(
-                paths?.root?.let { java.io.File(it, "auth/chatgpt") }
+                paths?.authDir
             )
             val providerManager = ProviderManagerImpl(providerStore, apiKeyStore, chatGptAuth)
-            val projectManager = ProjectManagerImpl(projectStore, sessionStore, historyStore, diffStore, modelRequestStore)
+            // settingsStore 供隐藏助理项目惰性读取软件工作目录（[ProjectManager.getOrCreateAssistantProject]）。
+            val projectManager = ProjectManagerImpl(projectStore, sessionStore, historyStore, diffStore, modelRequestStore, settingsStore = settingsStore)
             val mcpServerManager = McpServerManagerImpl(mcpServerStore, mcpConnector)
             val mcpMarketManager = McpMarketManagerImpl(OfficialRegistrySource())
             // skills 需在 sessionManager 构造前就绪（注入系统提示词：主代理 + EXECUTOR 继承，见 AgentCapabilities）
@@ -287,9 +392,13 @@ class Mederi private constructor(
                 extraBufferCapacity = 256,
                 onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST,
             )
+            // 需求看板：data.db 项目级存储 + Manager（修订记录强制门禁），事件走同一 session 总线。
+            // 纯内存模式（无 configDir，dataDbm 为 null）时为 null。
+            val kanban = dataDbm?.let { xyz.mederi.store.SqliteRequirementStore(it) }
+                ?.let { store -> xyz.mederi.kanban.RequirementManager(store, sessionEvents) }
             val sandboxManager = xyz.mederi.tools.sandbox.SandboxManager(settingsStore, sessionEvents,
-                protectedDirectories = listOfNotNull(paths?.root?.canonicalPath), projectManager = projectManager)
-            val worktreesRoot = paths?.dataDir?.resolve("worktrees")?.absolutePath
+                protectedDirectories = listOfNotNull(paths?.configRoot?.canonicalPath), projectManager = projectManager)
+            val worktreesRoot = paths?.worktreesDir?.absolutePath
                 ?: java.io.File(System.getProperty("java.io.tmpdir"), MederiIdentity.PRODUCT_NAME + "-worktrees").absolutePath
             // 文件 API 必须能查询当前有效项目黑名单并过滤拒绝条目，故装配层把同一 SandboxManager 注入 WorkspaceManager。
             val workspaceManager = xyz.mederi.workspace.WorkspaceManager(
@@ -297,6 +406,8 @@ class Mederi private constructor(
                 sessionStore = sessionStore,
                 historyStore = historyStore,
                 worktreesRoot = worktreesRoot,
+                snapshotsRoot = paths?.workspaceSnapshotsDir?.absolutePath
+                    ?: xyz.mederi.workspace.WorkspaceManager.defaultSnapshotsRoot(worktreesRoot),
                 projectStore = projectStore,
                 settingsStore = settingsStore,
                 sandboxManager = sandboxManager,
@@ -308,6 +419,12 @@ class Mederi private constructor(
                 providerManager = providerManager,
                 sessionStore = sessionStore
             )
+            val artifactMaterializer = if (documentStore != null && documentFileStore != null) {
+                ArtifactMaterializer(historyStore, documentStore, documentFileStore, sessionStore)
+            } else null
+            val artifactEnvelopeRestore = if (artifactMaterializer != null && documentStore != null) {
+                ArtifactEnvelopeRestore(historyStore, sessionStore, documentStore)
+            } else null
             val sessionManager = SessionManagerImpl(
                 // RF-02：workspaceResolver 在本构造前创建，注入 TurnExecutor 解析 managed 工作区。
                 workspaceResolver = xyz.mederi.workspace.ExecutionWorkspaceResolver(
@@ -323,6 +440,8 @@ class Mederi private constructor(
                 modelRequestStore = modelRequestStore,
                 providerManager = providerManager,
                 diffStore = diffStore,
+                // 需求看板：纯内存模式（无 configDir）时 kanban 为 null，kanban_tool 不注册。
+                requirementManager = kanban,
                 mcpConnector = mcpConnector,
                 skills = skillManager,
                 subagentConfigManager = subagentConfigManager,
@@ -331,6 +450,9 @@ class Mederi private constructor(
                 workspacePreparer = workspaceManager::prepareSessionWorkspace,
                 // RF-07：turn 执行持工作区租约，归档/配额等待活跃执行结束后才快照。
                 leaseManager = workspaceManager.leaseManager,
+                // 项目计划根来自软件工作目录注册表，执行链与 UI 链共用同一 projectsDir。
+                projectsDir = paths?.projectsDir,
+                artifactMaterializer = artifactMaterializer,
             )
 
             // === API 层装配 ===
@@ -369,7 +491,12 @@ class Mederi private constructor(
                 skills = skillApi,
                 subagentConfigs = subagentConfigApi,
                 modelCatalog = modelCatalog,
-                dataDatabaseManager = dataDbm
+                dataDatabaseManager = dataDbm,
+                kanban = kanban,
+                artifactMaterializer = artifactMaterializer,
+                artifactEnvelopeRestore = artifactEnvelopeRestore,
+                documentStore = documentStore,
+                documentFileStore = documentFileStore
             )
         }
 
@@ -405,6 +532,8 @@ class Mederi private constructor(
             if (currentVersion >= DATA_DB_VERSION) return
 
             // 迁移脚本：版本号 → SQL 列表。新列仅吞“列已存在”，新表 CREATE IF NOT EXISTS。
+            // 注：v1–v7 保留（现有迁移测试依赖其从旧版本升级；用户库已跑到 v7，全新库由
+            // Schema.create 建表带全列，幂等 ALTER 对全新库是 no-op）。
             val migrations = linkedMapOf(
                 1 to listOf("ALTER TABLE sessions ADD COLUMN api_key_id TEXT"),
                 2 to listOf("ALTER TABLE sessions ADD COLUMN draft_text TEXT"),
@@ -432,6 +561,21 @@ class Mederi private constructor(
                 6 to listOf(
                     "CREATE TABLE IF NOT EXISTS model_requests (sequence INTEGER NOT NULL PRIMARY KEY, owner_session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, request_id TEXT NOT NULL, execution_session_id TEXT NOT NULL, started_at TEXT NOT NULL, usage_payload TEXT, completed INTEGER NOT NULL DEFAULT 0, UNIQUE (owner_session_id, request_id))",
                     "CREATE INDEX IF NOT EXISTS idx_model_requests_owner_sequence ON model_requests(owner_session_id, sequence)"
+                ),
+                7 to listOf(
+                    "ALTER TABLE sessions ADD COLUMN session_type TEXT NOT NULL DEFAULT 'WORK'"
+                ),
+                8 to listOf(
+                    "CREATE TABLE IF NOT EXISTS requirements (id TEXT NOT NULL PRIMARY KEY, project_id TEXT NOT NULL, type TEXT NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, payload TEXT NOT NULL)",
+                    "CREATE INDEX IF NOT EXISTS idx_requirements_project ON requirements(project_id)",
+                    "CREATE TABLE IF NOT EXISTS requirement_revisions (requirement_id TEXT NOT NULL, revision_note TEXT NOT NULL, created_at TEXT NOT NULL, payload TEXT NOT NULL)",
+                    "CREATE INDEX IF NOT EXISTS idx_requirement_revisions_req ON requirement_revisions(requirement_id)"
+                ),
+                9 to listOf(
+                    "CREATE TABLE IF NOT EXISTS documents (doc_id TEXT PRIMARY KEY, project_id TEXT, session_id TEXT NOT NULL, message_id TEXT NOT NULL, block_index INTEGER NOT NULL, title TEXT NOT NULL, path TEXT NOT NULL, mime_type TEXT NOT NULL, content_hash TEXT NOT NULL, size_bytes INTEGER NOT NULL, line_count INTEGER NOT NULL, char_count INTEGER NOT NULL, status TEXT NOT NULL, content_md TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE (message_id, block_index))",
+                    "CREATE INDEX IF NOT EXISTS idx_documents_project_doc ON documents(project_id, doc_id)",
+                    "CREATE INDEX IF NOT EXISTS idx_documents_session ON documents(session_id)",
+                    "CREATE INDEX IF NOT EXISTS idx_documents_message ON documents(message_id)"
                 )
             )
 
@@ -472,7 +616,7 @@ class Mederi private constructor(
         }
 
         /** 当前 data.db schema 版本（每次改 .sq schema 递增 + 加迁移脚本）。 */
-        internal const val DATA_DB_VERSION = 6
+        internal const val DATA_DB_VERSION = 9
 
         /** 创建 SQLite driver（WAL + 外键约束），建表。 */
         private fun createDriver(dbPath: String): app.cash.sqldelight.db.SqlDriver {
@@ -498,10 +642,10 @@ class Mederi private constructor(
          */
         private fun handleLegacyFiles(paths: MederiPaths, requester: ConfigMigrationRequester?) {
             val candidates = listOf(
-                java.io.File(paths.root, "config/providers"),
-                java.io.File(paths.root, "config/projects.json"),
-                java.io.File(paths.root, "config/mcp-servers.json"),
-                java.io.File(paths.root, "config/providers.json"),
+                java.io.File(paths.configRoot, "config/providers"),
+                java.io.File(paths.configRoot, "config/projects.json"),
+                java.io.File(paths.configRoot, "config/mcp-servers.json"),
+                java.io.File(paths.configRoot, "config/providers.json"),
                 java.io.File(paths.dataDir, MederiIdentity.PRODUCT_NAME + ".db"),
                 java.io.File(paths.dataDir, MederiIdentity.PRODUCT_NAME + ".db-wal"),
                 java.io.File(paths.dataDir, MederiIdentity.PRODUCT_NAME + ".db-shm")

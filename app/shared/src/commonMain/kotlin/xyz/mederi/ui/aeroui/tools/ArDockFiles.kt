@@ -49,7 +49,14 @@ import xyz.mederi.ui.aeroui.theme.ArDimens
 import xyz.mederi.ui.aeroui.theme.LocalArColors
 
 @Immutable
-data class ArDockFile(val path: String, val content: String, val diff: String? = null)
+data class ArDockFile(
+    val path: String,
+    val content: String,
+    val diff: String? = null,
+    /** 真实 diff 数据（FileDiff 契约直用）：before/after 渲染时 Myers 直算，优先于 [diff] 字符串。 */
+    val before: String? = null,
+    val after: String? = null,
+)
 
 @Composable
 internal fun ArDockFileSidebar(
@@ -59,7 +66,7 @@ internal fun ArDockFileSidebar(
     containerColor: Color = Color.Transparent,
 ) {
     val visibleFiles = remember(dock.snapshot.files, dock.reviewPaths, dock.showChanges) { dock.visibleDockFiles() }
-    val changedCount = if (dock.showChanges) visibleFiles.size else dock.snapshot.files.count { !it.diff.isNullOrBlank() }
+    val changedCount = if (dock.showChanges) visibleFiles.size else dock.snapshot.files.count { it.isChangedDockFile() }
     val selectedPath = visibleFiles.selectedDockFile(dock.selectedPath)?.path
     var expandedFolders by remember(dock.workspaceId) { mutableStateOf(emptySet<String>()) }
 
@@ -124,12 +131,19 @@ internal fun ArDockUiState.visibleDockFiles(): List<ArDockFile> {
     val scopedPaths = reviewPaths
     return if (showChanges) {
         snapshot.files.filter { file ->
-            !file.diff.isNullOrBlank() && (scopedPaths == null || file.path in scopedPaths)
+            file.isChangedDockFile() && (scopedPaths == null || file.path in scopedPaths)
         }
     } else {
         snapshot.files
     }
 }
+
+/**
+ * 变更文件判定（变更 Tab / Diff 面板 / 侧栏计数共用）：
+ * - 真实 diff 数据（[ArDockFile.before] 非空，FileDiff 契约直用，渲染时 Myers 直算）优先；
+ * - 或 unified diff 字符串非空（Fake / 旧数据 fallback）。
+ */
+private fun ArDockFile.isChangedDockFile(): Boolean = before != null || !diff.isNullOrBlank()
 
 internal fun List<ArDockFile>.selectedDockFile(path: String?): ArDockFile? =
     firstOrNull { it.path == path }

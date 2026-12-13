@@ -105,7 +105,7 @@ class SessionTitleService(
         }
 
         for ((provider, model) in buildCandidates(providers, currentProviderId)) {
-            val title = requestTitle(provider, model, prompt)
+            val title = requestTitle(session.id, provider, model, prompt)
             if (!title.isNullOrBlank()) return title
         }
 
@@ -114,7 +114,7 @@ class SessionTitleService(
             val provider = providers.firstOrNull { p -> p.models.any { it.id == snapshot.id } }
             val live = provider?.getModel(snapshot.id)
             if (provider != null && live != null) {
-                val title = requestTitle(provider, live, prompt)
+                val title = requestTitle(session.id, provider, live, prompt)
                 if (!title.isNullOrBlank()) return title
             }
         }
@@ -155,7 +155,7 @@ class SessionTitleService(
     }
 
     /** 用该供应商的 baseUrl + Key 请求标题；任何异常/空返回都视为该候选失败。 */
-    private suspend fun requestTitle(provider: Provider, model: AIModel, prompt: String): String? {
+    private suspend fun requestTitle(sessionId: String, provider: Provider, model: AIModel, prompt: String): String? {
         // 候选是"当前会话供应商"时才可能命中该会话选定的 key；其它候选供应商仍用默认 key
         val apiKey = preferredApiKeyId(provider.id)?.let { mederi.providerManager.getKeyValue(provider.id, it) }
             ?: mederi.providerManager.getDefaultKeyValue(provider.id)
@@ -167,7 +167,8 @@ class SessionTitleService(
                 apiKey = apiKey,
                 tag = "autotitle",
                 prompt = prompt,
-                maxTokens = MAX_TITLE_TOKENS
+                maxTokens = MAX_TITLE_TOKENS,
+                sessionId = sessionId,
             )
         }.onFailure { DebugLog.event(TAG, "标题请求失败 ${provider.name}/${model.name}: ${it.message}") }
             .getOrNull()

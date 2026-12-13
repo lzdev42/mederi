@@ -296,9 +296,11 @@ fun AppTheme(
 
 /**
  * Mederi 应用级 Markdown 配置唯一真理源：
- * 默认关闭 `==高亮==` 解析，防止代码与正文中裸写的比较运算符（如 `state==Running`）被误判为高亮标记。
+ * 默认关闭 `==高亮==` 解析，防止代码与正文中裸写的比较运算符（如 `state==Running`）被误判为高亮标记；
+ * `appendCoalesceThreshold = 16`：LLM 流式小 chunk 合并解析（对齐 [MarkdownConfig.LlmStreaming]），
+ * 避免每个 delta 都全量跑增量解析。
  */
-val MederiMarkdownConfig = MarkdownConfig(enableHighlight = false)
+val MederiMarkdownConfig = MarkdownConfig(enableHighlight = false, appendCoalesceThreshold = 16)
 
 /**
  * 获取适配当前 Mederi 主题配色的 [MarkdownColors]。

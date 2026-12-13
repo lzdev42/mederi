@@ -142,11 +142,17 @@ internal fun MarkdownDocumentRenderer(
         // 改用 onSizeChanged + mutableStateOf 在布局后获取宽度。
         // 关键：按 Document 隔离的宽度缓存做初始值，避免首帧 viewportWidthPx=0 → 高度=0 →
         // LazyColumn 判定 item 不可见 → dispose → thrashing；也避免不同宽度 item 共享错误宽度 → 回弹。
+        //
+        // 宽度量化：写入前对齐到 QUANTIZED_WIDTH_STEP_PX 网格。容器连续小步变宽
+        // （拖拽分栏、开合面板动画、窗口微调）落在同一网格内时写入同值 → 状态零变化
+        // → 零重组零重测，只有跨网格时才真实重排一次。文本块折行按网格代表宽度计算，
+        // 与实际可用宽最多差一个步长（64px）：不截断不溢出，仅换行位置略早/晚，视觉可接受；
+        // 表格列宽由 Compose Layout 按实际约束逐帧计算，不受此量化影响。
         var viewportWidthPx by remember {
             mutableStateOf(viewportWidthCache[document] ?: 0f)
         }
         Box(modifier = modifier.onSizeChanged { size ->
-            val w = size.width.toFloat()
+            val w = quantizeViewportWidth(size.width.toFloat())
             if (w != viewportWidthPx && w > 0f) {
                 if (!isStreaming) {
                     viewportWidthCache[document] = w
@@ -261,3 +267,10 @@ internal fun MarkdownDocumentRenderer(
         }
     }
 }
+
+/** 容器宽度量化网格步长（px）：拖拽/动画产生的连续小宽度变化吸附到网格。 */
+private const val QUANTIZED_WIDTH_STEP_PX = 64f
+
+/** 宽度对齐到量化网格（首帧 0 保持 0，正值向下取整到网格边界）。 */
+private fun quantizeViewportWidth(widthPx: Float): Float =
+    if (widthPx <= 0f) widthPx else (widthPx / QUANTIZED_WIDTH_STEP_PX).toInt() * QUANTIZED_WIDTH_STEP_PX

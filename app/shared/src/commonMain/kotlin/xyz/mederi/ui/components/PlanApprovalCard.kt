@@ -26,6 +26,8 @@ import mederi.app.shared.generated.resources.plan_approval_rejected
 import mederi.app.shared.generated.resources.plan_approval_status_other
 import mederi.app.shared.generated.resources.plan_approval_title
 import mederi.app.shared.generated.resources.plan_approval_title_default
+import mederi.app.shared.generated.resources.plan_version_label
+import mederi.app.shared.generated.resources.plan_version_reapproval
 import mederi.app.shared.generated.resources.plan_read_full
 import mederi.app.shared.generated.resources.plan_status_completed
 import mederi.app.shared.generated.resources.plan_status_in_progress
@@ -93,6 +95,13 @@ fun PlanApprovalCard(
         if (request.id.isNotBlank()) {
             Text(request.id, style = WorkspaceStyle.Caption, color = colors.textMuted)
         }
+        Text(
+            text = if (isPending && request.version > 1) {
+                stringResource(Res.string.plan_version_reapproval, request.version)
+            } else stringResource(Res.string.plan_version_label, request.version),
+            style = WorkspaceStyle.Caption,
+            color = if (isPending && request.version > 1) colors.accentText else colors.textSecondary,
+        )
         val summary = request.summary.ifBlank { request.title }
         if (summary.isNotBlank()) {
             Text(summary, style = WorkspaceStyle.Body, color = colors.textSecondary)

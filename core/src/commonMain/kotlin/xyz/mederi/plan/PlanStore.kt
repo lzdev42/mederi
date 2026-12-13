@@ -1,15 +1,18 @@
 package xyz.mederi.plan
 
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import xyz.mederi.config.MederiIdentity
+import xyz.mederi.config.MederiPaths
 import xyz.mederi.domain.model.AgentMode
 import xyz.mederi.debug.DebugLog
 import java.io.File
 /**
  * 从项目目录列表中查找 `.mederi/` 工作目录。
  * 多目录项目取第一个找到的 `.mederi/`。
- * 只读语义：不存在返回 null，绝不创建（读路径用）。
+ * 只读语义：不存在返回 null，绝不创建。仅供 Notebook 等非计划用途使用——
+ * 计划根目录由装配层注入，PlanStore 不再从项目目录派生。
  */
 internal fun findMederiDir(projectDirectories: List<String>): File? =
     projectDirectories.firstNotNullOfOrNull { dir ->
@@ -18,24 +21,32 @@ internal fun findMederiDir(projectDirectories: List<String>): File? =
     }
 
 /**
- * 确保 `.mederi/` 工作目录存在，不存在时自动初始化。
+ * 确保 `.mederi/` 工作目录存在，不存在时自动初始化（Notebook 写路径自愈）。
+ * 计划目录不在这里创建：计划只走装配层注入的项目计划根。
  */
 internal fun ensureMederiDir(projectDirectories: List<String>): File? {
     findMederiDir(projectDirectories)?.let { return it }
     val main = projectDirectories.firstOrNull() ?: return null
     val mederi = File(main, MederiIdentity.projectWorkdirName)
-    File(mederi, "plans").mkdirs()
-    File(mederi, "plans-done").mkdirs()
+    mederi.mkdirs()
     val notebook = File(mederi, "notebook.md")
     if (!notebook.exists()) notebook.writeText("# 工作日志\n")
     return mederi
 }
 
+/**
+ * 计划存储根 = `<workingRoot>/projects/<projectId>/plans/`（由装配层注入）。
+ * plans-done / plans-voided 与 plans 同级，均挂在同一项目计划根下。
+ * 计划唯一真理源就是这里的 plan.json；不再双写 plan-evidence / 项目仓库 `.mederi/`。
+ */
 class PlanStore(
-    private val projectDirectories: List<String>,
-    private val artifactRoot: String? = null,
-    private val authorityRoot: String? = null
+    val projectId: String,
+    private val projectPlansRoot: File,
 ) {
+
+    init {
+        require(projectId.matches(Regex("[A-Za-z0-9_-]+"))) { "Invalid project id: $projectId" }
+    }
 
     private companion object {
         /**
@@ -47,15 +58,85 @@ class PlanStore(
 
     private val json = Json { prettyPrint = true; ignoreUnknownKeys = true }
 
-    private val authorityDirectory: File? get() = authorityRoot?.let { root ->
-        val artifactDirectory = artifactRoot?.let(::File) ?: File(projectDirectories.first(), MederiIdentity.projectWorkdirName)
-        val logicalRoot = File(artifactDirectory.absoluteFile.parentFile.canonicalFile, artifactDirectory.name)
-        val workspaceKey = sha256(logicalRoot.path.toByteArray())
-        File(root, "plan-evidence/$workspaceKey")
-    }
+    /**
+     * 正文内容指纹：只投影人审的正文性字段；子任务 status、验证结果、验收记录、执行进度、
+     * spec（批准后生成的 HOW，属执行态）、specChanges（审计追加记录）与时间戳一律不参与，
+     * 避免 verify_subtask 状态写入或 generate_spec 修正被误判为需要重新批准的内容修订。
+     */
+    @Serializable
+    private data class ContentFingerprint(
+        val title: String,
+        val summary: String,
+        val goal: List<String>,
+        val approach: String,
+        val testMethod: String,
+        val inScope: List<String>,
+        val outScope: List<String>,
+        val userReviewRequired: List<String>,
+        val openQuestions: List<String>,
+        val keyDecisions: List<Decision>,
+        val changes: List<PlannedChange>,
+        val dataAndParams: List<String>,
+        val risks: List<String>,
+        val successCriteria: List<String>,
+        val architecture: String?,
+        val researchNotes: String,
+        val appendix: String?,
+        val baselines: Map<String, BaselineRecord>,
+        val subtasks: List<SubtaskFingerprint>,
+    )
 
-    private fun sha256(bytes: ByteArray): String =
-        java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+    @Serializable
+    private data class SubtaskFingerprint(
+        val index: Int,
+        val name: String,
+        val planDetail: String,
+        val targetFiles: List<String>,
+        val decisions: List<Decision>,
+        val cases: List<ContractCase>,
+        val check: CheckSpec?,
+        val dependsOn: List<Int>,
+        val parallelizable: Boolean,
+        val appendix: String?,
+    )
+
+    private fun contentFingerprint(plan: Plan): String = json.encodeToString(
+        ContentFingerprint.serializer(),
+        ContentFingerprint(
+            title = plan.title,
+            summary = plan.summary,
+            goal = listOf(plan.background, plan.problemAnalysis, plan.expectedOutcome),
+            approach = plan.approach,
+            testMethod = plan.testMethod,
+            inScope = plan.inScope,
+            outScope = plan.outScope,
+            userReviewRequired = plan.userReviewRequired,
+            openQuestions = plan.openQuestions,
+            keyDecisions = plan.keyDecisions,
+            changes = plan.changes,
+            dataAndParams = plan.dataAndParams,
+            risks = plan.risks,
+            successCriteria = plan.successCriteria,
+            architecture = plan.architecture,
+            researchNotes = plan.researchNotes,
+            appendix = plan.appendix,
+            baselines = plan.baselines,
+            subtasks = plan.subtasks.map { st ->
+                SubtaskFingerprint(
+                    index = st.index,
+                    name = st.name,
+                    planDetail = st.planDetail,
+                    targetFiles = st.targetFiles,
+                    decisions = st.decisions,
+                    cases = st.cases,
+                    check = st.check,
+                    dependsOn = st.dependsOn,
+                    parallelizable = st.parallelizable,
+                    appendix = st.appendix,
+                )
+            },
+        )
+    )
 
     private fun decodePlan(file: File): Plan =
         try {
@@ -65,13 +146,6 @@ class PlanStore(
             // —— 抛出带文件路径上下文的 SerializationException，沿统一异常体系如实报错。
             throw SerializationException("无法解析计划文件 ${file.path}：${failure.message}", failure)
         }
-
-    private fun authoritativePlan(planId: String): File? =
-        authorityDirectory?.takeIf { planId.matches(Regex("[A-Za-z0-9_-]+")) }?.resolve("$planId.json")
-
-    private fun readProjection(file: File): Plan? = decodePlan(file).takeUnless {
-        authorityRoot != null && it.subtasks.any { task -> task.acceptanceCases.isNotEmpty() }
-    }
 
     private fun writePlanFile(file: File, payload: String) {
         file.parentFile.mkdirs()
@@ -85,88 +159,50 @@ class PlanStore(
         }
     }
 
-    private fun getMederiDir(): File? {
-        if (artifactRoot != null) return File(artifactRoot)
-        return findMederiDir(projectDirectories)
-    }
-
-    private fun getEnsureMederiDir(): File? {
-        if (artifactRoot != null) {
-            val f = File(artifactRoot)
-            if (!f.exists()) f.mkdirs()
-            File(f, "plans").mkdirs()
-            File(f, "plans-done").mkdirs()
-            val notebook = File(f, "notebook.md")
-            if (!notebook.exists()) notebook.writeText("# 工作日志\n")
-            return f
-        }
-        return ensureMederiDir(projectDirectories)
-    }
-
-    private val plansDir: File? get() = getMederiDir()?.let { File(it, "plans") }
-
-    private val writePlansDir: File? get() = getEnsureMederiDir()?.let { File(it, "plans") }
+    private val plansDir: File get() = File(projectPlansRoot, "plans")
+    private val plansDoneDir: File get() = File(projectPlansRoot, "plans-done")
+    private val plansVoidedDir: File get() = File(projectPlansRoot, "plans-voided")
 
     /**
      * 计划目录：`plans/{planId}/`。一个计划一个目录，下面挂 plan.json / plan.md /
      * research.md / reports/ / walkthrough.md。聚合根真理源 = plan.json，其余为工作文件。
      */
-    private fun planDir(planId: String, write: Boolean = false): File? {
-        val base = if (write) writePlansDir else plansDir
-        return base?.let { File(it, planId) }
-    }
+    private fun planDir(planId: String): File? =
+        if (planId.matches(Regex("[A-Za-z0-9_-]+"))) File(plansDir, planId) else null
 
     private fun writePlanDir(planId: String): File? {
-        val dir = planDir(planId, write = true) ?: return null
+        val dir = planDir(planId) ?: return null
         if (!dir.exists()) dir.mkdirs()
         return dir
     }
 
     /**
-     * 保存计划：双文件落盘到 `plans/{planId}/` 目录。
-     * - `plan.json`：机器可读真理源（load 全走它，解析零歧义）
-     * - `plan.md`：纯人读 Markdown（无 JSON 注释块），批准 UI / 用户点开阅读的就是它
+     * 原地写 `plans/{planId}/plan.json` + `plan.md`：
+     * - `plan.json` 是机器可读真理源（load 全走它）
+     * - `plan.md` 是唯一一份纯人读正文；修订历史不落盘，只在展示期拼装
      */
-    fun save(plan: Plan) = save(plan, captureProposal = false)
-
-    private fun save(plan: Plan, captureProposal: Boolean) {
+    fun save(plan: Plan) {
         val payload = json.encodeToString(Plan.serializer(), plan)
-        val authority = if (plan.subtasks.any { it.acceptanceCases.isNotEmpty() }) authoritativePlan(plan.id) else null
-        if (authority != null) {
-            val artifactDirectory = artifactRoot?.let(::File) ?: File(projectDirectories.first(), MederiIdentity.projectWorkdirName)
-            val expectedRoot = File(artifactDirectory.absoluteFile.parentFile.canonicalFile, artifactDirectory.name)
-            val expectedDir = File(expectedRoot, "plans/${plan.id}")
-            require(expectedDir.canonicalFile == expectedDir) { "Plan projection directory must not traverse symlinks." }
-        }
         val dir = checkNotNull(writePlanDir(plan.id)) { "Could not create the plan directory for ${plan.id}." }
-        if (captureProposal) captureProposal(plan, dir)
         writePlanFile(File(dir, "plan.md"), buildMarkdown(plan))
         writePlanFile(File(dir, "plan.json"), payload)
-        if (authority != null) writePlanFile(authority, payload)
     }
 
     fun load(planId: String): Plan? {
-        if (!planId.matches(Regex("[A-Za-z0-9_-]+"))) return null
-        authoritativePlan(planId)?.takeIf { it.exists() }?.let { return decodePlan(it) }
         val file = planDir(planId)?.let { File(it, "plan.json") } ?: return null
-        return if (file.exists()) readProjection(file) else null
+        return if (file.exists()) decodePlan(file) else null
     }
 
-    /** 精确读取用户选中的计划，包含已归档或被替换的版本。 */
+    /** 精确读取用户选中的计划，包含已归档或作废的版本。 */
     fun loadPlanForDocument(sessionId: String, planId: String): Plan? = synchronized(planWriteLock) {
         if (!planId.matches(Regex("[A-Za-z0-9_-]+"))) return null
-        val plan = load(planId) ?: getMederiDir()?.let { root ->
-            listOf("plans-done", "plans-voided").firstNotNullOfOrNull { folder ->
-                File(root, "$folder/$planId/plan.json").takeIf { it.isFile }?.let(::readProjection)
-            }
+        val plan = load(planId) ?: listOf(plansDoneDir, plansVoidedDir).firstNotNullOfOrNull { folder ->
+            File(folder, "$planId/plan.json").takeIf { it.isFile }?.let(::decodePlan)
         }
         plan?.takeIf { it.sessionId == sessionId && it.id == planId }
     }
 
-    /**
-     * 优先加载正在执行或已获批准的版本。替换草案等待审批期间，旧版仍是当前执行版本。
-     * 如果会话还没有可执行的计划，则返回最近的待批草案。
-     */
+    /** 优先加载正在执行或已获批准的版本；没有可执行计划时返回最近的待批草案。 */
     fun loadBySession(sessionId: String): Plan? {
         val plans = listBySession(sessionId)
         return executablePlan(plans) ?: plans.firstOrNull { it.status == PlanStatus.PENDING_APPROVAL }
@@ -174,42 +210,87 @@ class PlanStore(
 
     internal data class PlanLifecycleChange(val plan: Plan, val path: String, val voidedPlanIds: List<String>)
 
-    /** 持久化新版后再变更旧版。人工审批期间只清理被替代的待批草案。 */
-    internal fun submitDraft(draft: Plan): PlanLifecycleChange? = synchronized(planWriteLock) {
+    /**
+     * 提交 write_plan / converge_plan / generate_spec 修订：同一个 planId 原地更新。
+     *
+     * [revisionSummary] 是 AI 写的一行简述，只有正文内容指纹变化时写入修订档；
+     * 纯执行态提交只落 plan.json/plan.md，不递增 version、不落修订档。
+     * 内容修订一律回到 PENDING_APPROVAL 等待重批（ AUTONOMOUS 亦不跳过，ST2 适配审批链）。
+     *
+     * 无隐式命中（2026-12-11，req-804a375c）：previous 只认 draft.id 精确命中的既有计划——
+     * 盘上不存在的 id 一律走新建，绝不隐式改道去修订会话活跃计划。
+     * 曾因「planId 空 + 会话有活跃计划」被隐式顶掉旧计划正文造成覆盖事故；
+     * 要修订必须显式携带 planId（草案 id 必在上一条工具返回里，刷新草案同样显式）。
+     */
+    internal fun submitDraft(draft: Plan, revisionSummary: String = ""): PlanLifecycleChange? = synchronized(planWriteLock) {
         val priorPlans = listBySession(draft.sessionId)
-        val previous = executablePlan(priorPlans)
-        val autoApprove = draft.agentMode == AgentMode.AUTONOMOUS
-        if (previous != null) require(!draft.revisionReason.isNullOrBlank()) {
-            "Supply revisionReason when revising the current plan."
+        val explicit = load(draft.id)?.takeIf { it.sessionId == draft.sessionId }
+        val previous = explicit
+        if (previous != null) require(revisionSummary.isNotBlank()) {
+            "Supply revisionSummary when revising plan ${previous.id} '${previous.title}' (current status: ${previous.status})."
         }
-        val plan = draft.copy(
-            replacesPlanId = previous?.id,
-            revisionReason = draft.revisionReason?.trim()?.takeIf { previous != null },
-            status = if (autoApprove) PlanStatus.APPROVED else PlanStatus.PENDING_APPROVAL,
+        if (previous == null) {
+            val created = draft.copy(
+                projectId = projectId,
+                version = 1,
+                status = if (draft.agentMode == AgentMode.AUTONOMOUS) PlanStatus.APPROVED else PlanStatus.PENDING_APPROVAL,
+            )
+            save(created)
+            val path = getPlanAbsolutePath(created.id) ?: return null
+            val superseded = if (created.status == PlanStatus.APPROVED) priorPlans.filterNot { it.isTerminal }
+                else priorPlans.filter { it.status == PlanStatus.PENDING_APPROVAL }
+            return PlanLifecycleChange(created, path, voidPlans(superseded, "被新建计划 ${created.id} 作废（write_plan 创建）"))
+        }
+
+        val next = draft.copy(id = previous.id, projectId = projectId, version = previous.version)
+        if (contentFingerprint(previous) == contentFingerprint(next)) {
+            // 执行态提交：只更新机器真理源 plan.json；plan.md/版本/修订档都不动。
+            val statusOnly = next.copy(status = previous.status)
+            val dir = checkNotNull(planDir(statusOnly.id)) { "Could not find the plan directory for ${statusOnly.id}." }
+            writePlanFile(File(dir, "plan.json"), json.encodeToString(Plan.serializer(), statusOnly))
+            val path = getPlanAbsolutePath(statusOnly.id) ?: return null
+            return PlanLifecycleChange(statusOnly, path, emptyList())
+        }
+
+        val oldMarkdown = buildMarkdown(previous)
+        // 修订回待批：APPROVAL 模式等用户重批；AUTONOMOUS 模式自动批准立即执行（设计定案）。
+        val revised = next.copy(
+            version = previous.version + 1,
+            status = if (draft.agentMode == AgentMode.AUTONOMOUS) PlanStatus.APPROVED else PlanStatus.PENDING_APPROVAL,
         )
-        if (autoApprove && plan.subtasks.any { !acceptanceFilesMatch(it) }) return null
-        if (previous != null) {
-            val directory = checkNotNull(planDir(previous.id))
-            captureProposal(previous, directory)
-        }
-        save(plan, captureProposal = true)
-        val path = getPlanAbsolutePath(plan.id) ?: return null
-        val superseded = if (autoApprove) priorPlans.filterNot { it.isTerminal }
-            else priorPlans.filter { it.status == PlanStatus.PENDING_APPROVAL }
-        PlanLifecycleChange(plan, path, voidPlans(superseded))
+        save(revised)
+        writeRevisionFile(revised.id, revisionSummary.trim(), oldMarkdown, buildMarkdown(revised))
+        val path = getPlanAbsolutePath(revised.id) ?: return null
+        return PlanLifecycleChange(revised, path, emptyList())
     }
 
-    /** 待批内容及验收文件仍与用户看到的版本一致时，批准新版并作废被替代的版本。 */
+    /** 待批内容仍与磁盘一致时激活该计划（同 ID 原地修订不产生旧版残本）。 */
     internal fun approveDraft(draft: Plan): PlanLifecycleChange? = synchronized(planWriteLock) {
-        if (draft.status != PlanStatus.PENDING_APPROVAL || load(draft.id) != draft ||
-            draft.subtasks.any { !acceptanceFilesMatch(it) }) return null
+        if (draft.status != PlanStatus.PENDING_APPROVAL || load(draft.id) != draft) return null
         val path = getPlanAbsolutePath(draft.id) ?: return null
         val plans = listBySession(draft.sessionId)
-        if (draft.revisionReason != null && executablePlan(plans)?.id != draft.replacesPlanId) return null
         val superseded = plans.filter { it.id != draft.id && !it.isTerminal }
         val plan = draft.copy(status = PlanStatus.APPROVED)
         save(plan)
-        PlanLifecycleChange(plan, path, voidPlans(superseded))
+        PlanLifecycleChange(plan, path, voidPlans(superseded, "被计划 ${plan.id} 批准取代（approveDraft）"))
+    }
+
+    /**
+     * 2026-12-12 用户拍板：拒绝=作废+终态事件。跨 turn 拒绝单个待批计划的终态写入：
+     * status→VOIDED 原地写 plan.json，不递增 version、不写修订档、不改 plan.md 正文。
+     * 与 [voidActivePlans] 不同，这里不把目录搬去 plans-voided/——拒绝后必须由 [load]
+     * 立即读到 VOIDED；水合只映射 PENDING_APPROVAL，故审批卡不会重建。
+     */
+    internal fun voidPlan(draft: Plan, reason: String): Plan? = synchronized(planWriteLock) {
+        if (draft.status != PlanStatus.PENDING_APPROVAL || load(draft.id) != draft) return null
+        val dir = planDir(draft.id) ?: return null
+        val voided = draft.copy(
+            status = PlanStatus.VOIDED,
+            voidedAt = java.time.Instant.now().toString(),
+            voidReason = reason,
+        )
+        writePlanFile(File(dir, "plan.json"), json.encodeToString(Plan.serializer(), voided))
+        voided
     }
 
     private fun executablePlan(plans: List<Plan>): Plan? =
@@ -220,34 +301,21 @@ class PlanStore(
      * 按 createdAt 降序排列。
      */
     fun listBySession(sessionId: String): List<Plan> {
-        val authoritative = authorityDirectory?.listFiles { file -> file.extension == "json" }
-            ?.mapNotNull { file ->
-                try {
-                    decodePlan(file)
-                } catch (failure: Exception) {
-                    // 列表读取容忍单个坏文件：记日志并跳过，其余计划照常返回（与 allPlans 同语义）。
-                    DebugLog.error("PlanStore", "authoritative plan.json 无法解析，跳过: ${file.path}: ${failure.message}", failure)
-                    null
-                }
-            }.orEmpty()
-        val authoritativeIds = authoritative.mapTo(mutableSetOf()) { it.id }
-        val all = authoritative.filter { it.sessionId == sessionId }.toMutableList()
-        val mederi = getMederiDir() ?: return all.sortedByDescending { it.createdAt }
-        for (sub in listOf("plans", "plans-done", "plans-voided")) {
-            val dir = File(mederi, sub)
+        val all = mutableListOf<Plan>()
+        for (dir in listOf(plansDir, plansDoneDir, plansVoidedDir)) {
             if (!dir.isDirectory) continue
             dir.listFiles { f -> f.isDirectory }?.forEach { subDir ->
                 val file = File(subDir, "plan.json")
                 if (file.exists()) {
-                    val projected = try {
-                        readProjection(file)
+                    val plan = try {
+                        decodePlan(file)
                     } catch (failure: Exception) {
                         // 列表读取容忍单个坏文件：记日志并跳过，其余计划照常返回（与 allPlans 同语义）。
                         DebugLog.error("PlanStore", "plan.json 无法解析，跳过: ${file.path}: ${failure.message}", failure)
                         null
                     }
-                    projected?.let {
-                        if (it.id !in authoritativeIds && it.sessionId == sessionId) all.add(it)
+                    plan?.let {
+                        if (it.sessionId == sessionId) all.add(it)
                     }
                 }
             }
@@ -255,93 +323,13 @@ class PlanStore(
         return all.sortedByDescending { it.createdAt }
     }
 
-    internal fun recordManualAcceptance(
-        sessionId: String, planId: String, caseId: String, observed: String, evidence: String, confirmedBy: String
-    ): Plan? = updatePlan(planId) { plan ->
-        if (plan.sessionId != sessionId || plan.status !in setOf(PlanStatus.APPROVED, PlanStatus.IN_PROGRESS))
-            return@updatePlan null
-        val task = plan.subtasks.firstOrNull { it.acceptanceCases.any { case -> case.id == caseId && case.manual } }
-            ?: return@updatePlan null
-        if (task.overallAcceptance && !readyForOverallAcceptance(plan, task)) return@updatePlan null
-        val case = task.acceptanceCases.first { it.id == caseId }
-        val sourceDigests = implementationDigests(plan, task)
-        val runs = task.acceptanceRuns + AcceptanceRun.manual(case, observed, evidence, confirmedBy)
-            .copy(sourceDigests = sourceDigests)
-        val latest = task.acceptanceCases.map { expected ->
-            runs.asReversed().firstNotNullOfOrNull { run ->
-                run.observations.firstOrNull { it.caseId == expected.id }?.let { run to it }
-            }?.takeIf { (run, _) -> run.sourceDigests == sourceDigests }?.second?.verdict
-        }
-        val status = when {
-            latest.all { it == AcceptanceVerdict.PASS } -> SubtaskStatus.COMPLETED
-            latest.any { it == AcceptanceVerdict.FAIL } -> SubtaskStatus.FAILED
-            else -> SubtaskStatus.IN_PROGRESS
-        }
-        val updated = plan.copy(subtasks = plan.subtasks.map {
-            if (it.index == task.index) task.copy(status = status, acceptanceRuns = runs) else it
-        })
-        if (updated.isAllCompleted) updated.copy(status = PlanStatus.COMPLETED) else updated
-    }
-
     fun acceptanceReport(sessionId: String, planId: String): String? = synchronized(planWriteLock) {
         if (!planId.matches(Regex("[A-Za-z0-9_-]+"))) return null
-        val plan = load(planId) ?: getMederiDir()?.let { dir ->
-            listOf("plans-done", "plans-voided").firstNotNullOfOrNull { folder ->
-                readProjection(File(dir, "$folder/$planId/plan.json"))
-            }
+        val plan = load(planId) ?: listOf(plansDoneDir, plansVoidedDir).firstNotNullOfOrNull { folder ->
+            decodePlan(File(folder, "$planId/plan.json"))
         }
         plan?.takeIf { it.sessionId == sessionId && it.id == planId }?.let(::buildAcceptanceReport)
     }
-
-    internal fun pinAcceptanceFiles(paths: List<String>): Map<String, String> {
-        val project = File(projectDirectories.first()).canonicalFile
-        return paths.associateWith { path ->
-            val requested = File(path)
-            require(path.isNotBlank() && !requested.isAbsolute &&
-                requested.toPath().none { it.toString() in setOf("..", ".git", MederiIdentity.projectWorkdirName, ".codex", ".agents", ".aws") }) {
-                "Acceptance file must be a project-relative collector, assertion or fixture: $path"
-            }
-            val file = File(project, path).canonicalFile
-            require(file.toPath().startsWith(project.toPath()) && file.isFile && file.length() <= 16 * 1024 * 1024) {
-                "Acceptance file is missing, outside the workspace, or larger than 16 MiB: $path"
-            }
-            sha256(file.readBytes())
-        }
-    }
-
-    /** Scope is the files declared in the plan, not a snapshot of the entire checkout. */
-    internal fun implementationDigests(plan: Plan, task: Subtask): Map<String, String> {
-        val project = File(projectDirectories.first()).canonicalFile
-        val paths = if (task.overallAcceptance) plan.subtasks.flatMap { it.targetFiles } + plan.changes.map { it.filePath }
-            else task.targetFiles
-        return paths.filterNot { it.endsWith('/') }.distinct().sorted().associateWith { path ->
-            runCatching {
-                val requested = File(path)
-                val file = (if (requested.isAbsolute) requested else File(project, path)).canonicalFile
-                when {
-                    !file.toPath().startsWith(project.toPath()) -> "outside-workspace"
-                    file.isFile && file.length() <= 16 * 1024 * 1024 -> sha256(file.readBytes())
-                    file.isDirectory -> "directory"
-                    !file.exists() -> "missing"
-                    else -> "unavailable"
-                }
-            }.getOrDefault("unavailable")
-        }
-    }
-
-    internal fun readyForOverallAcceptance(plan: Plan, overall: Subtask): Boolean =
-        plan.subtasks.filter { it.index != overall.index }.all { task ->
-            if (task.status != SubtaskStatus.COMPLETED || !acceptanceFilesMatch(task)) return@all false
-            val current = implementationDigests(plan, task)
-            task.acceptanceCases.all { case ->
-                val run = task.acceptanceRuns.lastOrNull { attempt -> attempt.observations.any { it.caseId == case.id } }
-                run != null && run.sourceDigests == current &&
-                    run.observations.any { it.caseId == case.id && it.verdict == AcceptanceVerdict.PASS }
-            }
-        }
-
-    internal fun acceptanceFilesMatch(subtask: Subtask): Boolean =
-        runCatching { pinAcceptanceFiles(subtask.acceptanceFiles.keys.toList()) == subtask.acceptanceFiles }.getOrDefault(false)
 
     fun loadActive(): Plan? =
         allPlans()
@@ -349,21 +337,27 @@ class PlanStore(
             .maxByOrNull { it.createdAt }
 
     /** 读取 plans/ 目录全部可解析计划（每个计划一个子目录，读 plan.json）。 */
-    private fun allPlans(): List<Plan> {
-        val dir = plansDir ?: return emptyList()
-        return dir.listFiles { f -> f.isDirectory }
-            ?.mapNotNull { subDir ->
-                val file = File(subDir, "plan.json")
-                if (!file.exists()) return@mapNotNull null
-                try {
-                    decodePlan(file)
-                } catch (failure: Exception) {
-                    // 列表读取容忍单个坏目录：记日志并跳过该计划，其余计划照常返回。
-                    DebugLog.error("PlanStore", "plan.json 无法解析，跳过: ${file.path}: ${failure.message}", failure)
-                    null
-                }
+    fun allPlans(): List<Plan> = plansIn(listOf(plansDir))
+
+    /**
+     * 项目级只读全量列表：活跃 plans/ + 归档 plans-done/ + 作废 plans-voided/。
+     * 与 [allPlans] 同样容忍单个坏 plan.json（记日志跳过，其余照常返回）。
+     */
+    fun allPlansIncludingArchived(): List<Plan> =
+        plansIn(listOf(plansDir, plansDoneDir, plansVoidedDir))
+
+    private fun plansIn(dirs: List<File>): List<Plan> = dirs.flatMap { dir ->
+        dir.listFiles { f -> f.isDirectory }.orEmpty().mapNotNull { subDir ->
+            val file = File(subDir, "plan.json")
+            if (!file.exists()) return@mapNotNull null
+            try {
+                decodePlan(file)
+            } catch (failure: Exception) {
+                // 列表读取容忍单个坏目录：记日志并跳过该计划，其余计划照常返回。
+                DebugLog.error("PlanStore", "plan.json 无法解析，跳过: ${file.path}: ${failure.message}", failure)
+                null
             }
-            ?: emptyList()
+        }
     }
 
     /**
@@ -372,21 +366,26 @@ class PlanStore(
      *
      * @return 被作废的计划 id列表（由调用方用于发 PLAN_PROGRESS(voided) 事件）。
      */
-    fun voidActivePlans(sessionId: String): List<String> = synchronized(planWriteLock) {
-        voidPlans(listBySession(sessionId).filterNot { it.isTerminal })
+    fun voidActivePlans(sessionId: String, reason: String = "作废（voidActivePlans 调用方未说明原因）"): List<String> = synchronized(planWriteLock) {
+        voidPlans(listBySession(sessionId).filterNot { it.isTerminal }, reason)
     }
 
-    private fun voidPlans(plans: List<Plan>): List<String> =
+    private fun voidPlans(plans: List<Plan>, reason: String): List<String> =
         plans.mapNotNull { plan ->
-            val voided = updatePlan(plan.id) { if (it.isTerminal) null else it.copy(status = PlanStatus.VOIDED) }
+            val voided = updatePlan(plan.id) {
+                if (it.isTerminal) null else it.copy(
+                    status = PlanStatus.VOIDED,
+                    voidedAt = java.time.Instant.now().toString(),
+                    voidReason = reason,
+                )
+            }
             voided?.id?.also(::moveToVoided)
         }
 
     /** 把整个 `plans/{planId}/` 目录移入 `plans-voided/{planId}/`（作废留痕，对称 archive）。 */
     private fun moveToVoided(planId: String) {
-        val dst = getEnsureMederiDir()?.let { File(it, "plans-voided") } ?: return
-        dst.mkdirs()
-        val src = planDir(planId, write = true) ?: return
+        val dst = plansVoidedDir.apply { mkdirs() }
+        val src = planDir(planId) ?: return
         if (src.exists()) {
             // copyRecursively：copyTo 对目录只创建空壳不递归；plan.json/research.md/reports/ 必须整树搬走
             src.copyRecursively(File(dst, planId), overwrite = true)
@@ -395,13 +394,12 @@ class PlanStore(
     }
 
     /**
-     * 返回 plan 文件相对项目目录的路径，如 `.mederi/plans/plan_abc/plan.md`。
+     * 返回 plan 文件相对软件工作目录的路径，如 `projects/proj_x/plans/plan_abc/plan.md`。
      */
     fun getPlanRelativePath(planId: String): String? {
-        val mederi = getMederiDir() ?: return null
-        for (sub in listOf("plans", "plans-done", "plans-voided")) {
-            val file = File(File(mederi, sub), "$planId/plan.md")
-            if (file.exists()) return "${MederiIdentity.projectWorkdirName}/$sub/$planId/plan.md"
+        for (dir in listOf(plansDir, plansDoneDir, plansVoidedDir)) {
+            val file = File(dir, "$planId/plan.md")
+            if (file.exists()) return "${MederiPaths.PROJECTS_DIR_NAME}/$projectId/${dir.name}/$planId/plan.md"
         }
         return null
     }
@@ -411,9 +409,8 @@ class PlanStore(
      * 调用方（UI/桥接层）无需项目目录上下文即可直接读取文件。
      */
     fun getPlanAbsolutePath(planId: String): String? {
-        val mederi = getMederiDir() ?: return null
-        for (sub in listOf("plans", "plans-done", "plans-voided")) {
-            val file = File(File(mederi, sub), "$planId/plan.md")
+        for (dir in listOf(plansDir, plansDoneDir, plansVoidedDir)) {
+            val file = File(dir, "$planId/plan.md")
             if (file.exists()) return file.absolutePath
         }
         return null
@@ -427,9 +424,8 @@ class PlanStore(
         writePlanDir(planId)?.absolutePath
 
     fun archive(planId: String): Unit = synchronized(planWriteLock) {
-        val dst = getEnsureMederiDir()?.let { File(it, "plans-done") } ?: return
-        dst.mkdirs()
-        val src = planDir(planId, write = true) ?: return
+        val dst = plansDoneDir.apply { mkdirs() }
+        val src = planDir(planId) ?: return
         if (src.exists()) {
             // copyRecursively：copyTo 对目录只创建空壳不递归；plan.json/walkthrough.md/reports/ 必须整树搬走
             src.copyRecursively(File(dst, planId), overwrite = true)
@@ -466,15 +462,14 @@ class PlanStore(
     }
 
     /**
-     * 落盘独立研究报告到 `.mederi/research/{timestamp}.md`（无活跃 plan 时）。
+     * 落盘独立研究报告到 `projects/<projectId>/research/{timestamp}.md`（无活跃 plan 时）。
      *
      * 触发时机：researcher 子代理完成、但无活跃 plan（分诊阶段调研）。
      * 用途：研究报告始终落盘——父上下文只收摘要+路径，需要详情时 read_file。
      * 返回：写入文件的绝对路径；写盘失败返回 null。
      */
     fun writeStandaloneResearchReport(text: String): String? {
-        val mederi = getEnsureMederiDir() ?: return null
-        val dir = File(mederi, "research").apply { mkdirs() }
+        val dir = File(projectPlansRoot.parentFile, "research").apply { mkdirs() }
         val fileName = "${java.time.Instant.now().toString().replace(":", "-").replace(".", "-")}.md"
         val file = File(dir, fileName)
         file.writeText(text)
@@ -535,10 +530,17 @@ class PlanStore(
             sb.appendLine()
             sb.appendLine("### 子任务 ${st.index + 1}：${st.name}")
             sb.appendLine("```")
-            sb.appendLine(st.verification.command)
+            // 契约计划取 check 命令；legacy 子任务保持原 verification 命令输出。
+            sb.appendLine(st.check?.command?.takeIf { it.isNotBlank() } ?: st.verification?.command.orEmpty())
             sb.appendLine("```")
-            if (st.verification.expected.isNotBlank())
-                sb.appendLine("- 预期结果：${st.verification.expected}")
+            if (st.cases.isNotEmpty()) {
+                st.cases.forEach { case ->
+                    sb.appendLine("- 用例 ${case.id}：输入 ${case.input} · 观测 ${case.observationSource} · " +
+                        "预期 ${case.expected.shapeLabel()}·${case.expected.asText()} · 来源 ${case.referenceLabel()}")
+                }
+            } else if (st.verification?.expected?.isNotBlank() == true) {
+                sb.appendLine("- 预期结果：${st.verification?.expected}")
+            }
         }
         sb.appendLine()
 
@@ -549,6 +551,8 @@ class PlanStore(
             sb.appendLine()
             sb.appendLine("- **$status** — 子任务 ${st.index + 1}（${st.name}）")
             r?.evidence?.let { sb.appendLine("  - 证据：$it") }
+            // 契约维度聚合：每 case 列出预期 / 实测 / 判定 / 参照来源。
+            appendCaseVerdicts(sb, st, prefix = "  - ")
         }
         sb.appendLine()
 
@@ -579,53 +583,57 @@ class PlanStore(
 
     fun planMarkdown(plan: Plan): String = buildMarkdown(plan)
 
-    /** 页尾仅供用户阅读。上下文组装和执行继续读取 plan.md。 */
+    /**
+     * 页尾仅供用户阅读：把该计划目录里的修订档拼成「修订历史」。
+     * 拼装只发生在返回文本里，磁盘上的 plan.md 永远是正文单份、不含附录。
+     */
     fun planDocumentMarkdown(plan: Plan): String {
         val body = planMarkdown(plan)
-        val reason = plan.revisionReason ?: return body
-        val (before, after) = synchronized(planWriteLock) {
-            val previous = plan.replacesPlanId?.let { loadPlanForDocument(plan.sessionId, it) }
-            previous?.let(::readProposal) to readProposal(plan)
+        val files = synchronized(planWriteLock) { revisionFiles(plan.id) }
+        if (files.isEmpty()) return body
+        val entries = files.mapIndexed { index, file ->
+            val stamp = revisionFileNamePattern.matchEntire(file.name)?.groupValues?.get(1)
+                ?: file.nameWithoutExtension
+            val summary = file.readText().lineSequence().first { it.isNotBlank() }.trim()
+            // 每次实质修订恰好 +1，按文件名排序即可还原每份修订档写入时的版本号。
+            val version = plan.version - (files.size - 1 - index)
+            "$stamp —— $summary（v$version）"
         }
-        val revision = if (before != null && after != null) {
-            renderPlanRevisionMarkdown(before, after, reason)
-        } else {
-            "## 修订记录\n\n修订快照缺失，无法比较。"
-        }
-        return "$body\n\n---\n\n$revision"
+        return "$body\n\n---\n\n## 修订历史\n\n${entries.joinToString("\n")}"
     }
 
-    private fun proposalFile(plan: Plan, directory: File): File {
-        val authority = authoritativePlan(plan.id)?.takeIf { plan.subtasks.any { task -> task.acceptanceCases.isNotEmpty() } }
-        if (authority != null) return File(authority.parentFile, "proposals/${plan.id}.md")
-        val root = checkNotNull(getMederiDir()).let { File(it.absoluteFile.parentFile.canonicalFile, it.name) }
-        val expectedDir = File(root, "${directory.parentFile.name}/${plan.id}")
-        require(directory.canonicalFile == expectedDir) { "Plan snapshot directory must not traverse symlinks." }
-        return File(directory, "proposal.md")
+    private val revisionFileNamePattern = Regex("^(\\d{4}-\\d{2}-\\d{2}-\\d{4})(-\\d+)?\\.md$")
+
+    /** 单计划目录内的修订档，按文件名（时间 + 同分钟序号）升序。 */
+    private fun revisionFiles(planId: String): List<File> {
+        val dir = planDir(planId)?.takeIf { it.isDirectory }
+            ?: listOf(plansDoneDir, plansVoidedDir).firstNotNullOfOrNull { root ->
+                File(root, planId).takeIf { it.isDirectory }
+            }
+            ?: return emptyList()
+        return dir.listFiles { f -> f.isFile && revisionFileNamePattern.matches(f.name) }
+            ?.sortedBy { it.name }
+            ?: emptyList()
     }
 
-    private fun captureProposal(plan: Plan, directory: File) {
-        val file = proposalFile(plan, directory)
-        if (!java.nio.file.Files.exists(file.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-            writePlanFile(file, buildMarkdown(plan, proposalOnly = true))
-        }
+    /** 第一段是 AI 简述；其后是代码对修订前后 plan.md 正文逐处比对的改动清单。 AI 不碰清单。 */
+    private fun writeRevisionFile(planId: String, summary: String, before: String, after: String) {
+        val dir = checkNotNull(writePlanDir(planId)) { "Could not create the revision directory for $planId." }
+        val stamp = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd-HHmm"))
+        var file = File(dir, "$stamp.md")
+        var suffix = 2
+        while (file.exists()) file = File(dir, "$stamp-${suffix++}.md")
+        val oneLineSummary = summary.lines().joinToString(" ") { it.trim() }.trim()
+        writePlanFile(file, "$oneLineSummary\n\n${renderPlanRevisionMarkdown(before, after)}\n")
     }
 
-    private fun readProposal(plan: Plan): String? {
-        val directory = getPlanAbsolutePath(plan.id)?.let { File(it).parentFile } ?: return null
-        val file = proposalFile(plan, directory)
-        return file.takeIf {
-            java.nio.file.Files.isRegularFile(it.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)
-        }?.readText()
-    }
-
-    private fun buildMarkdown(plan: Plan, proposalOnly: Boolean = false): String {
+    private fun buildMarkdown(plan: Plan): String {
         val sb = StringBuilder()
-        val structured = plan.subtasks.any { it.acceptanceCases.isNotEmpty() }
+        // 契约计划（有 cases）渲染 I/O 契约段；存量计划仍按 legacy verification 段渲染（仅供归档阅读）。
+        val usesContract = plan.subtasks.any { it.cases.isNotEmpty() }
         // ===== Part 1: Implementation Plan（给人读，纯 Markdown）=====
         // 段名规范化：用户语言（中文）+ 英文括注；正文内容由 AI 按提示词规则用用户语言撰写
         sb.appendLine("# 计划（Plan）：${plan.title}")
-        if (!proposalOnly) plan.replacesPlanId?.let { sb.appendLine("替代计划版本：`$it`") }
         sb.appendLine()
         // 内部状态（Status/Created/AgentMode）由 UI 卡片与侧边栏呈现，不写进文档
         sb.appendLine("## 项目背景（Project Context）")
@@ -669,7 +677,7 @@ class PlanStore(
         sb.appendLine(plan.approach)
         sb.appendLine()
 
-        if (!structured && plan.testMethod.isNotBlank()) {
+        if (!usesContract && plan.testMethod.isNotBlank()) {
             sb.appendLine("## 验证计划（Verification Plan）")
             sb.appendLine(plan.testMethod)
             sb.appendLine()
@@ -705,7 +713,7 @@ class PlanStore(
         // ===== Part 2: 子任务（Brief 批准时可见；Spec 批准后由 generate_spec 派生）=====
         sb.appendLine("## 子任务（Subtasks）")
         sb.appendLine()
-        if (structured && plan.keyDecisions.isNotEmpty()) {
+        if (usesContract && plan.keyDecisions.isNotEmpty()) {
             sb.appendLine("### 关键决策")
             plan.keyDecisions.forEach { decision ->
                 sb.appendLine("- ${decision.question} · ${decision.choice} · ${decision.rationale}")
@@ -714,11 +722,11 @@ class PlanStore(
         }
         plan.subtasks.forEach { st ->
             sb.appendLine("### 子任务 ${st.index + 1}：${st.name}")
-            if (!proposalOnly) sb.appendLine("**状态**：${st.status}")
+            sb.appendLine("**状态**：${st.status}")
             if (st.targetFiles.isNotEmpty()) sb.appendLine("**文件**：${st.targetFiles.joinToString(", ")}")
             if (st.dependsOn.isNotEmpty()) sb.appendLine("**依赖**：${st.dependsOn.joinToString(", ") { "T-${it + 1}" }}")
-            if (st.acceptanceCases.isNotEmpty())
-                sb.appendLine("**任务 ID**：T-${st.index + 1} · **验收用例**：${st.acceptanceCases.joinToString { it.id }}")
+            if (st.cases.isNotEmpty())
+                sb.appendLine("**任务 ID**：T-${st.index + 1} · **验收用例**：${st.cases.joinToString { it.id }}")
             if (st.parallelizable) sb.appendLine("**可并行**：是")
             sb.appendLine()
             sb.appendLine("#### 简述（Brief）")
@@ -730,12 +738,12 @@ class PlanStore(
                 sb.appendLine(st.appendix)
                 sb.appendLine()
             }
-            if (!proposalOnly && !st.spec.isNullOrBlank()) {
+            if (!st.spec.isNullOrBlank()) {
                 sb.appendLine("#### 执行清单（Spec）")
                 sb.appendLine(st.spec)
                 sb.appendLine()
             }
-            if (!proposalOnly && st.specChanges.isNotEmpty()) {
+            if (st.specChanges.isNotEmpty()) {
                 // 严格 append-only：修正留痕（完整旧 spec 文本保存在 plan.json 的审计记录里）
                 sb.appendLine("#### Spec 修正记录（append-only）")
                 st.specChanges.forEachIndexed { i, c ->
@@ -751,22 +759,46 @@ class PlanStore(
                 }
                 sb.appendLine()
             }
-            if (st.acceptanceCases.isNotEmpty()) return@forEach
+            if (st.cases.isNotEmpty()) {
+                if (st.verificationResult != null || st.acceptanceRuns.isNotEmpty()) {
+                    sb.appendLine()
+                    sb.appendLine("#### 验证结果（Verification Result）")
+                    sb.appendLine("- 状态：${st.verificationResult?.status ?: st.status}")
+                    st.verificationResult?.evidence?.takeIf { it.isNotBlank() }?.let { sb.appendLine("- 证据：$it") }
+                    st.verificationResult?.rootCause?.let { sb.appendLine("- 根因：$it") }
+                    st.verificationResult?.remediation?.let { sb.appendLine("- 补救：$it") }
+                    st.verificationResult?.commandExitCode?.let { sb.appendLine("- 命令退出码：$it") }
+                    if (st.verificationResult?.machineMismatch == true)
+                        sb.appendLine("- ⚠ 机器判定与模型判定矛盾（异常态，已要求主代理告知用户）")
+                    appendCaseVerdicts(sb, st)
+                    st.verificationResult?.commandOutput?.takeIf { it.isNotBlank() }?.let {
+                        sb.appendLine("- 命令真实输出（截断；plan.json 中也仅保留截断输出）：")
+                        sb.appendLine("```")
+                        sb.appendLine(it.take(800))
+                        sb.appendLine("```")
+                    }
+                }
+                sb.appendLine()
+                return@forEach
+            }
             sb.appendLine("#### 验证（Verification）")
-            sb.appendLine(st.verification.command)
-            if (st.verification.expected.isNotBlank()) sb.appendLine("预期结果：${st.verification.expected}")
-            if (st.verification.expectStdoutContains.isNotEmpty())
-                sb.appendLine("机器校验·输出必须包含：${st.verification.expectStdoutContains.joinToString(" | ")}")
-            if (st.verification.expectStdoutNotContains.isNotEmpty())
-                sb.appendLine("机器校验·输出不得包含：${st.verification.expectStdoutNotContains.joinToString(" | ")}")
-            if (!proposalOnly && st.verificationChanges.isNotEmpty()) {
+            sb.appendLine(st.verification?.command.orEmpty())
+            if (st.verification != null) sb.appendLine(
+                "⚠ 旧格式计划（stdout 字面量契约）不可再 verify；如需验收请用 write_plan 重建 I/O 契约计划。"
+            )
+            if (st.verification?.expected?.isNotBlank() == true) sb.appendLine("预期结果：${st.verification?.expected}")
+            if (st.verification?.expectStdoutContains?.isNotEmpty() == true)
+                sb.appendLine("机器校验·输出必须包含：${st.verification?.expectStdoutContains?.joinToString(" | ")}")
+            if (st.verification?.expectStdoutNotContains?.isNotEmpty() == true)
+                sb.appendLine("机器校验·输出不得包含：${st.verification?.expectStdoutNotContains?.joinToString(" | ")}")
+            if (st.verificationChanges.isNotEmpty()) {
                 sb.appendLine()
                 sb.appendLine("##### 验证契约修正记录（append-only）")
                 st.verificationChanges.forEachIndexed { i, c ->
                     sb.appendLine("- #${i + 1} `${c.oldSpec.command}` → `${c.newSpec.command}`：${c.reason}（${c.timestamp}）")
                 }
             }
-            st.verificationResult?.takeUnless { proposalOnly }?.let { r ->
+            st.verificationResult?.let { r ->
                 sb.appendLine()
                 sb.appendLine("#### 验证结果（Verification Result）")
                 sb.appendLine("- 状态：${r.status}")
@@ -788,20 +820,30 @@ class PlanStore(
         sb.appendLine("---")
         sb.appendLine()
 
-        if (structured) {
-            sb.appendLine("## 验收用例（Acceptance Cases）")
+        if (usesContract) {
+            if (plan.baselines.isNotEmpty()) {
+                sb.appendLine("## 基线（Baselines）")
+                plan.baselines.values.sortedBy { it.id }.forEach { baseline ->
+                    sb.appendLine("- **${baseline.id}** · 流程：${baseline.flow} · 实测：${baseline.measured} · " +
+                        "采集时间：${baseline.capturedAt}" +
+                        (baseline.conditions.takeIf { it.isNotBlank() }?.let { " · 条件：$it" } ?: ""))
+                }
+                sb.appendLine()
+            }
+            sb.appendLine("## 契约用例（Contract Cases）")
             sb.appendLine()
             if (plan.testMethod.isNotBlank()) {
                 sb.appendLine(plan.testMethod)
                 sb.appendLine()
             }
             plan.subtasks.forEach { task ->
-                val section = if (task.overallAcceptance) "整体验收" else "任务验收"
-                sb.appendLine("### $section · T-${task.index + 1} · ${task.name}")
+                if (task.cases.isEmpty()) return@forEach
+                sb.appendLine("### 任务验收 · T-${task.index + 1} · ${task.name}")
                 sb.appendLine()
-                if (task.verification.command.isNotBlank()) sb.appendLine("- 取证命令：${task.verification.command}")
-                task.acceptanceFiles.forEach { (path, digest) -> sb.appendLine("- 验收文件 `$path` · SHA-256 `$digest`") }
-                task.acceptanceCases.forEach { case -> appendAcceptanceCase(sb, case) }
+                if (task.check?.command?.isNotBlank() == true) sb.appendLine("- 取证命令：${task.check?.command}")
+                task.check?.cwd?.takeIf { it.isNotBlank() }?.let { sb.appendLine("- 取证工作目录：$it") }
+                task.check?.timeoutSeconds?.let { sb.appendLine("- 取证超时：$it 秒") }
+                task.cases.forEach { case -> appendAcceptanceCase(sb, case, plan.baselines[case.baselineId]) }
                 sb.appendLine()
             }
             sb.appendLine("---")
@@ -821,7 +863,7 @@ class PlanStore(
             sb.appendLine(plan.businessLogic)
             sb.appendLine()
         }
-        if (!structured && plan.keyDecisions.isNotEmpty()) {
+        if (!usesContract && plan.keyDecisions.isNotEmpty()) {
             sb.appendLine("## 关键决策（Key Decisions）")
             plan.keyDecisions.forEach { d ->
                 sb.appendLine("- **${d.question}** -> ${d.choice}")

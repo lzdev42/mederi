@@ -26,10 +26,11 @@ fun App() {
     AppTheme(themeMode = theme, reducedMotion = reducedMotion) {
         AppEnvironment {
             // 原 UI（阶段性保留）：
-            // MainScreen()
+            //MainScreen()
 
-            // 新 Aero UI（MVI 架构，默认从主页 Home 启动）：
-            ArMainScreen()
+//             新 Aero UI（MVI 架构，默认从主页 Home 启动）：
+//             数据层恒直连真实 AiCore（ArCoreRepository），未接域展示诚实空态。
+             ArMainScreen()
         }
     }
 }

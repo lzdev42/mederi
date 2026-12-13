@@ -136,6 +136,7 @@ flowchart TB
 | Mermaid 缓存目录 | `~/.mederi/mermaid/` | — | `cacheDir`（MainActivity 注入） | NSCachesDirectory | no-op（同文档 DOM 渲染） |
 | RemoteGate 密码门 | 无 | 无 | 无 | 无 | **有**（包在 MederiApp 外层） |
 | `AppInfo.platformInfo()`（UA 平台信息） | `System.getProperty(os.name/version/arch)` | 同 desktop | `Build.VERSION.RELEASE` + `SUPPORTED_ABIS` | `UIDevice.systemVersion` + `kotlin.native.Platform.cpuArchitecture` | 解析 `navigator.userAgent` |
+| `Platform.isWindowsPlatform`（工作目录 C 盘警示） | `os.name.contains("Windows")` | 同 desktop | `false` | `false` | `false` |
 | UI 布局 | Row: Sidebar + Workspace（宽 ≥768dp）；窄屏抽屉 | — | 同 shared 逻辑 | 同 shared 逻辑 | 同 shared 逻辑 |
 
 ## 4. 分层架构与依赖方向（core）
@@ -170,7 +171,8 @@ flowchart TD
 | `~/.mederi/skills/` | skill 包（每个 skill 一个子目录，含 SKILL.md） | Koog discoverSkills 自动发现根 | SkillManagerImpl |
 | `config.db/settings[sandbox.projects.{projectId}.settings]` | 每项目需要批准/完全访问、额外可写根、拒绝路径及命令规则 | SandboxManager 唯一真理，desktop/server/遥控同源；旧全局权限及设备偏好不迁移 | SettingsStore |
 | `~/.mederi/preferences.json` | UI 偏好（theme、遥控端口、选中态、推理档位记忆） | **设备级语义**，app:shared 层管理，不进库 | PreferencesStore |
-| `<项目>/.mederi/` | plans/{planId}/（plan.json/plan.md/research.md/reports/NN-executor.md/walkthrough.md，一计划一目录）、plans-done/、plans-voided/、.mederi/research/（无活跃 plan 时 researcher 独立报告）、notebook.md | 计划系统文件（机器+人读双份） | PlanStore / Notebook |
+| `<工作目录>/projects/<projectId>/` | plans/{planId}/（plan.json/plan.md（唯一正文）/YYYY-MM-DD-HHmm.md 修订档/research.md/reports/NN-executor.md/walkthrough.md，一计划一目录）、plans-done/、plans-voided/ | 计划唯一真理源 = `<工作目录>/projects/<projectId>/plans/`；同 ID 修订原地落盘，plan-evidence 双写已退役、不写项目仓库 | PlanStore（执行链 / UI 链同源） |
+| `<项目>/.mederi/` | notebook.md、research/（无活跃 plan 时 researcher 独立报告） | 非计划运行时产物；创建项目不允许生成 .mederi/plans | Notebook / WorkspaceSnapshotService |
 
 ## 6. 硬性规则速查索引（细节见 AGENTS.md）
 

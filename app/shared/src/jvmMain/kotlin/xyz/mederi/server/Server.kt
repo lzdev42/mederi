@@ -49,6 +49,8 @@ import io.ktor.server.sse.sse
 import io.ktor.sse.ServerSentEvent
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlin.time.Duration.Companion.seconds
 import xyz.mederi.api.exception.MederiException
@@ -73,7 +75,9 @@ import xyz.mederi.core.contract.dto.InstallSkillInput
 import xyz.mederi.core.contract.dto.McpServerJsonResponse
 import xyz.mederi.core.contract.dto.SetMcpServerEnabledInput
 import xyz.mederi.core.contract.dto.SetSkillsRootInput
+import xyz.mederi.core.contract.dto.SetWorkingDirectoryInput
 import xyz.mederi.core.contract.dto.SkillsRootResponse
+import xyz.mederi.core.contract.dto.WorkingDirectoryResponse
 import xyz.mederi.core.contract.dto.UpdateConversationSettingsInput
 import xyz.mederi.core.contract.dto.UpdateMcpServerInput
 import xyz.mederi.core.contract.dto.ProviderUpdateInput
@@ -336,6 +340,16 @@ fun Route.v1Routes(aiCore: AiCore) {
         call.respondResult(runCatching { aiCore.setCompactionThresholdPercent(input.percent) })
     }
 
+    // 软件工作目录：GET 返回宿主 settings 键当前值，POST 转调 core 校验+落键+建骨架（重启生效）
+    get("/v1/working-directory") {
+        val path = aiCore.observeWorkingDirectory().first()
+        call.respondData(WorkingDirectoryResponse(path))
+    }
+    post("/v1/working-directory") {
+        val input = call.receive<SetWorkingDirectoryInput>()
+        call.respondResult(aiCore.setWorkingDirectory(input.path))
+    }
+
     // ------------------------------------------------------------------
     // Project
     // ------------------------------------------------------------------
@@ -425,6 +439,95 @@ fun Route.v1Routes(aiCore: AiCore) {
     get("/v1/projects/{projectId}/sandbox/status") {
         call.respondResult(aiCore.getSandboxStatus(call.parameters["projectId"]!!))
     }
+
+    // 项目级计划列表：薄转调 AiCore，状态/版本号由 core 原样带出（不在此处加工）
+    get("/v1/projects/{projectId}/plans") {
+        call.respondResult(aiCore.getProjectPlans(call.parameters["projectId"]!!))
+    }
+
+    // 项目计划观察流：AiCore.observeProjectPlans 的首帧 + 事件重拉结果，整表快照逐帧下发
+    sse("/v1/projects/{projectId}/plans/stream") {
+        heartbeat {
+            period = 15.seconds
+            eventProvider = { ServerSentEvent(comments = "ping") }
+        }
+        val projectId = call.parameters["projectId"]!!
+        aiCore.observeProjectPlans(projectId).collect { plans ->
+            send(ServerSentEvent(data = json.encodeToString(ListSerializer(ProjectPlanItem.serializer()), plans)))
+        }
+    }
+
+    // 计划详情（人话汇报 + 人工确认项）：薄转调 AiCore，只读投影，不改计划状态
+    get("/v1/projects/{projectId}/plans/{planId}/detail") {
+        call.respondResult(
+            aiCore.getPlanDetail(call.parameters["projectId"]!!, call.parameters["planId"]!!)
+        )
+    }
+
+    // 文档卡 reader：按项目 + docId 取正文；NotFound 经 respondError 映射为 404
+    get("/v1/projects/{projectId}/documents/{docId}") {
+        aiCore.getProjectDocument(call.parameters["projectId"]!!, call.parameters["docId"]!!).fold(
+            onSuccess = { call.respondText(it, ContentType.parse("text/markdown")) },
+            onFailure = { call.respondError(it) },
+        )
+    }
+
+    // ------------------------------------------------------------------
+    // 需求看板（D06 看板域；observe 复用 GET 列表经 .first()，与助理会话同模式）
+    // ------------------------------------------------------------------
+
+    get("/v1/projects/{projectId}/requirements") {
+        val page = call.request.queryParameters["page"]?.toIntOrNull() ?: 1
+        val pageSize = call.request.queryParameters["pageSize"]?.toIntOrNull() ?: 20
+        val onlyDone = call.request.queryParameters["onlyDone"]?.toBooleanStrictOrNull() ?: false
+        call.respondResult(
+            aiCore.listRequirementSummaries(
+                projectId = call.parameters["projectId"]!!,
+                onlyDone = onlyDone,
+                page = page,
+                pageSize = pageSize,
+            )
+        )
+    }
+    get("/v1/requirements/{id}") {
+        call.respondResult(aiCore.getRequirementDetail(call.parameters["id"]!!))
+    }
+    // 卡 ↔ 计划：薄转调 AiCore 的会话枚举桥（含归档/作废、隔离他卡），服务器不做目录扫描
+    get("/v1/projects/{projectId}/requirements/{cardId}/plans") {
+        call.respondResult(
+            aiCore.getRequirementPlans(call.parameters["projectId"]!!, call.parameters["cardId"]!!)
+        )
+    }
+    post("/v1/projects/{projectId}/requirements") {
+        val input = call.receive<AddRequirementInput>()
+        call.respondResult(aiCore.addRequirement(call.parameters["projectId"]!!, input))
+    }
+    patch("/v1/requirements/{id}") {
+        val input = call.receive<UpdateRequirementInput>()
+        call.respondResult(aiCore.updateRequirement(call.parameters["id"]!!, input))
+    }
+    post("/v1/requirements/{id}/status") {
+        val input = call.receive<UpdateRequirementStatusInput>()
+        call.respondResult(aiCore.updateRequirementStatus(call.parameters["id"]!!, input.newStatus, input.revisionNote))
+    }
+    // 人工验收（用户裁决，不进 AI 工具面）：通过/驳回薄转调 AiCore；驳回原因空白 → 400。
+    post("/v1/requirements/{id}/approve") {
+        val input = call.receive<ReviewRequirementInput>()
+        call.respondResult(aiCore.approveRequirement(call.parameters["id"]!!, input.reviewer))
+    }
+    post("/v1/requirements/{id}/reject") {
+        val input = call.receive<ReviewRequirementInput>()
+        val reason = input.reason
+        if (reason.isNullOrBlank()) {
+            call.respondError(MederiValidationException("驳回原因必填"))
+        } else {
+            call.respondResult(aiCore.rejectRequirement(call.parameters["id"]!!, input.reviewer, reason))
+        }
+    }
+    delete("/v1/requirements/{id}") {
+        call.respondResult(aiCore.deleteRequirement(call.parameters["id"]!!))
+    }
+
     get("/v1/sessions/{id}/plans/{planId}/acceptance-report") {
         aiCore.getPlanAcceptanceReport(call.parameters["id"]!!, call.parameters["planId"]!!).fold(
             onSuccess = { call.respondText(it, ContentType.parse("text/markdown")) },
@@ -441,10 +544,6 @@ fun Route.v1Routes(aiCore: AiCore) {
             onSuccess = { call.respondText(it, ContentType.parse("text/markdown")) },
             onFailure = { call.respondError(it) },
         )
-    }
-    post("/v1/sessions/{id}/plans/{planId}/manual-acceptance") {
-        val input = call.receive<xyz.mederi.core.contract.models.ManualPlanAcceptanceInput>()
-        call.respondResult(aiCore.recordPlanManualAcceptance(call.parameters["id"]!!, call.parameters["planId"]!!, input))
     }
     post("/v1/sessions/{id}/plans/{planId}/approve") {
         val input = call.receive<ResolvePlanApprovalInput>()
@@ -464,6 +563,21 @@ fun Route.v1Routes(aiCore: AiCore) {
     }
     get("/v1/sessions/{id}/office-preview") {
         call.respondResult(aiCore.previewOffice(call.parameters["id"]!!, call.parameters["path"] ?: ""))
+    }
+
+    // ------------------------------------------------------------------
+    // 助理会话（隐藏系统项目 assistant；GET /v1/projects 已过滤掉它，列表只经本路由暴露）
+    // ------------------------------------------------------------------
+
+    get("/v1/assistant/sessions") {
+        call.respondData(aiCore.observeAssistantConversations().first())
+    }
+    post("/v1/assistant/sessions") {
+        val input = call.receive<xyz.mederi.core.contract.dto.CreateAssistantConversationInput>()
+        call.respondResult(aiCore.createAssistantConversation(input.title))
+    }
+    post("/v1/assistant/sessions/main") {
+        call.respondResult(aiCore.ensureMainAssistantConversation())
     }
 
     // ------------------------------------------------------------------

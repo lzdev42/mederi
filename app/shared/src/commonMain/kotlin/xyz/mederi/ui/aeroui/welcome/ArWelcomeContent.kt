@@ -112,6 +112,8 @@ internal fun ArWelcomeContent(
     onCheckEnvironment: () -> Unit,
     onClose: () -> Unit,
     onOpenWorkspace: () -> Unit,
+    /** 可选工作目录阶段（模态弹窗可跳过化；非模态欢迎页不渲染） */
+    workdirSetup: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalArColors.current
@@ -213,6 +215,9 @@ internal fun ArWelcomeContent(
                 }
             }
         }
+
+        // 1.5 工作目录前置阶段（仅模态弹窗注入；可跳过，确认后由真仓储落盘）
+        workdirSetup?.invoke()
 
         // 2. 依赖工具链矩阵 (一行两个科学排列)
         Column(

@@ -77,6 +77,7 @@
     <string name="subagent_strip_view_overview">查看概览</string>
     <string name="subagent_role_executor">执行者</string>
     <string name="subagent_role_researcher">研究员</string>
+    <string name="subagent_role_worker">Worker</string>
     <string name="subagent_role_browser_operator">浏览器操作员</string>
     <string name="subagent_role_browser_brain">浏览器大脑</string>
     <string name="subagent_role_generic">子智能体</string>
@@ -527,6 +528,8 @@
     <string name="dock_plan_approve">批准并执行</string>
     <string name="plan_approval_title">计划：%1$s</string>
     <string name="plan_approval_title_default">计划</string>
+    <string name="plan_version_label">第 %1$d 版</string>
+    <string name="plan_version_reapproval">第 %1$d 版 · 修订后待重新批准</string>
     <string name="plan_approval_approved">已批准</string>
     <string name="plan_approval_proceed">继续执行</string>
     <string name="dock_artifact_empty">当前暂无打开的产物或附件</string>
@@ -1124,13 +1127,14 @@
     <string name="plan_manual_case">用例 ID</string>
     <string name="plan_manual_observed">实测值</string>
     <string name="plan_manual_evidence">证据（记录、链接或观察说明）</string>
-    <string name="plan_manual_reviewer">签认人</string>
     <string name="plan_manual_submit">记录结果</string>
     <string name="plan_manual_error">提交失败：%1$s</string>
     <string name="ar_settings_topbar_system">运行环境与资源</string>
     <string name="ar_settings_topbar_resources">物理内存 %1$d MB · JVM 堆 %2$d/%3$d MB</string>
     <string name="ar_settings_dismiss_notification">关闭通知</string>
     <string name="ar_settings_notifications">通知</string>
+    <string name="ar_agents_assistant_only">仅用于助理模式执行任务</string>
+    <string name="ar_agents_key_missing">Key 已失效（原 %1$s）</string>
     <string name="ar_settings_topbar_home">返回首页</string>
     <string name="ar_settings_topbar_primary_chat">主要聊天</string>
     <string name="ar_settings_topbar_main_session">主会话</string>
@@ -1166,6 +1170,8 @@
     <string name="ar_plan_read_failed">无法读取计划文档。</string>
     <string name="ar_question_submission_failed">答案未提交，请重试。</string>
     <string name="ar_question_submitting">正在提交…</string>
+    <string name="ar_question_expired">该提问已失效，无法再提交。</string>
+    <string name="ar_question_failure_reason">提交失败：%1$s</string>
     <string name="ar_subagent_report_tokens">%1$s tokens</string>
     <string name="ar_subagent_dispatch_hint">任务在后台运行，可继续对话。</string>
     <string name="ar_toast_compact_skipped_low_tokens">当前上下文 token 较少，暂无需压缩</string>
@@ -1195,4 +1201,13 @@
     <string name="ar_settings_usage_empty">暂无累计用量数据</string>
     <string name="ar_settings_usage_requests">%1$d 次请求</string>
     <string name="ar_topbar_runtime_warning">环境工具未就绪（%1$d）</string>
+    <!-- 顶栏项目/会话下拉行的更多操作：删除 → 改名 -->
+    <string name="ar_menu_delete">删除</string>
+    <string name="ar_menu_rename">改名</string>
+    <string name="ar_more_actions">更多操作</string>
+    <string name="ar_delete_workspace_title">删除项目</string>
+    <string name="ar_delete_workspace_message">确定删除项目「%1$s」吗？该项目下的所有会话也会被删除，此操作不可撤销。</string>
+    <string name="ar_delete_session_title">删除会话</string>
+    <string name="ar_delete_session_message">确定删除会话「%1$s」吗？此操作不可撤销。</string>
+    <string name="ar_session_untitled">未命名会话</string>
 </resources>

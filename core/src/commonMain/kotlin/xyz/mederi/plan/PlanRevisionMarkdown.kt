@@ -3,8 +3,8 @@ package xyz.mederi.plan
 import xyz.mederi.tools.diff.ChangedLineRange
 import xyz.mederi.tools.diff.changedLineRanges
 
-/** Builds the reader's Markdown footer from two submitted proposal snapshots. */
-internal fun renderPlanRevisionMarkdown(previous: String, current: String, reason: String): String {
+/** Builds the change list for a revision file from the rendered plan.md before and after it. */
+internal fun renderPlanRevisionMarkdown(previous: String, current: String): String {
     val before = ProposalLines(previous)
     val after = ProposalLines(current)
     val changes = mutableListOf<ChangedLineRange>()
@@ -32,11 +32,7 @@ internal fun renderPlanRevisionMarkdown(previous: String, current: String, reaso
     }
 
     return buildString {
-        appendLine("## 修订记录")
-        if (reason.isNotBlank()) {
-            appendLine()
-            appendLine("**修订原因**　${escapeMarkdown(reason.lines().joinToString(" ") { it.trim() }.trim())}")
-        }
+        appendLine("## 改动清单")
         val sections = changes.groupBy { change ->
             if (change.after.isEmpty()) before.sectionAt(change.before.first) else after.sectionAt(change.after.first)
         }

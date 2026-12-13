@@ -32,7 +32,8 @@ object OneShotCompletion {
         apiKey: String,
         tag: String,
         prompt: String,
-        maxTokens: Int
+        maxTokens: Int,
+        sessionId: String? = null,
     ): String? {
         val client = KoogClientFactory.create(provider, apiKey)
         try {
@@ -40,9 +41,10 @@ object OneShotCompletion {
                 type = provider.type,
                 reasoningLevel = xyz.mederi.provider.domain.model.ReasoningLevel.NONE,
                 reasoningParameter = provider.reasoningParameter,
-                maxTokens = maxTokens
+                maxTokens = maxTokens,
+                baseUrl = provider.baseUrl
             )
-            val koogPrompt = prompt(tag, params = params) {
+            val koogPrompt = prompt(sessionId?.takeIf { it.isNotBlank() } ?: tag, params = params) {
                 user(prompt)
             }
             val assistant = client.execute(koogPrompt, KoogModelBuilder.build(model, provider.type), emptyList())

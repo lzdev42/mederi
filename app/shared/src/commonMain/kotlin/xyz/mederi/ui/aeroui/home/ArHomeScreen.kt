@@ -24,6 +24,10 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.debounce
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,6 +37,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -66,6 +72,8 @@ import mederi.app.shared.generated.resources.ar_home_search_sessions_placeholder
 import mederi.app.shared.generated.resources.ar_home_session_main_meta
 import mederi.app.shared.generated.resources.ar_home_session_side_meta
 import mederi.app.shared.generated.resources.ar_home_session_work_meta
+import mederi.app.shared.generated.resources.ar_home_project_sessions_count
+import mederi.app.shared.generated.resources.ar_home_all_sessions_by_project
 import mederi.app.shared.generated.resources.ar_home_subtitle_chat
 import mederi.app.shared.generated.resources.ar_home_subtitle_work
 import mederi.app.shared.generated.resources.ar_home_title_chat
@@ -75,7 +83,9 @@ import mederi.app.shared.generated.resources.ar_home_view_all_desc
 import org.jetbrains.compose.resources.stringResource
 import xyz.mederi.core.contract.dto.FileAttachment
 import xyz.mederi.core.contract.models.ApiKeyOption
+import xyz.mederi.core.contract.models.ImageAttachment
 import xyz.mederi.core.contract.models.ModelOption
+import xyz.mederi.core.contract.models.PastedTextAttachment
 import xyz.mederi.ui.aeroui.ArAppMode
 import xyz.mederi.ui.aeroui.ArSessionItem
 import xyz.mederi.ui.aeroui.ArSessionType
@@ -84,9 +94,13 @@ import xyz.mederi.ui.aeroui.ArWorkspaceItem
 import xyz.mederi.ui.aeroui.components.ArIconButton
 import xyz.mederi.ui.aeroui.components.ArReasoningOptionKeys
 import xyz.mederi.ui.aeroui.components.ArSelectableRow
+import xyz.mederi.ui.aeroui.components.arSessionDisplayTitle
 import xyz.mederi.ui.aeroui.theme.ArDimens
 import xyz.mederi.ui.aeroui.theme.LocalArColors
 import xyz.mederi.ui.aeroui.workspace.ArChatComposer
+import xyz.mederi.ui.aeroui.workspace.ArComposerClipboard
+import xyz.mederi.ui.aeroui.workspace.DefaultArComposerClipboard
+import xyz.mederi.util.ClipboardImage
 
 /**
  * Aero UI 默认首页（助理模式 vs 工作模式）
@@ -96,7 +110,8 @@ import xyz.mederi.ui.aeroui.workspace.ArChatComposer
  * 2. 居中核心对话框：
  *    - 助理模式：精简模式（隐藏目录、分支、沙盒、审批标签）；
  *    - 工作模式：全功能模式（支持直接在首页切换目录/工作区、切换 Git 分支、切换沙盒及计划审批）；
- * 3. 对话框下方常驻展示「最近会话」列表，并支持点击「全部」弹窗浏览/搜索全部历史会话；
+ * 3. 对话框下方常驻展示「最近会话」列表（工作模式跨项目展示「[项目名] · 相对时间」），
+ *    并支持点击「全部」弹窗浏览/搜索全部历史会话（工作模式按项目分组、组可展开）；
  * 4. 在首页时不展示左侧面板，点击任意会话或输入发送进入具体会话后，才展示左侧面板。
  */
 @Composable
@@ -105,7 +120,10 @@ fun ArHomeScreen(
     workspaces: List<ArWorkspaceItem>,
     currentWorkspace: ArWorkspaceItem,
     assistantSessions: List<ArSessionItem>,
-    workSessions: List<ArSessionItem>,
+    /** 工作模式「最近会话」（跨项目，按更新时间倒序前 3 条，数据层已派生；条目携带 projectName） */
+    recentSessions: List<ArSessionItem>,
+    /** 工作模式「全部会话」弹窗数据源（跨项目全量，按更新时间倒序，条目携带 projectName） */
+    allWorkSessions: List<ArSessionItem>,
     currentBranch: String,
     currentSandbox: String,
     currentPlanApproval: String,
@@ -123,7 +141,10 @@ fun ArHomeScreen(
     containerColor: Color = Color.Transparent,
     draftText: String? = null,
     onDraftChange: ((String) -> Unit)? = null,
+    /** 首页草稿冲刷落库：350ms 防抖 / 离开屏幕 dispose 时发当前输入（Reducer 条件写 homeDraft，MVI 唯一真理源）。 */
+    onPersistHomeDraft: (String) -> Unit = {},
     models: List<ModelOption> = emptyList(),
+    providerNames: Map<String, String> = emptyMap(),
     reasoningOptions: List<String> = ArReasoningOptionKeys,
     apiKeys: List<ApiKeyOption> = emptyList(),
     currentApiKeyId: String? = null,
@@ -134,20 +155,73 @@ fun ArHomeScreen(
     skills: List<ArSkillItem> = emptyList(),
     onAddAttachment: (FileAttachment) -> Unit = {},
     onRemoveAttachment: (Int) -> Unit = {},
-    onInsertSkill: (String) -> Unit = {},
+    /** /skill 插入（name, baseText）：baseText 携带当前本地输入全文（已剥 /skill 前缀），防本地未持久化文本被丢弃 */
+    onInsertSkill: (String, String) -> Unit = { _, _ -> },
     reducedMotion: Boolean = false,
+    // ── 真实剪贴板粘贴 / 结构化附件（图片 + 粘贴大文本）──
+    pendingImages: List<ImageAttachment> = emptyList(),
+    pendingPastedTexts: List<PastedTextAttachment> = emptyList(),
+    /** 当前模型图片输入能力（唯一派生真理源）；false 时隐藏图片按钮 + 门禁提示。 */
+    modelSupportsImages: Boolean = true,
+    /** 「模型不支持图片已剔除」一次性提示（非 null 时展示提示条）。 */
+    imageStrippedNotice: String? = null,
+    onAttachImage: (ClipboardImage) -> Unit = {},
+    onRemoveImage: (String) -> Unit = {},
+    onAttachPastedText: (String) -> Unit = {},
+    onRemovePastedText: (String) -> Unit = {},
+    onDismissImageStrippedNotice: () -> Unit = {},
+    /** 可注入剪贴板读取器（默认真实系统剪贴板；测试注入固定值） */
+    clipboard: ArComposerClipboard = DefaultArComposerClipboard,
 ) {
     val colors = LocalArColors.current
-    var localInputText by remember { mutableStateOf("") }
-    val activeInputText = draftText ?: localInputText
+    // ST1R 草稿本地化：首页输入为 UI 本地态（首组合以 MVI 草稿 homeDraft 为初始种子）；
+    // 每次击键不再走 onDraftChange/MVI（零状态发射），MVI 草稿仅作初始种子与 /skill 插入的回流源。
+    var localInputText by remember { mutableStateOf(draftText.orEmpty()) }
+    var lastCommitted by remember { mutableStateOf(draftText.orEmpty()) }
+    val latestInputRef = remember { arrayOf(draftText.orEmpty()) }
+    val lastCommittedRef = remember { arrayOf(draftText.orEmpty()) }
+    val activeInputText: String = localInputText
     val setInputText: (String) -> Unit = { text ->
-        if (onDraftChange != null) onDraftChange(text) else localInputText = text
+        localInputText = text
+        latestInputRef[0] = text
+    }
+    // /skill 插入经 Reducer 写 homeDraft（MVI 草稿外部变更）：回流同步到本地，输入框即时反映
+    LaunchedEffect(draftText) {
+        val synced = draftText.orEmpty()
+        if (synced != lastCommitted) {
+            localInputText = synced
+            lastCommitted = synced
+            latestInputRef[0] = synced
+            lastCommittedRef[0] = synced
+        }
+    }
+    // ST1：首页草稿 350ms 防抖冲刷 PersistHomeDraft（MVI homeDraft）；
+    // dispose（进会话 / 关窗离开首页）时未提交输入立即冲刷，返回首页不再丢字。
+    LaunchedEffect(Unit) {
+        snapshotFlow { localInputText }
+            .debounce(350L)
+            .collect { text ->
+                if (text != lastCommittedRef[0]) {
+                    lastCommittedRef[0] = text
+                    lastCommitted = text
+                    onPersistHomeDraft(text)
+                }
+            }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            if (latestInputRef[0] != lastCommittedRef[0]) {
+                lastCommittedRef[0] = latestInputRef[0]
+                onPersistHomeDraft(latestInputRef[0])
+            }
+        }
     }
     val isChat = appMode == ArAppMode.CHAT
 
     // 当前模式对应的会话全集与最近列表
-    val activeSessions = if (isChat) assistantSessions else workSessions
-    val recentSessions = remember(activeSessions) { activeSessions.take(3) }
+    // 助理域仍为单工作区 Fake；工作域为跨项目全量（数据层已排序，不在此重排）
+    val activeSessions = if (isChat) assistantSessions else allWorkSessions
+    val recentList = if (isChat) assistantSessions.take(3) else recentSessions
     var isAllSessionsModalOpen by remember { mutableStateOf(false) }
 
     Box(
@@ -219,9 +293,13 @@ fun ArHomeScreen(
                         value = activeInputText,
                         onValueChange = setInputText,
                         onSend = {
-                            if (activeInputText.isNotBlank() || attachments.isNotEmpty()) {
+                            if (activeInputText.isNotBlank() || attachments.isNotEmpty() ||
+                                pendingImages.isNotEmpty() || pendingPastedTexts.isNotEmpty()
+                            ) {
                                 onSubmitPrompt(activeInputText)
                                 setInputText("")
+                                lastCommitted = ""
+                                lastCommittedRef[0] = ""
                             }
                         },
                         onWorkspaceChipClick = onWorkspaceChipClick,
@@ -235,6 +313,7 @@ fun ArHomeScreen(
                         inputMinHeight = 68.dp,
                         modifier = Modifier.fillMaxWidth(),
                         models = models,
+                        providerNames = providerNames,
                         reasoningOptions = reasoningOptions,
                         apiKeys = apiKeys,
                         currentApiKeyId = currentApiKeyId,
@@ -245,18 +324,31 @@ fun ArHomeScreen(
                         skills = skills,
                         onAddAttachment = onAddAttachment,
                         onRemoveAttachment = onRemoveAttachment,
-                        onInsertSkill = onInsertSkill,
+                        onInsertSkill = { name ->
+                            val base = activeInputText
+                            val baseText = if (base.trimEnd().endsWith("/skill")) base.trimEnd().removeSuffix("/skill") else base
+                            onInsertSkill(name, baseText)
+                        },
                         reducedMotion = reducedMotion,
+                        pendingImages = pendingImages,
+                        pendingPastedTexts = pendingPastedTexts,
+                        modelSupportsImages = modelSupportsImages,
+                        imageStrippedNotice = imageStrippedNotice,
+                        onAttachImage = onAttachImage,
+                        onRemoveImage = onRemoveImage,
+                        onAttachPastedText = onAttachPastedText,
+                        onRemovePastedText = onRemovePastedText,
+                        onDismissImageStrippedNotice = onDismissImageStrippedNotice,
+                        clipboard = clipboard,
                     )
 
                     Spacer(modifier = Modifier.height(36.dp))
 
                     // 4. 下方最近会话列表（含「全部」按钮）
                     ArRecentSessionsSection(
-                        sessions = recentSessions,
+                        sessions = recentList,
                         totalSessionCount = activeSessions.size,
                         isAssistant = isChat,
-                        workspaceName = currentWorkspace.name,
                         onSelectSession = onSelectSession,
                         onViewAllClick = { isAllSessionsModalOpen = true }
                     )
@@ -282,7 +374,6 @@ fun ArHomeScreen(
             title = stringResource(if (isChat) Res.string.ar_home_modal_title_chat else Res.string.ar_home_modal_title_work),
             sessions = activeSessions,
             isAssistant = isChat,
-            workspaceName = currentWorkspace.name,
             onSelectSession = onSelectSession,
             onClose = { isAllSessionsModalOpen = false }
         )
@@ -297,7 +388,6 @@ private fun ArRecentSessionsSection(
     sessions: List<ArSessionItem>,
     totalSessionCount: Int,
     isAssistant: Boolean,
-    workspaceName: String,
     onSelectSession: (ArSessionItem) -> Unit,
     onViewAllClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -354,7 +444,6 @@ private fun ArRecentSessionsSection(
                     ArRecentSessionCard(
                         session = session,
                         isAssistant = isAssistant,
-                        workspaceName = workspaceName,
                         onClick = { onSelectSession(session) }
                     )
                 }
@@ -383,7 +472,6 @@ private fun ArRecentSessionsSection(
 private fun ArRecentSessionCard(
     session: ArSessionItem,
     isAssistant: Boolean,
-    workspaceName: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -441,7 +529,7 @@ private fun ArRecentSessionCard(
 
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = session.title,
+                        text = arSessionDisplayTitle(session.title),
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.textPrimary,
@@ -457,7 +545,8 @@ private fun ArRecentSessionCard(
                                 stringResource(Res.string.ar_home_session_side_meta, session.updatedAt)
                             }
                         } else {
-                            stringResource(Res.string.ar_home_session_work_meta, workspaceName, session.updatedAt)
+                            // 跨项目展示「[项目名] · 相对时间」；projectName 为 null 时诚实显示 "-"
+                            stringResource(Res.string.ar_home_session_work_meta, session.projectName ?: "-", session.updatedAt)
                         },
                         fontSize = 11.5.sp,
                         color = colors.textSecondary,
@@ -493,6 +582,9 @@ private fun ArRecentSessionCard(
 
 /**
  * 浏览/检索全部历史会话模态弹窗
+ *
+ * 工作模式：按项目分组（组头行可点击展开/收起，默认全部收起），组间按组内最新会话时间倒序；
+ * 助理模式：保持平铺列表。搜索命中会话标题或项目名，搜索态自动展开所有匹配组。
  */
 @Composable
 private fun ArAllSessionsModal(
@@ -500,7 +592,6 @@ private fun ArAllSessionsModal(
     title: String,
     sessions: List<ArSessionItem>,
     isAssistant: Boolean,
-    workspaceName: String,
     onSelectSession: (ArSessionItem) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier
@@ -508,10 +599,40 @@ private fun ArAllSessionsModal(
     if (!isOpen) return
     val colors = LocalArColors.current
     var searchQuery by remember { mutableStateOf("") }
+    // 已展开的项目名集合（默认全部收起，用户主动展开；数据变化时重开弹窗场景少，重置可接受）
+    var expandedProjects by remember { mutableStateOf(setOf<String>()) }
 
+    // 搜索：标题或项目名命中（按项目名搜索可找到该项目会话）
     val filteredSessions = remember(sessions, searchQuery) {
         if (searchQuery.isBlank()) sessions
-        else sessions.filter { it.title.contains(searchQuery.trim(), ignoreCase = true) }
+        else sessions.filter {
+            it.title.contains(searchQuery.trim(), ignoreCase = true) ||
+                (it.projectName?.contains(searchQuery.trim(), ignoreCase = true) ?: false)
+        }
+    }
+
+    // 工作模式按项目分组（projectName 为 null 诚实显示 "-"），组间按组内最新会话时间倒序
+    // （输入已按 updatedAtMillis 倒序，组内第一条即最新）；助理域保持平铺不分组
+    val projectGroups = remember(filteredSessions) {
+        if (isAssistant) emptyList()
+        else {
+            filteredSessions
+                .groupBy { it.projectName ?: "-" }
+                .toList()
+                .sortedByDescending { (projectName, groupSessions) -> groupSessions.firstOrNull()?.updatedAtMillis ?: 0L }
+        }
+    }
+    val isSearching = searchQuery.isNotBlank()
+
+    // 搜索态忽略收起态：有匹配的组直接展开显示
+    val modalEntries = remember(projectGroups, expandedProjects, isSearching) {
+        buildList {
+            projectGroups.forEach { (projectName, groupSessions) ->
+                val expanded = isSearching || projectName in expandedProjects
+                add(ArModalProjectHeaderEntry(projectName, groupSessions.size, expanded))
+                if (expanded) groupSessions.forEach { add(ArModalSessionEntry(it)) }
+            }
+        }
     }
 
     Box(
@@ -561,6 +682,15 @@ private fun ArAllSessionsModal(
                     color = colors.textPrimary
                 )
 
+                if (!isAssistant) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = stringResource(Res.string.ar_home_all_sessions_by_project),
+                        fontSize = 11.sp,
+                        color = colors.textMuted
+                    )
+                }
+
                 Spacer(modifier = Modifier.height(14.dp))
 
                 // 搜索框
@@ -604,7 +734,9 @@ private fun ArAllSessionsModal(
                                 color = colors.textPrimary
                             ),
                             cursorBrush = SolidColor(colors.accentStrong),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("ar-all-sessions-search")
                         )
                     }
 
@@ -630,19 +762,47 @@ private fun ArAllSessionsModal(
                         .heightIn(max = 360.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    items(filteredSessions, key = { it.id }) { item ->
-                        ArRecentSessionCard(
-                            session = item,
-                            isAssistant = isAssistant,
-                            workspaceName = workspaceName,
-                            onClick = {
-                                onSelectSession(item)
-                                onClose()
+                    if (isAssistant) {
+                        // 助理域：保持平铺列表
+                        items(filteredSessions, key = { it.id }) { item ->
+                            ArRecentSessionCard(
+                                session = item,
+                                isAssistant = isAssistant,
+                                onClick = {
+                                    onSelectSession(item)
+                                    onClose()
+                                }
+                            )
+                        }
+                    } else {
+                        // 工作域：项目头行 + 展开后的该项目会话
+                        items(modalEntries, key = { it.key }) { entry ->
+                            when (entry) {
+                                is ArModalProjectHeaderEntry -> ArProjectGroupHeader(
+                                    projectName = entry.projectName,
+                                    sessionCount = entry.sessionCount,
+                                    expanded = entry.expanded,
+                                    onToggle = {
+                                        expandedProjects = if (entry.expanded) {
+                                            expandedProjects - entry.projectName
+                                        } else {
+                                            expandedProjects + entry.projectName
+                                        }
+                                    }
+                                )
+                                is ArModalSessionEntry -> ArRecentSessionCard(
+                                    session = entry.session,
+                                    isAssistant = isAssistant,
+                                    onClick = {
+                                        onSelectSession(entry.session)
+                                        onClose()
+                                    }
+                                )
                             }
-                        )
+                        }
                     }
 
-                    if (filteredSessions.isEmpty()) {
+                    if (if (isAssistant) filteredSessions.isEmpty() else modalEntries.isEmpty()) {
                         item {
                             Box(
                                 modifier = Modifier
@@ -661,5 +821,73 @@ private fun ArAllSessionsModal(
                 }
             }
         }
+    }
+}
+
+/** 「全部会话」弹窗 LazyColumn 渲染项（项目头行 / 会话卡片） */
+private sealed interface ArModalListEntry {
+    val key: String
+}
+
+private data class ArModalProjectHeaderEntry(
+    val projectName: String,
+    val sessionCount: Int,
+    val expanded: Boolean,
+) : ArModalListEntry {
+    override val key: String get() = "project:$projectName"
+}
+
+private data class ArModalSessionEntry(val session: ArSessionItem) : ArModalListEntry {
+    override val key: String get() = "session:${session.id}"
+}
+
+/**
+ * 「全部会话」弹窗项目分组头行（点击切换展开/收起，箭头随展开态旋转）
+ */
+@Composable
+private fun ArProjectGroupHeader(
+    projectName: String,
+    sessionCount: Int,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    val colors = LocalArColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(colors.bgSurface)
+            .clickable(onClick = onToggle)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = FeatherIcons.ChevronRight,
+            contentDescription = null,
+            tint = colors.textSecondary,
+            modifier = Modifier
+                .size(14.dp)
+                .graphicsLayer { rotationZ = if (expanded) 90f else 0f }
+        )
+
+        Spacer(modifier = Modifier.width(8.dp))
+
+        Text(
+            text = projectName,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+
+        Spacer(modifier = Modifier.width(8.dp))
+
+        Text(
+            text = stringResource(Res.string.ar_home_project_sessions_count, sessionCount),
+            fontSize = 11.sp,
+            color = colors.textMuted
+        )
     }
 }

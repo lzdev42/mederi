@@ -2,6 +2,7 @@ package xyz.mederi.ui.aeroui.theme
 
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 
 /**
  * Aero UI 全局通用尺寸与人体工学常量定义（静态单例）
@@ -35,10 +36,10 @@ object ArDimens {
     val TopBarHeight: Dp = 56.dp
 
     /** 左侧项目导航面板宽度 (Project Pane) */
-    val ProjectPaneWidth: Dp = 280.dp
+    val ProjectPaneWidth: Dp = 400.dp
 
     /** 右侧会话概览手风琴面板宽度 (Session Overview) */
-    val SessionOverviewWidth: Dp = 300.dp
+    val SessionOverviewWidth: Dp = 400.dp
 
     /** 文档详情抽屉宽度 (Doc Drawer) */
     val DocDrawerWidth: Dp = 460.dp
@@ -48,6 +49,9 @@ object ArDimens {
 
     /** 需求看板单列泳道最小宽度 */
     val BoardColumnMinWidth: Dp = 240.dp
+
+    /** 需求看板单列泳道固定宽度（横向滚动布局；伴聊面板已移除，列宽取原 236dp 的 1.5 倍填满宽屏，小屏横向滚动） */
+    val BoardColumnWidth: Dp = 354.dp
 
     // -------------------------------------------------------------
     // 3. 输入框人体工学规格 (Composer Dimensions)
@@ -104,4 +108,18 @@ object ArDimens {
     // -------------------------------------------------------------
     val BorderThin: Dp = 1.dp
     val BorderStrong: Dp = 1.5.dp
+}
+
+/**
+ * 右面板拖拽宽度量化：目标宽度按 [step] 网格取整并 clamp 到 [min]/[max]（max 优先于 min）。
+ *
+ * 拖拽每帧 delta 通常小于一个步进，量化到网格后大部分帧宽度零变化（零写入零重排），
+ * 只在跨步进时变化一次，消除拖拽期间的每帧重排开销。
+ * 退化区间（min > max）时 [max] 优先，直接返回 [max]，避免 [Dp.coerceIn] 抛异常。
+ */
+fun quantizeDockWidth(currentWidth: Dp, delta: Dp, min: Dp, max: Dp, step: Dp = 4.dp): Dp {
+    if (min > max) return max
+    val target = (currentWidth + delta).value
+    val steps = (target / step.value).roundToInt()
+    return (steps * step.value).dp.coerceIn(min, max)
 }

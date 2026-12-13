@@ -21,9 +21,7 @@ class PlanRevisionMarkdownTest {
 
         assertEquals(
             """
-                ## 修订记录
-
-                **修订原因**　缩短失败等待
+                ## 改动清单
 
                 ### 实现方案
                 - ~~最多重试 3 次~~ → **最多重试 2 次**
@@ -31,7 +29,7 @@ class PlanRevisionMarkdownTest {
                 ### 验收标准
                 - ~~共发起 4 次请求~~ → **共发起 3 次请求**
             """.trimIndent(),
-            renderPlanRevisionMarkdown(before, after, "缩短失败等待"),
+            renderPlanRevisionMarkdown(before, after),
         )
     }
 
@@ -52,7 +50,7 @@ class PlanRevisionMarkdownTest {
         val after = before.replace("| 超时 | 4 |", "| 超时 | 3 |\n| 权限错误 | 1 |")
             .replace("check --count 4", "check --count 3")
 
-        val result = renderPlanRevisionMarkdown(before, after, "调整重试上限")
+        val result = renderPlanRevisionMarkdown(before, after)
 
         assertEquals(2, result.lineSequence().count { it == "> |---|---|" })
         assertTrue(result.contains("> | 权限错误 | 1 |"))
@@ -74,18 +72,18 @@ class PlanRevisionMarkdownTest {
         """.trimIndent()
         val after = before.replace("| 超时 | 3 |", "| 超时 | 3 |\n| 权限错误 | 1 |")
 
-        val result = renderPlanRevisionMarkdown(before, after, "补充权限错误验收")
+        val result = renderPlanRevisionMarkdown(before, after)
 
         assertEquals(2, result.lineSequence().count { it == "> | 超时 | 3 |" })
         assertFalse(result.contains("后续步骤"))
     }
 
     @Test
-    fun `revision text cannot break inline Markdown and identical versions keep their reason`() {
-        val result = renderPlanRevisionMarkdown("旧 **文本**", "新 <内容>", "# 换行\n修订")
+    fun `change text cannot break inline Markdown and identical versions report no change`() {
+        val result = renderPlanRevisionMarkdown("旧 **文本**", "新 <内容>")
 
         assertTrue(result.contains("- ~~旧 \\*\\*文本\\*\\*~~ → **新 \\<内容\\>**"))
-        assertTrue(result.contains("**修订原因**　\\# 换行 修订"))
-        assertTrue(renderPlanRevisionMarkdown("方案", "方案", "重提").contains("方案正文未变化。"))
+        assertFalse(result.contains("修订原因"))
+        assertTrue(renderPlanRevisionMarkdown("方案", "方案").contains("方案正文未变化。"))
     }
 }

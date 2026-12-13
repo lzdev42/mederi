@@ -27,4 +27,8 @@ class ProjectApiImpl(private val projectManager: ProjectManager) : ProjectApi {
     override suspend fun rename(id: String, request: RenameProjectRequest): Project = mederiCall {
         projectManager.rename(id, request.name)
     }
+
+    override suspend fun getOrCreateAssistantProject(): Project? = mederiCall {
+        projectManager.getOrCreateAssistantProject()
+    }
 }

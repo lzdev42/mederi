@@ -111,7 +111,7 @@ class FinalAnswerProjectionTest {
 
     @Test
     fun `artifact and surrounding text follow ownership of complete response`() {
-        val content = "Introduction\n<artifact identifier=\"report\" title=\"Report\"># Analysis\nFindings</artifact>\nClosing note"
+        val content = "Introduction\n<mederi artifact docId=\"report\" title=\"Report\"># Analysis\nFindings</mederi artifact>\nClosing note"
         val process = assistant("process", listOf(text("t", content)))
         val working = computeChatItems(listOf(process), isWorking = true, snapshot = null)
         assertTrue(working.none { it is ChatListItem.DocumentCard })

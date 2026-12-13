@@ -119,6 +119,34 @@ class ConversationStateAndSubagentTest {
     }
 
     @Test
+    fun testSubagentsKeepConversationWorkingUntilAllDone() {
+        val reducer = ConversationStateReducer
+        val initial = createInitialState("c-sub")
+        val started = CoreEvent(
+            type = CoreEventType.SUBAGENT_STARTED,
+            sessionId = "c-sub",
+            payload = mapOf("agentId" to "sub-1", "role" to "EXECUTOR", "task" to "执行任务"),
+        )
+        val working = reducer.apply(initial, started)
+        assertEquals(ConversationStatus.Working, working.conversation.status)
+
+        // 主 turn 结束但子代理仍在跑：不能闪回 Idle。
+        val mainDone = reducer.apply(working, CoreEvent(type = CoreEventType.MESSAGE_COMPLETED, sessionId = "c-sub"))
+        assertEquals(ConversationStatus.Working, mainDone.conversation.status)
+
+        // 最后一个子代理终态、主 turn 已无流式消息：回落 Idle。
+        val finished = reducer.apply(
+            mainDone,
+            CoreEvent(
+                type = CoreEventType.SUBAGENT_COMPLETED,
+                sessionId = "c-sub",
+                payload = mapOf("agentId" to "sub-1", "status" to "COMPLETED"),
+            ),
+        )
+        assertEquals(ConversationStatus.Idle, finished.conversation.status)
+    }
+
+    @Test
     fun testBrowserTaskLifecycleAndDockPanelAutoOpen() {
         val initial = createInitialState("c-1")
         val reducer = ConversationStateReducer

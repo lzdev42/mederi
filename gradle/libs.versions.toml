@@ -1,5 +1,5 @@
 [versions]
-agp = "9.3.3"
+agp = "9.5.3"
 android-compileSdk = "37"
 # KBrowser's Android artifact requires API 34.
 android-minSdk = "34"
@@ -10,23 +10,23 @@ androidx-core = "1.19.1"
 androidx-espresso = "3.7.0"
 androidx-lifecycle = "2.11.0"
 androidx-testExt = "1.3.0"
-composeMultiplatform = "1.12.2"
+composeMultiplatform = "1.13.0"
 junit = "4.13.2"
-kotlin = "2.4.21"
-kotlin-wrappers = "2026.11.2"
+kotlin = "2.5.0"
+kotlin-wrappers = "2026.12.0"
 kotlinx-coroutines = "1.11.0"
 kotlinx-datetime = "0.8.0"
-coil = "3.6.3"
+coil = "3.7.0"
 composeIcons = "1.1.1"
-koog = "1.3.0"
-jackson-core = "2.23.0"
+koog = "1.4.0"
+koog-google-client = "1.2.0-beta"
 okio = "3.18.2"
 sqldelight = "2.4.1"
 serialization-json = "1.13.0"
 androidx-graphics-path = "1.1.0"
-ktor = "3.6.1"
+ktor = "3.6.2"
 logback = "1.6.8"
-material3 = "1.12.0-alpha03"
+material3 = "1.13.0"
 koogEX = "1.2.0-beta"
 pty4j = "0.14.0"
 jediterm = "3.74"
@@ -67,12 +67,11 @@ androidx-graphics-path = { module = "androidx.graphics:graphics-path", version.r
 koog-agents = { module = "ai.koog:koog-agents", version.ref = "koog" }
 koog-skills = { module = "ai.koog:skills", version.ref = "koogEX" }
 koog-mcp = { module = "ai.koog:agents-mcp", version.ref = "koogEX" }
-koog-google-client = { module = "ai.koog:prompt-executor-google-client", version = "1.2.0-beta" }
+koog-google-client = { module = "ai.koog:prompt-executor-google-client", version = "koog-google-client" }
 sqldelight-sqlite-driver = { module = "app.cash.sqldelight:sqlite-driver", version.ref = "sqldelight" }
 sqldelight-coroutines = { module = "app.cash.sqldelight:coroutines-extensions-jvm", version.ref = "sqldelight" }
 sqldelight-dialect-sqlite338 = { module = "app.cash.sqldelight:sqlite-3-38-dialect", version.ref = "sqldelight" }
 kotlinx-serializationJson = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serialization-json" }
-jackson-core = { module = "com.fasterxml.jackson.core:jackson-core", version.ref = "jackson-core" }
 ktor-clientCore = { module = "io.ktor:ktor-client-core", version.ref = "ktor" }
 ktor-clientCio = { module = "io.ktor:ktor-client-cio", version.ref = "ktor" }
 ktor-clientWebsockets = { module = "io.ktor:ktor-client-websockets", version.ref = "ktor" }

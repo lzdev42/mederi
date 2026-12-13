@@ -15,6 +15,7 @@ import xyz.mederi.plan.ProjectContextType
 import xyz.mederi.plan.Subtask
 import xyz.mederi.plan.SubtaskStatus
 import xyz.mederi.plan.VerificationSpec
+import xyz.mederi.plan.testPlanStore
 import xyz.mederi.provider.domain.model.ReasoningLevel
 import java.io.File
 import kotlin.test.AfterTest
@@ -29,21 +30,25 @@ import kotlin.test.assertTrue
  * SpawnAgentTool plan 路径派工隔离测试。
  *
  * 验证真实派工链（SpawnAgentTool → SubagentManager → SubagentRunner）：
- * - Plan 路径：args.briefing 不进 Runner 参数（briefing = null）
- * - Plan 路径：spec 原样传递到 Runner 的 plan 参数
- * - Plan 路径：buildExecutorInput 不含 task 和 briefing
- * - Ad-hoc 路径：args.briefing 传到 Runner 的 briefing 参数
+ * - Plan 路径：显式传入的 args.briefing 透传到 Runner（挂载到执行器 # Active Plan 的 ## Briefing）。
+ * - Plan 路径：绝不自动注入 st.planDetail（planDetail 永远不进入 briefing）。
+ * - Plan 路径：未传 / 空白 args.briefing 时 Runner 的 briefing 参数仍为 null。
+ * - Plan 路径：spec 原样传递到 Runner 的 plan 参数。
+ * - Plan 路径：buildExecutorInput 是简洁触发句，不含 task / briefing / spec 全文。
+ * - Ad-hoc 路径：args.briefing 传到 Runner 的 briefing 参数。
  */
 class SpawnAgentPlanPathIsolationTest {
 
     private val tmpDir = File.createTempFile("mederi-spawn-isolation-test", "").apply {
         delete()
         mkdirs()
-        File(this, ".mederi/plans").mkdirs()
     }
 
-    private val planStore = PlanStore(listOf(tmpDir.absolutePath))
+    private val planStore = testPlanStore(tmpDir)
     private val model = AIModel(id = "m1", providerModelId = "m1", name = "TestModel")
+
+    // seedPlan 里的 planDetail——用来验证它绝不自动进入 Runner 的 briefing
+    private val planDetailMarker = "processing logic"
 
     @AfterTest
     fun cleanup() {
@@ -71,10 +76,11 @@ class SpawnAgentPlanPathIsolationTest {
         }
     }
 
-    /** 构造一个 APPROVED 计划 + 带 spec 的子任务 */
+    /** 构造一个 APPROVED 计划 + 带 spec 与 planDetail 的子任务 */
     private fun seedPlan(): String {
         val plan = Plan(
             id = "plan_test1",
+            projectId = "test-proj",
             title = "test plan",
             summary = "test",
             sessionId = "sess_test",
@@ -86,7 +92,7 @@ class SpawnAgentPlanPathIsolationTest {
                     index = 0,
                     name = "test subtask",
                     status = SubtaskStatus.PENDING,
-                    planDetail = "subtask brief that might contain processing logic like 'retry on failure'",
+                    planDetail = "subtask brief with $planDetailMarker like 'retry on failure'",
                     spec = "1. Do step A\n2. Do step B\nCompile: ./gradlew :core:compileKotlinJvm",
                     targetFiles = listOf("src/Main.kt"),
                     verification = VerificationSpec(
@@ -112,38 +118,66 @@ class SpawnAgentPlanPathIsolationTest {
         }
     }
 
+    private fun buildTool(manager: SubagentManager) = SpawnAgentTool(
+        subagentManager = manager,
+        directories = listOf(tmpDir.absolutePath),
+        aiModel = model,
+        reasoningLevel = ReasoningLevel.NONE,
+        projectId = "p1",
+        parentSessionId = "sess_test",
+        planStore = planStore
+    )
+
     @Test
-    fun `plan path does not pass args briefing to runner`() = runBlocking {
+    fun `plan path passes explicit args briefing to runner and never auto-injects planDetail`() = runBlocking {
         val runner = CapturingRunner()
         val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
         try {
             val manager = SubagentManager(runner, scope)
             val planId = seedPlan()
-            val tool = SpawnAgentTool(
-                subagentManager = manager,
-                directories = listOf(tmpDir.absolutePath),
-                aiModel = model,
-                reasoningLevel = ReasoningLevel.NONE,
-                projectId = "p1",
-                parentSessionId = "sess_test",
-                planStore = planStore
-            )
+            val tool = buildTool(manager)
+            val explicitBriefing = "Explicit parent constraint: keep the retry budget at 3"
 
-            val result = tool.execute(
+            tool.execute(
                 SpawnAgentArgs(
                     task = "Execute subtask 0: test subtask",
-                    briefing = "SECRET: use method B instead of method A, and retry 3 times on failure",
+                    briefing = explicitBriefing,
                     planId = planId,
                     subtaskIndex = 0
                 )
             )
 
-            assertTrue(result.contains("RUNNING"), "spawn should return RUNNING: $result")
-            // 等 Runner 被调用
             waitFor { runner.capturedBriefing != "UNSET" }
-            // 关键断言：args.briefing 不进 Runner
+            assertEquals(explicitBriefing, runner.capturedBriefing,
+                "Plan path must pass the explicitly provided args.briefing to Runner verbatim")
+            assertFalse(runner.capturedBriefing.orEmpty().contains(planDetailMarker),
+                "st.planDetail must NEVER be auto-injected into the Runner briefing")
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `plan path without args briefing leaves runner briefing null`() = runBlocking {
+        val runner = CapturingRunner()
+        val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        try {
+            val manager = SubagentManager(runner, scope)
+            val planId = seedPlan()
+            val tool = buildTool(manager)
+
+            tool.execute(
+                SpawnAgentArgs(
+                    task = "Execute subtask 0: test subtask"
+                    // no briefing → blank
+                    , planId = planId,
+                    subtaskIndex = 0
+                )
+            )
+
+            waitFor { runner.capturedBriefing != "UNSET" }
             assertNull(runner.capturedBriefing,
-                "Plan path must NOT pass args.briefing to Runner — got: ${runner.capturedBriefing}")
+                "blank args.briefing must stay null — planDetail is not auto-injected")
         } finally {
             scope.cancel()
         }
@@ -156,20 +190,12 @@ class SpawnAgentPlanPathIsolationTest {
         try {
             val manager = SubagentManager(runner, scope)
             val planId = seedPlan()
-            val tool = SpawnAgentTool(
-                subagentManager = manager,
-                directories = listOf(tmpDir.absolutePath),
-                aiModel = model,
-                reasoningLevel = ReasoningLevel.NONE,
-                projectId = "p1",
-                parentSessionId = "sess_test",
-                planStore = planStore
-            )
+            val tool = buildTool(manager)
 
             tool.execute(
                 SpawnAgentArgs(
                     task = "Execute subtask 0",
-                    briefing = "ignored in plan path",
+                    briefing = "extra explicit context",
                     planId = planId,
                     subtaskIndex = 0
                 )
@@ -185,24 +211,16 @@ class SpawnAgentPlanPathIsolationTest {
     }
 
     @Test
-    fun `plan path executor input excludes task and briefing`() = runBlocking {
+    fun `plan path executor input is a concise trigger not task briefing or spec`() = runBlocking {
         val runner = CapturingRunner()
         val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
         try {
             val manager = SubagentManager(runner, scope)
             val planId = seedPlan()
-            val tool = SpawnAgentTool(
-                subagentManager = manager,
-                directories = listOf(tmpDir.absolutePath),
-                aiModel = model,
-                reasoningLevel = ReasoningLevel.NONE,
-                projectId = "p1",
-                parentSessionId = "sess_test",
-                planStore = planStore
-            )
+            val tool = buildTool(manager)
 
             val taskText = "Execute subtask 0: test subtask"
-            val briefingText = "Brief: subtask brief that might contain processing logic"
+            val briefingText = "Explicit parent constraint: keep the retry budget at 3"
 
             tool.execute(
                 SpawnAgentArgs(
@@ -215,19 +233,20 @@ class SpawnAgentPlanPathIsolationTest {
 
             waitFor { runner.capturedTask != null && runner.capturedBriefing != "UNSET" }
 
-            // task 传到 Runner（用于日志/元数据），但 buildExecutorInput 不把它放进执行器输入
-            assertEquals(taskText, runner.capturedTask, "task is passed to Runner for logging")
-            assertNull(runner.capturedBriefing, "briefing must be null in plan path")
+            // task 与显式 briefing 传到 Runner（用于挂载 # Active Plan + 日志/元数据）
+            assertEquals(taskText, runner.capturedTask, "task is passed to Runner for # Active Plan / logging")
+            assertEquals(briefingText, runner.capturedBriefing, "explicit briefing is passed to Runner")
 
-            // 验证 buildExecutorInput 确实不含 task 和 briefing
+            // buildExecutorInput 现在是简洁触发句：指向 # Active Plan，不重复 task/briefing/spec 全文
             val executorInput = SubagentRunnerImpl.buildExecutorInput(
                 runner.capturedTask!!,
                 runner.capturedBriefing,
                 runner.capturedPlan
             )
-            assertTrue(executorInput.contains("Spec checklist"), "executor input must have spec header")
-            assertFalse(executorInput.contains(taskText), "executor input must NOT contain task text")
-            assertFalse(executorInput.contains(briefingText), "executor input must NOT contain briefing text")
+            assertTrue(executorInput.contains("# Active Plan"), "trigger must point to # Active Plan")
+            assertFalse(executorInput.contains(taskText), "trigger must NOT re-embed the task")
+            assertFalse(executorInput.contains(briefingText), "trigger must NOT re-embed the briefing")
+            assertFalse(executorInput.contains("Do step A"), "trigger must NOT re-embed the spec")
         } finally {
             scope.cancel()
         }
@@ -239,15 +258,7 @@ class SpawnAgentPlanPathIsolationTest {
         val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
         try {
             val manager = SubagentManager(runner, scope)
-            val tool = SpawnAgentTool(
-                subagentManager = manager,
-                directories = listOf(tmpDir.absolutePath),
-                aiModel = model,
-                reasoningLevel = ReasoningLevel.NONE,
-                projectId = "p1",
-                parentSessionId = "sess_test",
-                planStore = planStore
-            )
+            val tool = buildTool(manager)
 
             tool.execute(
                 SpawnAgentArgs(
@@ -258,7 +269,6 @@ class SpawnAgentPlanPathIsolationTest {
             )
 
             waitFor { runner.capturedBriefing != "UNSET" }
-            // ad-hoc 路径：briefing 传到 Runner
             assertEquals("The word 'recieve' should be 'receive'", runner.capturedBriefing,
                 "Ad-hoc path must pass args.briefing to Runner")
             assertNull(runner.capturedPlan, "Ad-hoc path must not have a plan/spec")

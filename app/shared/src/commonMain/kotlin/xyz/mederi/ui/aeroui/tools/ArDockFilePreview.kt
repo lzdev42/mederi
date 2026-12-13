@@ -44,6 +44,7 @@ import mederi.app.shared.generated.resources.Res
 import mederi.app.shared.generated.resources.copy
 import mederi.app.shared.generated.resources.copy_done
 import org.jetbrains.compose.resources.stringResource
+import xyz.emuci.diff.algorithm.MyersDiffAlgorithm
 import xyz.emuci.diff.model.DiffFile
 import xyz.emuci.diff.model.DiffLine
 import xyz.emuci.diff.parser.UnifiedDiffParser
@@ -83,10 +84,21 @@ internal fun ArDockFilePreview(file: ArDockFile, showChanges: Boolean, modifier:
             key(file.path, showChanges) {
                 when {
                     showChanges -> {
+                        // 真链主路径：before/after Myers 直算（FileDiff 契约数据）
+                        // fallback：Fake/旧数据 diff 字符串解析（零行为变化）
                         val diffText = file.diff.orEmpty()
-                        val parsedDiff = remember(diffText, language) {
-                            UnifiedDiffParser.parse(diffText).firstOrNull()?.let { parsed ->
-                                if (language != null) parsed.copy(language = language) else parsed
+                        val parsedDiff = when {
+                            file.before != null -> remember(file.before, file.after, language) {
+                                MyersDiffAlgorithm.computeDiff(
+                                    oldText = file.before ?: "",
+                                    newText = file.after ?: "",
+                                    filePath = file.path,
+                                )
+                            }
+                            else -> remember(diffText, language) {
+                                UnifiedDiffParser.parse(diffText).firstOrNull()?.let { parsed ->
+                                    if (language != null) parsed.copy(language = language) else parsed
+                                }
                             }
                         }
                         when {
@@ -117,17 +129,17 @@ internal fun ArDockFilePreview(file: ArDockFile, showChanges: Boolean, modifier:
                         }
                     }
                     language == "markdown" -> {
+                        // enableScrollOverride=true → InkCompose 内部 LazyColumn 虚拟化，重测成本 O(可见块数)
                         Box(
                             Modifier.fillMaxWidth().weight(1f)
-                                .verticalScroll(rememberScrollState())
                                 .padding(ArDimens.SpacingMd),
                         ) {
                             ArMarkdown(
                                 content = file.content,
                                 style = RenderStyle.Document,
                                 sessionKey = file.path,
-                                enableScrollOverride = false,
-                                modifier = Modifier.fillMaxWidth(),
+                                enableScrollOverride = true,
+                                modifier = Modifier.fillMaxSize(),
                             )
                         }
                     }

@@ -227,6 +227,8 @@ object KoogMessageMapper {
             output = part.output,
             isError = part.isError
         )
+        is MederiMessagePart.DocumentRef ->
+            KoogMessagePart.Text("[Document: ${part.title}](${part.path})")
         is MederiMessagePart.Reasoning -> KoogMessagePart.Reasoning(
             content = part.content,
             summary = part.summary,

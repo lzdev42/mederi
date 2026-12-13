@@ -9,6 +9,7 @@ import xyz.mederi.domain.model.Message
 import xyz.mederi.domain.model.MessagePart
 import xyz.mederi.domain.model.ModelRequestRecord
 import xyz.mederi.domain.model.Session
+import xyz.mederi.question.PendingQuestion
 import xyz.mederi.provider.domain.model.ReasoningLevel
 import xyz.mederi.skills.domain.SkillInfo
 
@@ -19,6 +20,16 @@ interface SessionApi {
 
     suspend fun list(): List<Session>
     suspend fun create(request: CreateSessionRequest): Session
+    /**
+     * 幂等获取/创建「助理主聊」会话（挂隐藏系统项目 assistant，sessionType = ASSISTANT_MAIN）。
+     * @throws xyz.mederi.api.exception.MederiStateException 工作目录未设置时。
+     */
+    suspend fun ensureMainAssistantConversation(): Session
+    /**
+     * 创建「助理旁聊」会话（挂隐藏系统项目 assistant，sessionType = ASSISTANT_SIDE）。
+     * @throws xyz.mederi.api.exception.MederiStateException 工作目录未设置时。
+     */
+    suspend fun createAssistantConversation(title: String): Session
     suspend fun get(id: String): Session
     suspend fun rename(id: String, request: RenameSessionRequest): Session
     suspend fun delete(id: String)
@@ -56,17 +67,8 @@ interface SessionApi {
     )
 
     suspend fun resolveQuestion(sessionId: String, questionId: String, answers: List<List<String>>)
-    /**
-     * 回复计划审批。
-     *
-     * @param sessionId 会话 ID。
-     * @param planId 计划 ID。
-     * @param approved true=批准。
-     */
-    suspend fun recordPlanManualAcceptance(
-        sessionId: String, planId: String, caseId: String, observed: String, evidence: String, confirmedBy: String
-    )
-
+    /** 当前会话仍挂起的提问（core 内存真相）；无挂起返回 null。纯内存读，作为快照 pendingQuestion 的唯一真相源。 */
+    suspend fun getPendingQuestion(sessionId: String): PendingQuestion?
     suspend fun getPlanAcceptanceReport(sessionId: String, planId: String): String
 
     suspend fun resolvePlanApproval(

@@ -96,6 +96,8 @@ class ToolResultPersistenceRegressionTest {
         override suspend fun create(name: String, directory: String): Project = project
         override suspend fun delete(id: String) = Unit
         override suspend fun rename(id: String, name: String): Project = project
+        override suspend fun getOrCreateAssistantProject(): Project? = null
+        override suspend fun rebindAssistantProject(newWorkingDirectory: String): Project? = null
     }
 
     private class ScriptClient(
@@ -177,7 +179,8 @@ class ToolResultPersistenceRegressionTest {
         val executor = TurnExecutor(
             sessions, history, bus, TestProviderManager(provider),
             StubProjectManager(Project("project", "Test", directory.absolutePath, "now", "now")),
-            scope = scope, llmClientFactory = { _, _ -> client }
+            scope = scope, llmClientFactory = { _, _ -> client },
+            projectsDir = java.io.File(directory, "projects")
         )
 
         try {

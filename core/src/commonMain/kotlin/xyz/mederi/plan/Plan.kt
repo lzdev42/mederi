@@ -67,6 +67,9 @@ data class VerificationResult(
  * 验证契约变更记录（审计留痕，严格 append-only）。
  * 每次 update_verification 修正时追加一条，**保存完整的旧/新契约**（含预期字面量），
  * 信息零销毁——生效值 = Subtask.verification（最新），历史全在记录里。
+ *
+ * TODO(重构阶段后续：verify引擎/渲染重写)：本类与 VerificationSpec 同为 legacy，
+ * 仅用于存量计划的反序列化与归档渲染，新计划不再产生 verificationChanges。
  */
 @Serializable
 data class VerificationChange(
@@ -92,7 +95,9 @@ data class SpecChange(
 )
 
 /**
- * 子任务的验证契约（2026-09-24 扩展：从"一个命令"升级为"命令 + 可机器校验的预期"）。
+ * LEGACY（仅存量加载/归档渲染）：子任务的旧验证契约（命令 + stdout 字面量）。
+ * TODO(重构阶段后续：verify引擎/渲染重写)：新计划一律使用 Subtask.cases + Subtask.check，
+ * 不再写入本类型；verify 引擎仍待重写为读 I/O 契约。
  *
  * 分层设计：
  * - [command]：单一可执行命令（ASCII，assert-style）——机器执行的主判据（exit 0 = 通过）
@@ -201,12 +206,17 @@ data class PlannedChange(
  * [specChanges] 由 generate_spec 回写——严格 append-only：每次修正追加一条记录并保存
  * **完整旧 spec 文本**，信息零销毁；生效值 = [spec]（最新）。
  * [targetFiles] 在 CODE 模式必填，WORK 模式不用。
- * [verification] 结构化验证契约（命令 + 字面量预期 + 人类可读预期），替代旧无结构 String。
+ * [verification] LEGACY 只读字段：旧计划的命令 + 字面量契约，存量 plan.json 继续可反序列化，
+ * 供归档渲染使用；新计划恒为 null，改用 [cases] + [check]。
+ * [cases] 本子任务的 I/O 契约用例（每个子任务至少 1 个）。
+ * [check] 取证命令：执行后 stdout 输出 `{"caseId": 标量}` 供机器逐 case 比对。
+ * 2026-12-12 用户终裁：签认退役，新计划一律要有 check；存量全 MANUAL 子任务（无 check）
+ * 仍可解码，verify_subtask 直接收口为 COMPLETED 并在结果注明人工验收归看板。
  * [executorTouchedFiles] 由 executor 回写实际改动的文件列表（供 verify 对照 targetFiles）。
  * [executorProgress] 由 executor 回写进度摘要（供主代理轮询活跃子任务状态）。
  * [verificationResult] 由 verify_subtask 工具回写（含机器真实输出，未经模型转述）。
  * [verificationChanges] 由 update_verification 工具回写——严格 append-only：每次修正追加一条
- * 变更记录并保存**完整旧/新契约**，人类可事后查证。
+     * 变更记录并保存**完整旧/新契约**，人类可事后查证（legacy 只读，新计划不再产生）。
  * [appendix] 是子任务级技术附录（给控制者看的论证文档）：现有逻辑、代码证据、根因分析、
  * 修复预览（伪代码/真代码）、业务逻辑讲解。write_plan 时填写。与 [spec] 边界清晰：
  * appendix = 论证版（为什么），spec = 执行清单（怎么做）。可选：简单子任务可为 null。
@@ -221,7 +231,9 @@ data class Subtask(
     val specChanges: List<SpecChange> = emptyList(),
     val targetFiles: List<String> = emptyList(),
     val decisions: List<Decision> = emptyList(),
-    val verification: VerificationSpec,
+    val verification: VerificationSpec? = null,
+    val cases: List<ContractCase> = emptyList(),
+    val check: CheckSpec? = null,
     val verificationResult: VerificationResult? = null,
     val verificationChanges: List<VerificationChange> = emptyList(),
     val executorTouchedFiles: List<String> = emptyList(),
@@ -229,9 +241,6 @@ data class Subtask(
     val dependsOn: List<Int> = emptyList(),
     val parallelizable: Boolean = false,
     val appendix: String? = null,
-    val acceptanceCases: List<AcceptanceCase> = emptyList(),
-    val acceptanceFiles: Map<String, String> = emptyMap(),
-    val overallAcceptance: Boolean = false,
     val acceptanceRuns: List<AcceptanceRun> = emptyList()
 )
 
@@ -256,17 +265,23 @@ enum class ProjectContextType { GREENFIELD, BROWNFIELD }
  * 人审 Plan 时验证"业务逻辑是否正确"的第一落点；WORK 模式留空。
  * [dataAndParams] 可选：读写的数据源 + 新增/变更的参数及默认值；不涉及数据/参数的任务为空。
  *
- * [sessionId] 将 plan 与对话记录关联，TurnExecutor 按 sessionId 加载活跃计划。
+ * [sessionId] 创建计划时的会话元数据（关联对话记录，TurnExecutor 按 sessionId 加载活跃计划）。
+ * [kanbanCardId] 绑定的看板卡 id（一卡多计划；为空表示未绑定）。旧 plan.json 无该键时解码为 null。
+ * [projectId] 计划所属项目；[version] = 1 + 正文实质修订次数（执行状态写入不递增）。
  * [architecture] 可选，存放 Mermaid 代码块（InkCompose 唯一可渲染的图表格式，其他语法只降级为源码展示）。
  * [appendix] 可选：计划级技术上下文（跨子任务的共享技术背景、计划级改动清单/决策/数据参数）。
  * 无跨子任务内容时为 null，buildMarkdown 不渲染该段。
+ * [baselines] 计划级批准前实测基线（契约用例 kind=BASELINE 通过 id 引用）。
  */
 @Serializable
 data class Plan(
     val id: String,
+    val projectId: String,
     val title: String,
     val summary: String = "",
     val sessionId: String,
+    /** 绑定的看板卡 id：为卡片立的计划必须携带；旧计划无该字段时正常解码为 null。 */
+    val kanbanCardId: String? = null,
     val projectContext: ProjectContextType = ProjectContextType.BROWNFIELD,
     val languageStack: String = "",
     val businessLogic: String = "",
@@ -299,17 +314,24 @@ data class Plan(
     /**
      * 计划级调研结论（来自主 agent 或 researcher 的调研）——主 agent 备忘用，存 plan.json。
      * 不再注入 executor briefing（避免每个 executor 重复收全文）；executor 需要调研结论时
-     * read_file .mederi/plans/{planId}/research.md（researcher 报告落盘文件）。
+     * read_file projects/<projectId>/plans/{planId}/research.md（researcher 报告落盘文件）。
      * 可选：无调研结论时为空。
      */
     val researchNotes: String = "",
     val appendix: String? = null,
+    val baselines: Map<String, BaselineRecord> = emptyMap(),
     val subtasks: List<Subtask>,
     val status: PlanStatus = PlanStatus.PENDING_APPROVAL,
     val createdAt: String,
     val agentMode: AgentMode,
-    val replacesPlanId: String? = null,
-    val revisionReason: String? = null,
+    val version: Int = 1,
+    /**
+     * 作废留痕（2026-12-12）：置 VOIDED 时记录作废时间（ISO-8601）。
+     * 旧 plan.json 无该键时解码为 null，不造默认值语义。
+     */
+    val voidedAt: String? = null,
+    /** 作废原因原文（如「被新建计划 plan_x 作废」「用户跨 turn 拒绝」），旧文件解码为 null。 */
+    val voidReason: String? = null,
 ) {
     /** 是否处于终态：已归档（COMPLETED）或已作废（VOIDED）。终态计划不再是被"活跃"的候选。 */
     val isTerminal: Boolean get() = status == PlanStatus.COMPLETED || status == PlanStatus.VOIDED

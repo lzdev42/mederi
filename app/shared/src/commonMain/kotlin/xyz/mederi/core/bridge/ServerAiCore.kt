@@ -26,8 +26,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,7 +47,6 @@ import xyz.mederi.currentTimeMillis
 import xyz.mederi.core.contract.AiCore
 import xyz.mederi.core.contract.PendingInteractionTracker
 import xyz.mederi.core.contract.SandboxStatusInfo
-import xyz.mederi.core.contract.models.ExecutionPermissionMode
 import xyz.mederi.core.contract.models.SandboxSettings
 import xyz.mederi.core.contract.models.ResolveExecutionApprovalInput
 import xyz.mederi.core.contract.models.*
@@ -55,6 +56,7 @@ import xyz.mederi.core.contract.dto.ApiError
 import xyz.mederi.core.contract.dto.ChatPromptInput
 import xyz.mederi.core.contract.dto.CompactionThresholdDto
 import xyz.mederi.core.contract.dto.ConversationSnapshot
+import xyz.mederi.core.contract.dto.CreateAssistantConversationInput
 import xyz.mederi.core.contract.dto.CreateConversationInput
 import xyz.mederi.core.contract.dto.CreateCustomProviderInput
 import xyz.mederi.core.contract.dto.CreateProjectInput
@@ -63,8 +65,10 @@ import xyz.mederi.core.contract.dto.InstallMcpServerInput
 import xyz.mederi.core.contract.dto.UpdateMcpServerInput
 import xyz.mederi.core.contract.dto.SetMcpServerEnabledInput
 import xyz.mederi.core.contract.dto.SetSkillsRootInput
+import xyz.mederi.core.contract.dto.SetWorkingDirectoryInput
 import xyz.mederi.core.contract.dto.InstallSkillInput
 import xyz.mederi.core.contract.dto.SkillsRootResponse
+import xyz.mederi.core.contract.dto.WorkingDirectoryResponse
 import xyz.mederi.core.contract.dto.UpdateConversationSettingsInput
 import xyz.mederi.core.contract.dto.MessagesPage
 import xyz.mederi.core.contract.dto.ProviderUpdateInput
@@ -90,6 +94,7 @@ import xyz.mederi.core.contract.models.ModelOption
 import xyz.mederi.core.contract.models.ProcessStats
 import xyz.mederi.core.contract.models.Project
 import xyz.mederi.core.contract.models.ProviderConfig
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * 基于 HTTP + SSE 的 [AiCore] 实现（遥控端：wasmJs 浏览器 / android / ios）。
@@ -136,9 +141,32 @@ class ServerAiCore(
     override val projects: StateFlow<List<Project>> = _projects.asStateFlow()
 
     // 子代理运行中跟踪（与 MederiAiCore 镜像）：sessionId → 运行中子代理 agentId 集合；
+    // copy-on-write 不可变快照（collect 协程内写、refreshProjects 跨协程读，见 withRuntimeLiveness）；
     // mainTurnActive = 主 turn 是否在跑（SESSION_UPDATED 置 true，MESSAGE_COMPLETED/ERROR 置 false）
-    private val runningSubagentIds = mutableMapOf<String, MutableSet<String>>()
+    private var runningSubagentsBySession: Map<String, Set<String>> = emptyMap()
     private val mainTurnActive = mutableMapOf<String, Boolean>()
+
+    /** 记入运行中子代理（仅 startSessionStatusSync 的 collect 协程内调用）。 */
+    private fun markSubagentRunning(sessionId: String, agentId: String) {
+        runningSubagentsBySession = runningSubagentsBySession +
+            (sessionId to (runningSubagentsBySession[sessionId].orEmpty() + agentId))
+    }
+
+    /** 移出子代理；返回该会话是否已无运行中子代理（未知会话 / agent 返回 false，不触发状态回落）。 */
+    private fun markSubagentFinished(sessionId: String, agentId: String): Boolean {
+        val current = runningSubagentsBySession[sessionId] ?: return false
+        val remaining = current - agentId
+        runningSubagentsBySession = if (remaining.isEmpty()) {
+            runningSubagentsBySession - sessionId
+        } else {
+            runningSubagentsBySession + (sessionId to remaining)
+        }
+        return remaining.isEmpty()
+    }
+
+    /** 该会话是否有运行中子代理（跨协程读取，走 @Volatile 快照）。 */
+    private fun hasRunningSubagents(sessionId: String): Boolean =
+        runningSubagentsBySession[sessionId]?.isNotEmpty() == true
 
     private val _providers = MutableStateFlow<List<ProviderConfig>>(emptyList())
     override val providers: StateFlow<List<ProviderConfig>> = _providers.asStateFlow()
@@ -156,8 +184,28 @@ class ServerAiCore(
     override val compactionThresholdPercent: StateFlow<Int> = _compactionThresholdPercent.asStateFlow()
 
     override suspend fun setCompactionThresholdPercent(percent: Int) {
-        httpCall("/v1/config/compaction-threshold", io.ktor.http.HttpMethod.Put, CompactionThresholdDto(percent))
+        httpCall("/v1/config/compaction-threshold",HttpMethod.Put, CompactionThresholdDto(percent))
         _compactionThresholdPercent.value = percent.coerceIn(1, 100)
+    }
+
+    // ------------------------------------------------------------------
+    // 软件工作目录（遥控端只经 REST 拿到宿主当前值，宿主侧路径不进 UI）
+    // ------------------------------------------------------------------
+
+    /** 本端设置成功后触发重拉 GET；只当通知，当前值仍以宿主 settings 键为准。 */
+    private val workingDirectoryChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+    override fun observeWorkingDirectory(): Flow<String?> = flow {
+        emit(httpGet<WorkingDirectoryResponse>("/v1/working-directory").path)
+        workingDirectoryChanges.collect {
+            emit(httpGet<WorkingDirectoryResponse>("/v1/working-directory").path)
+        }
+    }.flowOn(Dispatchers.Default)
+
+    override suspend fun setWorkingDirectory(path: String): Result<Unit> = runCatching {
+        httpCall("/v1/working-directory", requestBody = SetWorkingDirectoryInput(path))
+        workingDirectoryChanges.tryEmit(Unit)
+        Unit
     }
 
     // ------------------------------------------------------------------
@@ -244,10 +292,39 @@ class ServerAiCore(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (e is CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                }
                 // SSE 连接断开（Ktor 客户端 4 次重连耗尽后抛出）
                 // 等待后重试整个 sse 调用，防止事件流永久死亡
             }
             // 正常结束或异常后都等待 5 秒再重连
+            delay(5.seconds)
+        }
+    }
+
+    /** 项目计划 SSE：每帧是整表快照（ProjectPlanItem 列表），与桥内列表投影同构。 */
+    private fun sseProjectPlans(path: String): Flow<List<ProjectPlanItem>> = flow {
+        val auth = passwordProvider()
+        while (currentCoroutineContext().isActive) {
+            try {
+                client.sse(
+                    urlString = "$baseUrl$path",
+                    request = { withAuth(auth) }
+                ) {
+                    incoming.collect { event ->
+                        event.data?.let { data ->
+                            runCatching { json.decodeFromString<List<ProjectPlanItem>>(data) }
+                                .getOrNull()
+                                ?.let { emit(it) }
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 与 sseEvents 同策略：连接断开等待后重连，不让观察流永久死亡
+            }
             delay(5.seconds)
         }
     }
@@ -259,7 +336,12 @@ class ServerAiCore(
     private suspend fun refreshProjects() {
         _projects.value = httpGet<List<Project>>("/v1/projects").map { project ->
             project.copy(conversations = project.conversations.map { conversation ->
-                if (pendingInteractions.isWaiting(conversation.id)) conversation.copy(status = ConversationStatus.WaitingUser) else conversation
+                conversation.withRuntimeLiveness(
+                    // 远端整表重读带回 server DB 真值（阶段交付后为 Idle），子代理仍在跑时必须叠加
+                    // Working，否则 startSessionStatusSync 内存 patch 被冲掉、活跃会话误报闲置
+                    isWaitingUser = pendingInteractions.isWaiting(conversation.id),
+                    hasRunningSubagents = hasRunningSubagents(conversation.id),
+                )
             })
         }
     }
@@ -296,9 +378,13 @@ class ServerAiCore(
         val deadline = currentTimeMillis() + 20_000
         var ready: ReadyInfo? = null
         while (currentTimeMillis() < deadline) {
-            ready = runCatching { httpGet<ReadyInfo>("/v1/ready") }.getOrNull()
+            ready = runCatching { httpGet<ReadyInfo>("/v1/ready") }.onFailure {
+                if (it is CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                }
+            }.getOrNull()
             if (ready?.ready == true) break
-            delay(250)
+            delay(250.milliseconds)
         }
         check(ready?.ready == true) { "Mederi server not ready at $baseUrl" }
 
@@ -307,7 +393,11 @@ class ServerAiCore(
         _availableModels.value = httpGet("/v1/models")
         _providers.value = httpGet("/v1/providers")
         _projects.value = httpGet("/v1/projects")
-        runCatching { httpGet<CompactionThresholdDto>("/v1/config/compaction-threshold") }
+        runCatching { httpGet<CompactionThresholdDto>("/v1/config/compaction-threshold") }.onFailure {
+            if (it is CancellationException) {
+                currentCoroutineContext().ensureActive()
+            }
+        }
             .getOrNull()?.let { _compactionThresholdPercent.value = it.percent.coerceIn(1, 100) }
         _isReady.value = true
         startSessionStatusSync()
@@ -326,7 +416,7 @@ class ServerAiCore(
                     CoreEventType.SUBAGENT_STARTED -> {
                         val agentId = event.payload["agentId"]
                         if (agentId != null) {
-                            runningSubagentIds.getOrPut(event.sessionId) { mutableSetOf() }.add(agentId)
+                            markSubagentRunning(event.sessionId, agentId)
                             updateConversationStatus(event.sessionId, ConversationStatus.Working)
                         }
                     }
@@ -336,15 +426,10 @@ class ServerAiCore(
                     CoreEventType.SUBAGENT_DISCARDED -> {
                         val agentId = event.payload["agentId"]
                         if (agentId != null) {
-                            val set = runningSubagentIds[event.sessionId]
-                            if (set != null) {
-                                set.remove(agentId)
-                                if (set.isEmpty()) {
-                                    runningSubagentIds.remove(event.sessionId)
-                                    if (mainTurnActive[event.sessionId] != true) {
-                                        updateConversationStatus(event.sessionId, ConversationStatus.Idle)
-                                    }
-                                }
+                            if (markSubagentFinished(event.sessionId, agentId) &&
+                                mainTurnActive[event.sessionId] != true
+                            ) {
+                                updateConversationStatus(event.sessionId, ConversationStatus.Idle)
                             }
                         }
                     }
@@ -361,7 +446,7 @@ class ServerAiCore(
                     CoreEventType.MESSAGE_COMPLETED -> {
                         // 主 turn 结束：子代理集合非空时保持 Working（子代理仍在跑），否则回 Idle
                         mainTurnActive[event.sessionId] = false
-                        if (runningSubagentIds[event.sessionId]?.isNotEmpty() == true) null else ConversationStatus.Idle
+                        if (hasRunningSubagents(event.sessionId)) null else ConversationStatus.Idle
                     }
                     CoreEventType.MESSAGE_ERROR -> {
                         mainTurnActive[event.sessionId] = false
@@ -380,7 +465,7 @@ class ServerAiCore(
                     CoreEventType.PLAN_APPROVAL_RESOLVED -> ConversationStatus.Working
                     CoreEventType.EXECUTION_APPROVAL_REQUESTED -> ConversationStatus.WaitingUser
                     CoreEventType.EXECUTION_APPROVAL_RESOLVED ->
-                        if (mainTurnActive[event.sessionId] == true || runningSubagentIds[event.sessionId]?.isNotEmpty() == true)
+                        if (mainTurnActive[event.sessionId] == true || hasRunningSubagents(event.sessionId))
                             ConversationStatus.Working else ConversationStatus.Idle
                     else -> null
                 }
@@ -483,7 +568,11 @@ class ServerAiCore(
         emit(snapshot)
         events().filter { it.sessionId == conversationId }.collect { event ->
             val emissions = ConversationStateReducer.applyWithRefresh(snapshot, event) {
-                runCatching { httpGet<MessagesPage>("/v1/sessions/$conversationId/messages") }.getOrNull()
+                runCatching { httpGet<MessagesPage>("/v1/sessions/$conversationId/messages") }.onFailure {
+                    if (it is CancellationException) {
+                        currentCoroutineContext().ensureActive()
+                    }
+                }.getOrNull()
             }
             emissions.forEach { emit(it) }
             snapshot = emissions.last()
@@ -492,6 +581,110 @@ class ServerAiCore(
 
     override suspend fun getSnapshot(conversationId: String): Result<ConversationSnapshot> = runCatching {
         httpGet("/v1/sessions/$conversationId/snapshot")
+    }
+
+    // ------------------------------------------------------------------
+    // 助理会话（隐藏项目 assistant；过滤在 server 端 MederiAiCore，本侧只透传 wire）
+    // ------------------------------------------------------------------
+
+    /** 首帧拉取一次；此后任一全局事件到达都整表重拉（首版事件驱动重拉，无 server 推送）。 */
+    override fun observeAssistantConversations(): Flow<List<Conversation>> = flow {
+        suspend fun load(): List<Conversation> = httpGet<List<Conversation>>("/v1/assistant/sessions").map { conversation ->
+            // 与工作会话列表同口径：子代理存续期间叠加 Working（远端真值在阶段交付后为 Idle）
+            conversation.withRuntimeLiveness(
+                isWaitingUser = false, // 助理列表既有语义不改（等待用户态不在本列表表达）
+                hasRunningSubagents = hasRunningSubagents(conversation.id),
+            )
+        }
+        emit(load())
+        events().collect {
+            emit(load())
+        }
+    }.flowOn(Dispatchers.Default)
+
+    override suspend fun ensureMainAssistantConversation(): Result<Conversation> = runCatching {
+        httpSend<Conversation>("/v1/assistant/sessions/main", method = HttpMethod.Post)
+    }
+
+    override suspend fun createAssistantConversation(title: String): Result<Conversation> = runCatching {
+        httpSend<Conversation>("/v1/assistant/sessions", requestBody = CreateAssistantConversationInput(title))
+    }
+
+    // ------------------------------------------------------------------
+    // 需求看板（D06 看板域）
+    // ------------------------------------------------------------------
+
+    /** 首帧拉一次概要列表；此后任一 REQUIREMENTS_CHANGED（本 projectId）到达整表重拉（照助理会话）。 */
+    override fun observeProjectRequirements(projectId: String): Flow<List<RequirementSummaryDto>> = flow {
+        emit(httpGet<List<RequirementSummaryDto>>("/v1/projects/$projectId/requirements"))
+        events()
+            .filter { it.type == CoreEventType.REQUIREMENTS_CHANGED && it.payload["projectId"] == projectId }
+            .collect {
+                emit(httpGet<List<RequirementSummaryDto>>("/v1/projects/$projectId/requirements"))
+            }
+    }.flowOn(Dispatchers.Default)
+
+    override suspend fun listRequirementSummaries(
+        projectId: String,
+        onlyDone: Boolean,
+        page: Int,
+        pageSize: Int,
+    ): Result<List<RequirementSummaryDto>> = runCatching {
+        httpGet<List<RequirementSummaryDto>>(
+            "/v1/projects/$projectId/requirements?onlyDone=$onlyDone&page=$page&pageSize=$pageSize",
+        )
+    }
+
+    override suspend fun getRequirementDetail(requirementId: String): Result<RequirementItemDto> = runCatching {
+        httpGet("/v1/requirements/$requirementId")
+    }
+
+    override suspend fun addRequirement(projectId: String, input: AddRequirementInput): Result<RequirementItemDto> =
+        runCatching {
+            httpSend<RequirementItemDto>("/v1/projects/$projectId/requirements", requestBody = input)
+        }
+
+    override suspend fun updateRequirement(requirementId: String, input: UpdateRequirementInput): Result<Unit> =
+        runCatching {
+            httpCall("/v1/requirements/$requirementId", HttpMethod.Patch, input)
+        }
+
+    override suspend fun updateRequirementStatus(
+        requirementId: String,
+        newStatus: String,
+        revisionNote: String,
+    ): Result<Unit> = runCatching {
+        httpCall(
+            "/v1/requirements/$requirementId/status",
+            HttpMethod.Post,
+            UpdateRequirementStatusInput(newStatus, revisionNote),
+        )
+    }
+
+    override suspend fun deleteRequirement(requirementId: String): Result<Unit> = runCatching {
+        httpCall("/v1/requirements/$requirementId", HttpMethod.Delete)
+    }
+
+    // 人工验收（用户裁决，不进 AI 工具面）：与桌面桥同一契约，服务器校验驳回原因必填（400）。
+    override suspend fun approveRequirement(requirementId: String, reviewer: String): Result<RequirementItemDto> =
+        runCatching {
+            httpSend<RequirementItemDto>(
+                "/v1/requirements/$requirementId/approve",
+                HttpMethod.Post,
+                ReviewRequirementInput(reviewer),
+            )
+        }
+
+    override suspend fun rejectRequirement(
+        requirementId: String,
+        reviewer: String,
+        reason: String,
+    ): Result<RequirementItemDto> = runCatching {
+        httpSend<RequirementItemDto>(
+            "/v1/requirements/$requirementId/reject",
+            HttpMethod.Post,
+            ReviewRequirementInput(reviewer, reason),
+        )
     }
 
     // ------------------------------------------------------------------
@@ -672,17 +865,32 @@ class ServerAiCore(
         )
     }
 
-    override suspend fun recordPlanManualAcceptance(
-        conversationId: String, planId: String, input: xyz.mederi.core.contract.models.ManualPlanAcceptanceInput
-    ): Result<Unit> = runCatching {
-        httpCall(
-            "/v1/sessions/${conversationId.encodeURLParameter()}/plans/${planId.encodeURLParameter()}/manual-acceptance",
-            requestBody = input
-        )
-    }
-
     override suspend fun getPlanAcceptanceReport(conversationId: String, planId: String): Result<String> = runCatching {
         httpGet("/v1/sessions/${conversationId.encodeURLParameter()}/plans/${planId.encodeURLParameter()}/acceptance-report")
+    }
+
+    override suspend fun getProjectPlans(projectId: String): Result<List<ProjectPlanItem>> = runCatching {
+        httpGet("/v1/projects/${projectId.encodeURLParameter()}/plans")
+    }
+
+    override suspend fun getRequirementPlans(projectId: String, cardId: String): Result<List<ProjectPlanItem>> =
+        runCatching {
+            httpGet(
+                "/v1/projects/${projectId.encodeURLParameter()}/requirements/" +
+                    "${cardId.encodeURLParameter()}/plans",
+            )
+        }
+
+    /** 首帧 REST 拉全量；后续由服务端 SSE 推全量快照（计划进度事件驱动服务端重拉）。 */
+    override fun observeProjectPlans(projectId: String): Flow<List<ProjectPlanItem>> = flow {
+        emit(getProjectPlans(projectId).getOrThrow())
+        sseProjectPlans("/v1/projects/${projectId.encodeURLParameter()}/plans/stream").collect { emit(it) }
+    }.flowOn(Dispatchers.Default)
+
+    override suspend fun getPlanDetail(projectId: String, planId: String): Result<PlanDetail> = runCatching {
+        httpGet(
+            "/v1/projects/${projectId.encodeURLParameter()}/plans/${planId.encodeURLParameter()}/detail"
+        )
     }
 
     override suspend fun getPlanDocument(
@@ -691,6 +899,13 @@ class ServerAiCore(
         val path = "/v1/sessions/${conversationId.encodeURLParameter()}/plans/${planId.encodeURLParameter()}/document" +
             if (subtaskIndex != null) "?subtask=$subtaskIndex" else ""
         httpGet(path)
+    }
+
+    /** 文档卡 reader 只读通道：只发 docId，不带宿主本地路径。 */
+    override suspend fun getProjectDocument(projectId: String, docId: String): Result<String> = runCatching {
+        httpGet(
+            "/v1/projects/${projectId.encodeURLParameter()}/documents/${docId.encodeURLParameter()}"
+        )
     }
 
     override suspend fun compressHistory(conversationId: String): Result<Unit> = runCatching {

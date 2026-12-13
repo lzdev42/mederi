@@ -89,7 +89,9 @@ object MederiModelMapper {
             workspaceId = session.workspaceId,
             associatedWorktreeId = session.associatedWorktreeId,
             archivedAt = session.archivedAt,
-            pinned = session.pinned
+            pinned = session.pinned,
+            // core SessionType 枚举名透传（WORK/ASSISTANT_MAIN/ASSISTANT_SIDE），UI 按字符串兜底
+            sessionType = session.sessionType.name
         )
 
     private fun toConversationStatus(status: SessionStatus): ConversationStatus = when (status) {
@@ -346,7 +348,7 @@ object MederiModelMapper {
         )
         is CoreMessagePart.Reasoning -> ChatBlock.Reasoning(
             id = blockId(message, index),
-            text = part.content.joinToString("")
+            text = part.content.joinToString("").ifBlank { part.summary.orEmpty().joinToString("") }
         )
         is CoreMessagePart.ToolCall -> {
             val input = parseArgsJson(part.args)
@@ -373,6 +375,16 @@ object MederiModelMapper {
             name = part.url.substringAfterLast('/').substringAfterLast('\\'),
             url = part.url,
             mimeType = part.mimeType
+        )
+        is CoreMessagePart.DocumentRef -> ChatBlock.Document(
+            id = blockId(message, index),
+            projectId = message.projectId.orEmpty(),
+            docId = part.docId,
+            title = part.title,
+            path = part.path,
+            mimeType = part.mimeType,
+            lineCount = part.lineCount,
+            charCount = part.charCount,
         )
         is CoreMessagePart.ToolResult -> null // 被 ToolCall block 吸收
     }

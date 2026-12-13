@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -24,22 +25,38 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import mederi.app.shared.generated.resources.Res
+import mederi.app.shared.generated.resources.ar_delete_session_message
+import mederi.app.shared.generated.resources.ar_delete_session_title
+import mederi.app.shared.generated.resources.ar_delete_workspace_message
+import mederi.app.shared.generated.resources.ar_delete_workspace_title
 import mederi.app.shared.generated.resources.ar_toast_compact_done
 import mederi.app.shared.generated.resources.ar_toast_compact_skipped_low_tokens
 import mederi.app.shared.generated.resources.ar_toast_compact_skipped_too_few
+import mederi.app.shared.generated.resources.ar_session_rename
+import mederi.app.shared.generated.resources.ar_workspace_rename
 import org.jetbrains.compose.resources.stringResource
+import xyz.mederi.core.contract.models.SubagentGlobalSettings
 import xyz.mederi.core.contract.models.ReasoningMenu
 import xyz.mederi.isMacPlatform
 import xyz.mederi.ui.aeroui.board.ArBoardView
+import xyz.mederi.ui.aeroui.board.ArDocCreateModal
 import xyz.mederi.ui.aeroui.board.ArDocDrawer
 import xyz.mederi.ui.aeroui.board.ArTaskDrawer
 import xyz.mederi.ui.aeroui.components.ArAddTaskModal
 import xyz.mederi.ui.aeroui.components.ArAmbientGlow
 import xyz.mederi.ui.aeroui.components.ArCompactConfirmModal
+import xyz.mederi.ui.aeroui.components.ArItemActionKind
+import xyz.mederi.ui.aeroui.components.ArItemActionModals
+import xyz.mederi.ui.aeroui.settings.ArSessionAgentSettingsDialog
 import xyz.mederi.ui.aeroui.components.ArConversationDiagnosticDialog
 import xyz.mederi.ui.aeroui.components.ArPlanDocumentDialog
+import xyz.mederi.ui.aeroui.components.ArPlanDetailDialog
 import xyz.mederi.ui.aeroui.components.ArReasoningOptionKeys
 import xyz.mederi.ui.aeroui.components.ArWorkspaceModal
+import xyz.mederi.ui.aeroui.components.arSessionDisplayTitle
+import xyz.mederi.ui.aeroui.data.AppStateArPreferencesSource
+import xyz.mederi.ui.aeroui.data.ArCoreRepository
+import xyz.mederi.ui.aeroui.data.AppStateArRemoteHost
 import xyz.mederi.ui.aeroui.home.ArHomeScreen
 import xyz.mederi.ui.aeroui.mvi.ArWorkspaceEffect
 import xyz.mederi.ui.aeroui.mvi.ArWorkspaceIntent
@@ -52,6 +69,15 @@ import xyz.mederi.ui.aeroui.topbar.ArTopBar
 import xyz.mederi.ui.aeroui.viewmodel.ArWorkspaceViewModel
 import xyz.mederi.ui.aeroui.welcome.ArWelcomeModal
 import xyz.mederi.ui.aeroui.workspace.ArWorkspaceScreen
+import xyz.mederi.ui.appstate.AppState
+import xyz.mederi.ui.appstate.LocalAppState
+
+/** 顶栏当前项目/会话名旁 ⋮ 的瞬态动作（只活在本 Composable，不进 VM 状态）。 */
+private data class ArPendingTopBarAction(
+    val kind: ArItemActionKind,
+    val workspace: ArWorkspaceItem? = null,
+    val session: ArSessionItem? = null,
+)
 
 /**
  * Aero UI 顶层总入口屏幕
@@ -63,15 +89,55 @@ import xyz.mederi.ui.aeroui.workspace.ArWorkspaceScreen
  */
 @Composable
 fun ArMainScreen(
-    viewModel: ArWorkspaceViewModel = remember { ArWorkspaceViewModel() },
-    modifier: Modifier = Modifier
+    viewModel: ArWorkspaceViewModel? = null,
+    modifier: Modifier = Modifier,
+    // Windows 多盘提示开关（宿主按真实磁盘检测结果传入；UI 不做文件系统探测）；
+    // settingsData.system?.platform 含 "Windows" 时亦自动开启。
+    suggestNonSystemDrive: Boolean = false,
+) {
+    // 恒直连真仓储：依赖宿主 AppState（LocalAppState 为 static local，未提供时读取即抛）。
+    // 注入 viewModel 的重载保留给测试宿主，此时不读取 LocalAppState。
+    val appState: AppState? = if (viewModel == null) LocalAppState.current else null
+    val resolvedViewModel: ArWorkspaceViewModel = viewModel ?: remember(appState) {
+        val state = appState ?: error("ArMainScreen 需要 LocalAppState 或注入的 viewModel")
+        ArWorkspaceViewModel(
+            ArCoreRepository(state.aiCore, AppStateArPreferencesSource(state), AppStateArRemoteHost(state)),
+        )
+    }
+    ArMainScreenContent(resolvedViewModel, modifier, suggestNonSystemDrive, appState)
+}
+
+/** ArMainScreen 的内容 Composable（原实现体；拆出私有层以便入口统一处理数据源切换，行为不变）。 */
+@Composable
+private fun ArMainScreenContent(
+    viewModel: ArWorkspaceViewModel,
+    modifier: Modifier,
+    suggestNonSystemDrive: Boolean = false,
+    appState: AppState? = null,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    // ST1 草稿关窗 flush 通道：活跃会话输入 (sessionId, 当前全文) 由 ArConversationArea 上抛；
+    // 不在组合内读取此 State（provider 闭包仅在 flush 时读），键击零重组。
+    val activeComposerDraft = remember { mutableStateOf<Pair<String, String>?>(null) }
+    if (appState != null) {
+        // 关窗 flush 注册：flushAll 先冲刷活跃输入草稿（落 core），再落盘偏好；
+        // DisposableEffect 对称注销（防重注册累积 / 回调长期持有已销毁 VM）。
+        DisposableEffect(appState, viewModel) {
+            val flushCallback: suspend () -> Unit = { viewModel.flushPendingDraft() }
+            appState.registerFlushCallback(flushCallback)
+            viewModel.setActiveDraftProvider { activeComposerDraft.value }
+            onDispose {
+                appState.deregisterFlushCallback(flushCallback)
+                viewModel.setActiveDraftProvider(null)
+            }
+        }
+    }
     val compactToastText = stringResource(Res.string.ar_toast_compact_done)
     val compactLowTokensText = stringResource(Res.string.ar_toast_compact_skipped_low_tokens)
     val compactTooFewText = stringResource(Res.string.ar_toast_compact_skipped_too_few)
     // 全局一次性提示（Effect 消费：ShowToast）；视觉克制，随 State 驱动出现与消隐
     var toastMessage by remember { mutableStateOf<String?>(null) }
+    var topBarAction by remember { mutableStateOf<ArPendingTopBarAction?>(null) }
     LaunchedEffect(viewModel, compactToastText, compactLowTokensText, compactTooFewText) {
         viewModel.effects.collect { effect ->
             if (effect is ArWorkspaceEffect.ShowToast) {
@@ -93,6 +159,10 @@ fun ArMainScreen(
             .filter { it.isConnected }
             .flatMap { it.models }
             .filter { it.isEnabled }
+    }
+    // 供应商 ID → 显示名映射（模型下拉分组头用，与 enabledModels 同周期现推；真路径 ModelOption.provider 为 ID）
+    val providerNames = remember(uiState.settingsData.providers) {
+        uiState.settingsData.providers.associate { it.id to it.name }
     }
     val selectedProvider = remember(uiState.currentModel, uiState.settingsData.providers) {
         uiState.settingsData.providers.firstOrNull { provider ->
@@ -191,6 +261,9 @@ fun ArMainScreen(
                     onSelectWorkspace = { ws ->
                         viewModel.processIntent(ArWorkspaceIntent.SelectWorkspace(ws.id))
                     },
+                    onWorkspaceAction = { ws, kind ->
+                        topBarAction = ArPendingTopBarAction(kind, workspace = ws)
+                    },
                     onOpenWorkspaceModal = {
                         viewModel.processIntent(ArWorkspaceIntent.OpenWorkspaceModal)
                     },
@@ -199,6 +272,9 @@ fun ArMainScreen(
                     },
                     onCreateSession = { title ->
                         viewModel.processIntent(ArWorkspaceIntent.CreateSession(title))
+                    },
+                    onSessionAction = { s, kind ->
+                        topBarAction = ArPendingTopBarAction(kind, session = s)
                     }
                 )
 
@@ -211,7 +287,8 @@ fun ArMainScreen(
                                 workspaces = uiState.workspaces,
                                 currentWorkspace = uiState.currentWorkspace,
                                 assistantSessions = uiState.assistantSessions,
-                                workSessions = uiState.sessions,
+                                recentSessions = uiState.recentSessions,
+                                allWorkSessions = uiState.allWorkSessions,
                                 currentBranch = uiState.currentBranch,
                                 currentSandbox = uiState.currentSandbox,
                                 currentPlanApproval = uiState.currentPlanApproval,
@@ -242,8 +319,11 @@ fun ArMainScreen(
                                     viewModel.processIntent(ArWorkspaceIntent.ChangeReasoning(reasoning))
                                 },
                                 draftText = uiState.homeDraft,
-                                onDraftChange = { viewModel.processIntent(ArWorkspaceIntent.UpdateComposerDraft(it)) },
+                                onPersistHomeDraft = {
+                                    viewModel.processIntent(ArWorkspaceIntent.PersistHomeDraft(it))
+                                },
                                 models = enabledModels,
+                                providerNames = providerNames,
                                 reasoningOptions = reasoningOptions,
                                 apiKeys = activeApiKeys,
                                 currentApiKeyId = uiState.currentApiKeyId,
@@ -254,8 +334,19 @@ fun ArMainScreen(
                                 skills = uiState.skills,
                                 onAddAttachment = { viewModel.processIntent(ArWorkspaceIntent.AddComposerAttachment(it)) },
                                 onRemoveAttachment = { viewModel.processIntent(ArWorkspaceIntent.RemoveComposerAttachment(it)) },
-                                onInsertSkill = { viewModel.processIntent(ArWorkspaceIntent.InsertSkillCommand(it)) },
+                                onInsertSkill = { name, baseText ->
+                                    viewModel.processIntent(ArWorkspaceIntent.InsertSkillCommand(name, baseText = baseText))
+                                },
                                 reducedMotion = uiState.settingsData.reducedMotion,
+                                pendingImages = uiState.pendingImages,
+                                pendingPastedTexts = uiState.pendingPastedTexts,
+                                modelSupportsImages = uiState.modelSupportsImages,
+                                imageStrippedNotice = uiState.imageStrippedNotice,
+                                onAttachImage = { viewModel.processIntent(ArWorkspaceIntent.AttachImage(it.bytes, it.mimeType, it.width, it.height)) },
+                                onRemoveImage = { viewModel.processIntent(ArWorkspaceIntent.RemoveImage(it)) },
+                                onAttachPastedText = { viewModel.processIntent(ArWorkspaceIntent.AttachPastedText(it)) },
+                                onRemovePastedText = { viewModel.processIntent(ArWorkspaceIntent.RemovePastedText(it)) },
+                                onDismissImageStrippedNotice = { viewModel.processIntent(ArWorkspaceIntent.DismissImageStrippedNotice) },
                             )
                         }
 
@@ -269,17 +360,22 @@ fun ArMainScreen(
                                 documents = uiState.documents,
                                 sessions = uiState.sessions,
                                 timeline = uiState.timeline,
+                                isTimelineLoaded = uiState.isTimelineLoaded,
                                 dock = uiState.dock,
                                 reducedMotion = uiState.settingsData.reducedMotion,
                                 interactions = uiState.interactions,
                                 run = uiState.run,
                                 rollbackDraft = uiState.rollbackDraft,
                                 onIntent = viewModel::processIntent,
+                                onRebindDirectory = { workspaceId ->
+                                    viewModel.processIntent(ArWorkspaceIntent.RebindProjectDirectory(workspaceId))
+                                },
                                 agentJobs = uiState.agentJobs,
                                 isLeftPaneVisible = uiState.isLeftPaneVisible,
                                 isRightPaneVisible = uiState.isRightPaneVisible,
                                 currentBranch = uiState.currentBranch,
                                 currentSandbox = uiState.currentSandbox,
+                                assistantSandbox = uiState.assistantSandbox,
                                 currentPlanApproval = uiState.currentPlanApproval,
                                 currentModel = uiState.currentModel,
                                 currentReasoning = uiState.currentReasoning,
@@ -294,19 +390,39 @@ fun ArMainScreen(
                                 outputTokensSummary = uiState.outputTokensSummary,
                                 bgTasks = uiState.bgTasks,
                                 plans = uiState.plans,
+                                 projectPlans = uiState.projectPlans,
                                 todos = uiState.todos,
                                 mcps = uiState.mcps,
                                 skills = uiState.skills,
                                 skillsRoot = uiState.skillsRoot,
                                 rawMessages = uiState.rawMessages,
                                 expandedRawSeqs = uiState.expandedRawSeqs,
-                                draftText = uiState.composerDraft,
+                                // ST1R：composer 草稿种子只取当前会话草稿（不再经 composerDraft 兜底 homeDraft，防跨域串草稿）
+                                draftText = uiState.currentSession?.id?.let { uiState.sessionDrafts[it] },
+                                onActiveDraft = { activeComposerDraft.value = it },
                                 models = enabledModels,
+                                providerNames = providerNames,
                                 reasoningOptions = reasoningOptions,
                                 apiKeys = activeApiKeys,
                                 currentApiKeyId = uiState.currentApiKeyId,
                                 currentApiKeyLabel = uiState.currentApiKey,
                                 attachments = uiState.pendingAttachments,
+                                pendingImages = uiState.pendingImages,
+                                pendingPastedTexts = uiState.pendingPastedTexts,
+                                modelSupportsImages = uiState.modelSupportsImages,
+                                imageStrippedNotice = uiState.imageStrippedNotice,
+                                // 助理模式右侧三 Tab 面板（任务 / 身份 / 密码）
+                                assistantPanelTab = uiState.assistantPanelTab,
+                                assistantTaskDetailId = uiState.assistantTaskDetailId,
+                                assistantTasks = uiState.assistantTasks,
+                                assistantPersona = uiState.assistantPersona,
+                                assistantMemories = uiState.assistantMemories,
+                                assistantCredentialSites = uiState.assistantCredentialSites,
+                                assistantCredentials = uiState.assistantCredentials,
+                                // ST3：子代理详情面板数据切片（开合/停止经下方 onIntent 转发 CloseSubagentPanel / CancelAgentJob）
+                                subagentPanel = uiState.subagentPanel,
+                                sessionAgentDialog = uiState.sessionAgentDialog,
+                                settingsProviders = uiState.settingsData.providers,
                             )
                         }
 
@@ -314,27 +430,14 @@ fun ArMainScreen(
                             ArBoardView(
                                 workspace = uiState.currentWorkspace,
                                 requirements = uiState.requirements,
-                                timeline = uiState.timeline,
-                                sessionId = uiState.currentSession?.id,
-                                interactions = uiState.interactions,
-                                run = uiState.run,
-                                onInteraction = viewModel::processIntent,
                                 onBackToChat = {
                                     viewModel.processIntent(ArWorkspaceIntent.CloseBoard)
                                 },
                                 onAddRequirement = {
                                     viewModel.processIntent(ArWorkspaceIntent.OpenAddTaskModal)
                                 },
-                                onStatusChange = { req, newStatus ->
-                                    viewModel.processIntent(
-                                        ArWorkspaceIntent.ChangeRequirementStatus(req.id, newStatus)
-                                    )
-                                },
                                 onOpenRequirementDetail = { req ->
                                     viewModel.processIntent(ArWorkspaceIntent.OpenRequirementDetail(req))
-                                },
-                                onSendCompanionMessage = { text ->
-                                    viewModel.processIntent(ArWorkspaceIntent.SendBoardMessage(text))
                                 }
                             )
                         }
@@ -342,25 +445,60 @@ fun ArMainScreen(
                 }
             }
 
-            // 全局需求详情滑出抽屉
+    // 全局需求详情滑出抽屉
             ArTaskDrawer(
                 requirement = uiState.activeRequirementDrawer,
+                detail = uiState.activeRequirementDetail,
                 onClose = {
                     viewModel.processIntent(ArWorkspaceIntent.CloseRequirementDetail)
                 },
-                onUpdateRequirement = { req ->
-                    viewModel.processIntent(ArWorkspaceIntent.UpdateRequirement(req))
+                onUpdateRequirement = { req, note ->
+                    viewModel.processIntent(ArWorkspaceIntent.UpdateRequirement(req, note))
                 },
                 onDeleteRequirement = { id ->
                     viewModel.processIntent(ArWorkspaceIntent.DeleteRequirement(id))
-                }
+                },
+                onLoadDetail = { id ->
+                    viewModel.processIntent(ArWorkspaceIntent.LoadRequirementDetail(id))
+                },
+                reviewSubmitting = uiState.activeRequirementDrawer?.id?.let { id ->
+                    id in uiState.reviewSubmittingRequirementIds
+                } ?: false,
+                requirementPlans = uiState.activeRequirementPlans.takeIf {
+                    uiState.activeRequirementPlansForId == uiState.activeRequirementDrawer?.id
+                }.orEmpty(),
+                planReport = uiState.activeRequirementPlanReport,
+                onApproveRequirement = { id ->
+                    viewModel.processIntent(ArWorkspaceIntent.ApproveRequirement(id))
+                },
+                onRejectRequirement = { id, reason ->
+                    viewModel.processIntent(ArWorkspaceIntent.RejectRequirement(id, reason))
+                },
+                onLoadRequirementPlans = { id ->
+                    viewModel.processIntent(ArWorkspaceIntent.LoadRequirementPlans(id))
+                },
+                onOpenPlanDetail = { projectId, planId ->
+                    viewModel.processIntent(ArWorkspaceIntent.OpenPlanDetail(projectId, planId))
+                },
+                onOpenPlanReport = { plan ->
+                    viewModel.processIntent(ArWorkspaceIntent.OpenRequirementPlanReport(plan))
+                },
+                onClosePlanReport = {
+                    viewModel.processIntent(ArWorkspaceIntent.CloseRequirementPlanReport)
+                },
             )
 
-            // 全局文档阅读滑出抽屉
+            // 全局文档阅读滑出抽屉（顶栏：删除 / 关闭；正文 + 修订记录 + 修订编辑 + 附录）
             ArDocDrawer(
                 document = uiState.activeDocDrawer,
                 onClose = {
                     viewModel.processIntent(ArWorkspaceIntent.CloseDocDetail)
+                },
+                onDelete = { doc ->
+                    viewModel.processIntent(ArWorkspaceIntent.DeleteDocument(doc))
+                },
+                onReviseDocument = { docId, content, note ->
+                    viewModel.processIntent(ArWorkspaceIntent.ReviseDocument(docId, content, note))
                 }
             )
 
@@ -380,6 +518,14 @@ fun ArMainScreen(
                         )
                     },
                     onClose = { viewModel.processIntent(ArWorkspaceIntent.ClosePlanDocument) },
+                )
+            }
+
+            uiState.planDetail?.let { detail ->
+                ArPlanDetailDialog(
+                    detail = detail,
+                    onClose = { viewModel.processIntent(ArWorkspaceIntent.ClosePlanDetail) },
+                    onOpenFull = { viewModel.processIntent(ArWorkspaceIntent.OpenPlanDetailDocument) },
                 )
             }
 
@@ -419,11 +565,32 @@ fun ArMainScreen(
             // 记录需求全局模态弹窗
             ArAddTaskModal(
                 isOpen = uiState.isAddTaskModalOpen,
-                onConfirm = { title, desc, status ->
-                    viewModel.processIntent(ArWorkspaceIntent.AddNewRequirement(title, desc, status))
+                onConfirm = { type, title, summary, detail, status ->
+                    viewModel.processIntent(
+                        ArWorkspaceIntent.AddNewRequirement(
+                            title = title,
+                            type = type,
+                            summary = summary,
+                            detail = detail,
+                            status = status,
+                        )
+                    )
                 },
                 onClose = {
                     viewModel.processIntent(ArWorkspaceIntent.CloseAddTaskModal)
+                }
+            )
+
+            // 新增文档全局模态弹窗
+            ArDocCreateModal(
+                isOpen = uiState.isDocCreateModalOpen,
+                onConfirm = { title, category, description, content ->
+                    viewModel.processIntent(
+                        ArWorkspaceIntent.AddDocument(title, category, description, content)
+                    )
+                },
+                onClose = {
+                    viewModel.processIntent(ArWorkspaceIntent.CloseDocCreateModal)
                 }
             )
 
@@ -438,7 +605,8 @@ fun ArMainScreen(
                 }
             )
 
-            // 环境引导全局模态弹窗
+
+            // 环境引导全局模态弹窗：工作目录阶段已接真（可跳过，确认经 SetWorkingDirectory 落盘）
             if (uiState.isWelcomeModalOpen) {
                 ArWelcomeModal(
                     runtimeTools = uiState.runtimeTools,
@@ -457,7 +625,18 @@ fun ArMainScreen(
                     onOpenWorkspace = {
                         viewModel.processIntent(ArWorkspaceIntent.CloseWelcomeModal)
                         viewModel.processIntent(ArWorkspaceIntent.NavigateTo(ArScreenRoute.WORKSPACE))
-                    }
+                    },
+                    workingDirectory = uiState.workingDirectory,
+                    legacyDataDirectoryHint = uiState.legacyDataDirectoryHint,
+                    onBrowseWorkingDirectory = { path ->
+                        // 宿主原生目录选择器后续接线；当前「浏览」等同按输入框当前值确认
+                        viewModel.processIntent(ArWorkspaceIntent.SetWorkingDirectory(path))
+                    },
+                    onSetWorkingDirectory = { path ->
+                        viewModel.processIntent(ArWorkspaceIntent.SetWorkingDirectory(path))
+                    },
+                    suggestNonSystemDrive = suggestNonSystemDrive ||
+                        uiState.settingsData.system?.platform?.contains("Windows", ignoreCase = true) == true,
                 )
             }
 
@@ -480,6 +659,50 @@ fun ArMainScreen(
                     )
                 }
             }
+
+            // 顶栏当前项目/会话名旁 ⋮ 的确认与改名弹窗：挂在全屏根容器，避免被顶栏高度裁剪
+            val pendingWorkspace = topBarAction?.workspace
+            val pendingSession = topBarAction?.session
+            ArItemActionModals(
+                action = topBarAction?.kind,
+                currentName = pendingWorkspace?.name ?: pendingSession?.title.orEmpty(),
+                deleteTitle = stringResource(
+                    if (pendingWorkspace != null) Res.string.ar_delete_workspace_title
+                    else Res.string.ar_delete_session_title
+                ),
+                deleteMessage = when {
+                    pendingWorkspace != null -> stringResource(
+                        Res.string.ar_delete_workspace_message,
+                        pendingWorkspace.name
+                    )
+                    pendingSession != null -> stringResource(
+                        Res.string.ar_delete_session_message,
+                        arSessionDisplayTitle(pendingSession.title)
+                    )
+                    else -> ""
+                },
+                renameTitle = stringResource(
+                    if (pendingWorkspace != null) Res.string.ar_workspace_rename
+                    else Res.string.ar_session_rename
+                ),
+                onDelete = {
+                    when {
+                        pendingWorkspace != null ->
+                            viewModel.processIntent(ArWorkspaceIntent.DeleteWorkspace(pendingWorkspace.id))
+                        pendingSession != null ->
+                            viewModel.processIntent(ArWorkspaceIntent.DeleteSession(pendingSession.id))
+                    }
+                },
+                onRename = { name ->
+                    when {
+                        pendingWorkspace != null ->
+                            viewModel.processIntent(ArWorkspaceIntent.RenameWorkspace(pendingWorkspace.id, name))
+                        pendingSession != null ->
+                            viewModel.processIntent(ArWorkspaceIntent.RenameSession(pendingSession.id, name))
+                    }
+                },
+                onClose = { topBarAction = null },
+            )
         }
     }
 }

@@ -30,7 +30,7 @@ class MederiIdentityGuardTest {
      * 仅限"非产品身份、但与类名/组件声明同名"的自引用字面量；新增此类豁免必须写明理由。
      */
     private val exemptedOccurrences: Map<String, String> = linkedMapOf(
-        "commonMain/kotlin/xyz/mederi/http/MederiHttpClientFactory.kt:71" to
+        "commonMain/kotlin/xyz/mederi/http/MederiHttpClientFactory.kt:166" to
             "Ktor 插件名与声明标识 ProviderFailureMetadata 同名（含类名前缀），随代码标识符改名，非产品身份派生",
     )
 

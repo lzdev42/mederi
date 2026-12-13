@@ -2,61 +2,78 @@ package xyz.mederi.ui.aeroui
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ExperimentalTestApi
-import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.compose.ui.unit.dp
+import java.util.Locale
 import xyz.mederi.ui.aeroui.theme.ArTheme
 import xyz.mederi.ui.aeroui.theme.ArThemeMode
-import xyz.mederi.ui.aeroui.workspace.ArOverviewPlans
+import xyz.mederi.ui.aeroui.workspace.ArSessionOverviewPane
 import kotlin.test.Test
-import kotlin.test.assertTrue
 
+/**
+ * 会话概览「计划与子步骤」区已整体挪到项目面板：即便 UiState 仍带旧 plans 投影，
+ * 概览也不得再渲染计划手风琴、计划标题或其子任务行（对话内审批卡不受影响）。
+ */
 @OptIn(ExperimentalTestApi::class)
 class ArOverviewPlansTest {
     @Test
-    fun plansStartCollapsedAndRemainIndependentInNewestFirstOrder() = runComposeUiTest {
-        val plans = listOf(
-            plan("Unknown date", null),
-            plan("Older plan", 10),
-            plan("Newest plan", 30),
-        )
-        val sessionId = mutableStateOf("session-1")
-        setContent {
-            ArTheme(ArThemeMode.DARK) {
-                Box(Modifier.size(300.dp, 460.dp)) {
-                    ArOverviewPlans(sessionId.value, plans, isExpanded = true, onToggle = {})
+    fun sessionOverviewDoesNotRenderPlanAccordionAnymore() {
+        val previous = Locale.getDefault()
+        Locale.setDefault(Locale.SIMPLIFIED_CHINESE)
+        try {
+            val plans = listOf(
+                ArPlanOverviewItem(
+                    id = "legacy-plan",
+                    title = "Legacy plan",
+                    version = 1,
+                    subtasks = listOf(ArSubtaskOverview(0, "Legacy plan step")),
+                    createdAt = 30,
+                ),
+            )
+            runComposeUiTest {
+                setContent {
+                    ArTheme(ArThemeMode.DARK) {
+                        Box(Modifier.size(300.dp, 460.dp)) {
+                            ArSessionOverviewPane(
+                                session = null,
+                                agentJobs = emptyList(),
+                                expandedRowId = "plans",
+                                usedTokens = 0,
+                                maxTokens = 0,
+                                thresholdPercent = 75,
+                                bgTasks = emptyList(),
+                                plans = plans,
+                                documents = emptyList(),
+                                todos = emptyList(),
+                                mcps = emptyList(),
+                                skills = emptyList(),
+                                skillsRoot = "",
+                                rawMessages = emptyList(),
+                                expandedRawSeqs = emptySet(),
+                                onToggleRow = {},
+                                onChangeThreshold = {},
+                                onOpenCompact = {},
+                                onToggleMcp = {},
+                                onRemoveSkill = {},
+                                onToggleRaw = {},
+                                onStopBgTask = {},
+                                onCancelAgentJob = {},
+                                onSelectDoc = {},
+                                onCollapse = {},
+                            )
+                        }
+                    }
                 }
+                onNodeWithText("计划与子步骤").assertDoesNotExist()
+                onNodeWithText("Plans and steps").assertDoesNotExist()
+                onNodeWithText("Legacy plan").assertDoesNotExist()
+                onNodeWithText("Legacy plan step", substring = true).assertDoesNotExist()
             }
+        } finally {
+            Locale.setDefault(previous)
         }
-
-        val positions = listOf("Newest plan", "Older plan", "Unknown date").map { name ->
-            onNodeWithText(name).assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top
-        }
-        assertTrue(positions.zipWithNext().all { (above, below) -> above < below })
-        onNodeWithText("Newest plan step", substring = true).assertDoesNotExist()
-        onNodeWithText("Older plan step", substring = true).assertDoesNotExist()
-
-        onNodeWithText("Newest plan").performClick()
-        onNodeWithText("Newest plan step", substring = true).assertIsDisplayed()
-        onNodeWithText("Older plan step", substring = true).assertDoesNotExist()
-        onNodeWithText("Older plan").performClick()
-        onNodeWithText("Newest plan step", substring = true).assertIsDisplayed()
-        onNodeWithText("Older plan step", substring = true).assertIsDisplayed()
-
-        runOnIdle { sessionId.value = "session-2" }
-        onNodeWithText("Newest plan step", substring = true).assertDoesNotExist()
-        onNodeWithText("Older plan step", substring = true).assertDoesNotExist()
     }
-
-    private fun plan(title: String, createdAt: Long?) = ArPlanOverviewItem(
-        id = title,
-        title = title,
-        subtasks = listOf(ArSubtaskOverview(0, "$title step")),
-        createdAt = createdAt,
-    )
 }

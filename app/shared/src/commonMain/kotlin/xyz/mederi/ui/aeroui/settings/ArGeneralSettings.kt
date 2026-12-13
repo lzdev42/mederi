@@ -42,7 +42,8 @@ internal fun ArGeneralSettings(
     reducedMotion: Boolean,
     language: String,
     onCommand: (ArSettingsCommand) -> Unit,
-    workingDirectory: String = "~",
+    workingDirectory: String? = null,
+    legacyDataDirectoryHint: Boolean = false,
     onSetWorkingDirectory: (String) -> Unit = {},
 ) {
     ArSettingsGroup(stringResource(Res.string.settings_appearance_title)) {
@@ -80,7 +81,9 @@ internal fun ArGeneralSettings(
             )
         }
     }
-    var dirDraft by remember(workingDirectory) { mutableStateOf(workingDirectory) }
+    var dirDraft by remember(workingDirectory) {
+        mutableStateOf(workingDirectory?.takeIf { it != "-" } ?: "")
+    }
     ArSettingsGroup(stringResource(Res.string.ar_settings_working_dir_title)) {
         ArSettingsRow(stringResource(Res.string.ar_settings_working_dir_title), stringResource(Res.string.ar_settings_working_dir_hint))
         Row(
@@ -97,9 +100,10 @@ internal fun ArGeneralSettings(
             ArButton(
                 text = stringResource(Res.string.ar_settings_working_dir_save),
                 variant = ArButtonVariant.OUTLINE,
-                enabled = dirDraft.isNotBlank() && dirDraft.trim() != workingDirectory,
+                enabled = dirDraft.isNotBlank() && dirDraft.trim() != (workingDirectory ?: ""),
                 onClick = { onSetWorkingDirectory(dirDraft.trim()) },
             )
         }
+        ArWorkingDirectoryHints(path = dirDraft, legacyDataDirectoryHint = legacyDataDirectoryHint)
     }
 }

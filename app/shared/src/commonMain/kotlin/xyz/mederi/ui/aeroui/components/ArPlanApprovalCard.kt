@@ -87,6 +87,13 @@ internal fun ArPlanApprovalCard(
                 )
                 Text(title, style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
             }
+            Text(
+                text = if (pending && request.version > 1) {
+                    stringResource(Res.string.plan_version_reapproval, request.version)
+                } else stringResource(Res.string.plan_version_label, request.version),
+                style = MaterialTheme.typography.labelMedium,
+                color = if (pending && request.version > 1) colors.accentStrong else colors.textSecondary,
+            )
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(ArDimens.SpacingSm),
                 verticalArrangement = Arrangement.spacedBy(ArDimens.SpacingXs),

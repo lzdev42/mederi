@@ -5,6 +5,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import xyz.mederi.artifact.DocumentCascade
 import xyz.mederi.domain.model.Message
 import xyz.mederi.domain.model.MessagePart
 import xyz.mederi.store.HistoryStore
@@ -45,6 +46,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
  * @param db 数据库管理器（由 Mederi 装配层创建并共享，写操作唯一串行入口）。
  * @param json JSON 序列化器，用于序列化 Message 对象。
  * @param capacity LRU 缓存容量（会话条数），超出后淘汰最久未访问（测试注入小容量）。
+ * @param documentCascade artifact 文档级联；由装配层注入，纯内存/无 documents 表时保持 null。
  */
 class SqliteHistoryStore(
     private val db: DatabaseManager,
@@ -53,6 +55,7 @@ class SqliteHistoryStore(
         encodeDefaults = true
     },
     private val capacity: Int = LRU_CAPACITY,
+    private val documentCascade: DocumentCascade? = null,
 ) : HistoryStore {
 
     init {
@@ -245,16 +248,36 @@ class SqliteHistoryStore(
         swap(sessionId, messages)
     }
 
-    override suspend fun delete(sessionId: String): Unit = db.write {
-        queries.deleteBySession(sessionId)
-        synchronized(cacheLock) { cache.remove(sessionId) }
+    override suspend fun delete(sessionId: String) {
+        // documents 行与消息在同一 SQLDelight 事务内删除；文件只在 commit 成功后删。
+        val paths = db.write {
+            val deletedPaths = queries.transactionWithResult {
+                val paths = documentCascade?.deleteRowsForSessionTx(queries, sessionId).orEmpty()
+                queries.deleteBySession(sessionId)
+                paths
+            }
+            synchronized(cacheLock) { cache.remove(sessionId) }
+            deletedPaths
+        }
+        documentCascade?.deleteFilesAfterCommit(paths)
     }
 
-    override suspend fun rollbackTo(sessionId: String, seq: Long):Unit = db.write {
-        queries.rollbackTo(sessionId, seq)
-        // 缓存命中时读 pre-DELETE 列表再截断；未命中时 DELETE 已生效，水合即截断后的真相
-        val current = synchronized(cacheLock) { cache[sessionId]?.messages } ?: hydrate(sessionId)
-        swap(sessionId, current.take(seq.toInt() + 1))
+    override suspend fun rollbackTo(sessionId: String, seq: Long) {
+        val paths = db.write {
+            val deletedPaths = queries.transactionWithResult {
+                val doomedIds = queries.listRaw(sessionId).executeAsList()
+                    .filter { it.seq > seq }
+                    .mapNotNull { it.message_id }
+                val paths = documentCascade?.deleteRowsForMessagesTx(queries, sessionId, doomedIds).orEmpty()
+                queries.rollbackTo(sessionId, seq)
+                paths
+            }
+            // 缓存命中时读 pre-DELETE 列表再截断；未命中时 DELETE 已生效，水合即截断后的真相
+            val current = synchronized(cacheLock) { cache[sessionId]?.messages } ?: hydrate(sessionId)
+            swap(sessionId, current.take(seq.toInt() + 1))
+            deletedPaths
+        }
+        documentCascade?.deleteFilesAfterCommit(paths)
     }
 
     override suspend fun listSummary(sessionId: String): List<MessageSummary> = withContext(Dispatchers.IO) {

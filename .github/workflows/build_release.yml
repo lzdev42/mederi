@@ -135,17 +135,7 @@ jobs:
         if: matrix.platform == 'macos' && matrix.arch == 'arm64'
         run: python3 scripts/test-release-packaging.py
 
-      - name: Cache Obscura Binary
-        uses: actions/cache@v4
-        with:
-          path: temp/obscura-cache
-          key: obscura-${{ matrix.platform }}-${{ matrix.arch }}-${{ hashFiles('build_release.sh') }}
-          restore-keys: |
-            obscura-${{ matrix.platform }}-${{ matrix.arch }}-
-
       - name: Run Build Script
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           if [[ "${{ matrix.platform }}-${{ matrix.arch }}" == macos-x64 ]]; then

@@ -21,6 +21,7 @@
 | 改 provider/model 同步、模型元数据字段、ModelMerge、图片能力门禁 | `docs/model-metadata.md` |
 | 桌面端 UI 开发/UI 测试/写跨平台测试 | `docs/ui-dev-workflow.md` |
 | 对话工作台 UI（设计标准、MVVM 边界与部件清单） | `docs/design/standard/README.md` + `docs/design/conversation-workspace-ui-inventory.md` |
+| 改助理模式/助理会话/WORKER 子代理（挂靠/沙盒/提示词/工具面/契约/UI 切真） | `docs/design/assistant-mode-design.md` |
 | 查代码结构（类图/流程图/签名/端点/表结构） | `docs/architecture/`（见 §0） |
 
 ## 0. 架构速查文档（AI 必读入口）
@@ -162,12 +163,14 @@ Store 层（纯持久化，可注入）   ProviderStore / ProjectStore / Session
   默认 values/（中文）+ values-en/（英文），新增文案必须同时进两份，禁止在 Composable 硬编码用户可见文案
   （内容性数据如 AgentOption.name 除外）；未来语言预留：拉丁化满语 values-mnc-Latn/（暂不启用；传统满文竖排不适合软件 UI，不做）
 - **线程边界（AiCore 实现层，2026-11）**：core/UI 分离是模块+契约分离，协程上下文会穿透契约边界——桥层（MederiAiCore / ServerAiCore）对外返回的 Flow 一律 `flowOn(非 Main)`（JVM 源集用 `Dispatchers.IO`，commonMain 用 `Dispatchers.Default`）；suspend API 内做 O(N) 映射、JSON 编解码、文件遍历、子进程调用的一律 `withContext(非 Main)` 包裹；core 层禁止新增「非 suspend 的阻塞 IO」公开函数（文件/子进程遍历要么 suspend+IO，要么只在受控上下文内部调用）；UI 线程只做 Compose 状态写入与组合，不做数据加工。
-- **Aero UI（ArUI，包 `xyz.mederi.ui.aeroui`）架构规范（2026-11）**：严格遵循 **MVI 架构**（宏观业务状态由单一不可变 `ArWorkspaceUiState` + sealed `ArWorkspaceIntent` + Reducer 纯函数驱动；瞬态交互如打字草稿、弹窗显隐保持局部 Composable 自治），严禁退化为多状态碎片化或方法直接平铺的松散 MVVM。全部遵循「真架构与真流水线，以 Fake Repository 注入高仿真数据」，确保未来零修改直连真实 AiCore。
-- **ArUI 开发期约定（2026-11，硬性）**：ArUI 是**开发中的新功能**——ViewModel 与 View 层是真实实现（非 mock），唯数据源为 Fake Repository（假 API）：其用法与 core 真 API 完全同构（接口签名一致），仅类名不同，将来直接替换类名即直连真实 AiCore。
-  - **改动边界**：开发期只允许改 Fake Repository 与 ArUI 两个区域，**禁止触碰现有 UI 与 core**——开发中的功能不得影响现有功能。
-  - **API 演进方向**：ArUI 本质是新功能，Fake Repository 会随新功能**增改 API**（按新需求增删方法/调整签名）；最终成型后，**依据 Fake Repository 定型的 API 反向修改 core**（把定型 API 落到 AiCore 契约四处同步），而不是反向让假 API 迁就 core 现状。
-  - **可随时回退**：实例化 ArUI 的位置保持可一键切回原 UI（只换实例化入口，不破坏任何现有功能）；ArUI 开发期间现有 UI 的功能零破坏。
-  - 定型前的重构/标准化任务不得破坏此注入结构（Fake Repository 接口不得与真 API 用法分叉）。
+- **Aero UI（ArUI，包 `xyz.mederi.ui.aeroui`）架构规范（2026-11）**：严格遵循 **MVI 架构**（宏观业务状态由单一不可变 `ArWorkspaceUiState` + sealed `ArWorkspaceIntent` + Reducer 纯函数驱动；瞬态交互如打字草稿、弹窗显隐保持局部 Composable 自治），严禁退化为多状态碎片化或方法直接平铺的松散 MVVM。全部遵循「真架构与真流水线」；数据层已 Fake 整体退役、真仓储直连（2026-12）：`ArCoreRepository` / `ArCoreSessionRepository` / `ArCoreSettingsRepository` 直接实现契约（无 `by` 委托），未接真域接口已除名、VM 标「实现中」+诚实空态。已接真域清单以 `docs/architecture/02-app-shared.md` §仓储层为准，本文不复述。
+- **ArUI 数据层约定（2026-12，硬性）**：ArUI 是**开发中的新功能**——ViewModel 与 View 层是真实实现（非 mock）；Fake 体系（`ArFakeRepository*` / `ArDemoFixtures`）已**整体退役**，数据层 = 真仓储直连：`ArCoreRepository` / `ArCoreSessionRepository` / `ArCoreSettingsRepository` 直接实现 `ArRepository*` 契约（无 `by` 委托），`useRealSettings` 开关一并退役（恒真构造）。未接真域（dock/runtime 子域、文档中心 CRUD、分支切换、助理任务/人设/密码）已从接口除名，ViewModel / Reducer 调用点标「实现中」并展示诚实空态——**禁止再以假数据掩盖缺数据**。**读取守卫（ST9，硬性）**：VM 内每条仓储观察流与每处裸 collect 统一经 `guardedRead`（上游异常→Toast 上浮 + 退避重订阅，收集器不随上游异常死亡），非 Result suspend 读取 runCatching 后上浮——**VM 对外暴露的流永不抛、VM 内读取失败必有 Toast**（契约测试 `ArWorkspaceReadGuardTest`）。
+  - **改动边界**：只允许改 ArUI 区域（`ArCoreRepository` / `ArCoreSessionRepository` / `ArCoreSettingsRepository` 与 View 层），**禁止触碰现有 UI 与 core**——开发中的功能不得影响现有功能。接真本身必须改 `ArCoreRepository*` 适配层，不得因此碰 core 与老 UI。
+  - **API 演进方向**：一律按 AiCore 契约四处同步现状推进（`AiCore.kt` → `MederiAiCore` → `ServerAiCore` → server 路由，见 §6）；未接真域先在 ViewModel / Reducer 标「实现中」、接口暂不定义，落真时再上契约。早期「依据 Fake 定型反改 core」「Fake 接口与真 API 同构」随 Fake 退役作废。
+  - **UiState 默认值规约（硬性）**：裸构造必须永不崩且语义诚实——`currentWorkspace` 是唯一必填业务字段；字符串字段默认 `"-"`（含 `workingDirectory`），数值字段默认 `-1`/`-1L`（`usedTokens` / `maxTokens`），三态字段默认 null 并在渲染层按 `"-"` 呈现（`ArSessionOverviewPane` 的 `hasTokenData = usedTokens >= 0 && maxTokens > 0` 门控，缺数据不渲染 `-1k` / `0%` 假数值）；契约测试 `ArUiStateDefaultsContractTest` 钉死裸构造概览渲染不崩。
+  - **已接真的关键口径（防回归）**：① 会话级 plan approval 写侧全字段落库（`buildPromptInput`/`persistConversationSettings` 下发 `agent = currentPlanApproval.toCoreAgentOption()`），禁止下发 `agent = null`——core `updateComposeState` 对 null 字段兜底为 AUTONOMOUS，会静默重置人工审批；② 沙盒设置读侧回填：core 模式 `sandboxes` 投影初始恒空，ViewModel 切工作区时按工作区 ID 去重拉 `getSandboxSettings` 回填（仅真实存在的工作区），成功后 `currentSandbox` 收敛 core 真值。
+  - **UI 测试宿主**：一律用真实 `MederiAiCore`（临时 `user.home` / configDir，见 `ArRealHostTestSupport`），**禁止落真实 home**；不得注入假数据源或依赖 Fake 兜底。唯一例外：守卫契约测试（如 `ArWorkspaceReadGuardTest`）可用文件内受控测试替身——测「守卫机制本身」需要受控异常源（真 core 无法确定性抛异常），替身只充当异常发生器、不充当数据兜底。
+  - **回退**：Fake 体系已整体退役，旧「一键切回 Fake / 原 UI」条目作废；如需回退走 `git revert`。现有 UI 功能零破坏的约束不变。
 
 ## 5.5 执行沙盒与审批模式
 
@@ -188,26 +191,30 @@ Store 层（纯持久化，可注入）   ProviderStore / ProjectStore / Session
 
 ### 计划/Spec 分层（硬性）
 
-- create_plan = WHAT（用户批准的对象，含每个子任务的 verification 契约：命令 + 预期结果 + 机器校验字面量）
-- 批准后 generate_spec 逐子任务派生 HOW（判断级实现规范——编码分析已有的结论：核心问题/根因、已定方案、需求架构、关键决策/约束、验收契约；不要求主代理为写 spec 二次读代码。写入 Subtask.spec，brief 永不覆盖）
+- **计划存储**：`<工作Root>/projects/<projectId>/plans/{planId}/` 是唯一真理源；`plan.json`（含 `projectId` + `version`，机器真理）+ `plan.md`（唯一人读正文）+ 修订档；归档 `plans-done/`、作废 `plans-voided/` 同根。禁止在 shell/项目仓库另写第二份计划正文，plan-evidence 双写已退役。
+- write_plan = WHAT（用户批准的对象，含每个子任务的 I/O 契约：cases（输入 → 观测点 → 预期，参照来源 DERIVED/BASELINE/CLARIFIED（MANUAL 已退役：仅存量 plan.json 解码容错，validatePlan 拒绝新增））+ checkCommand + 计划级 baselines）
+- 批准后 generate_spec 逐子任务派生 HOW（判断级实现规范——编码分析已有的结论：核心问题/根因、已定方案、需求架构、关键决策/约束、验收契约；不要求主代理为写 spec 二次读代码。写入 Subtask.spec，brief 永不覆盖）。spec 属执行态、不是批准对象：spec 修正只追加审计留痕（specChanges 保存新旧 spec + reason），不递增版本、不落修订档、不触发计划重批；只有契约（cases/checkCommand）变更才必须 write_plan 重批
  - subagent(SPAWN, planId, subtaskIndex) 执行存储的 spec——但 generate_spec 后**并非每子任务必 spawn**，按「执行路径选择」（§5.6）判据逐子任务选直接执行或 spawn
 - verify 两分支（根因轴，**先验实现、实现无误再验计划**）：
   - PASS → 下一个子任务
-  - rootCause=IMPLEMENTATION（spec 清楚、执行没做到）→ converge_plan 追加补救 → 重执行
-  - rootCause=PLAN（实现照 spec 做到、计划本身错）→ append-only 修订（update_verification 改契约 / generate_spec reason= 改 spec）→ 重执行
+  - rootCause=IMPLEMENTATION（spec 清楚、执行没做到）→ 按原 cases 修实现后重试（converge_plan 可直接追加补救子任务——契约计划与 legacy 计划均开放）
+  - rootCause=PLAN（实现照 spec 做到、计划本身错）→ write_plan 同 ID 修订完整方案（用例/预期/取证命令等契约错，须重批）/ generate_spec reason= 修 spec 执行态（不重批）→ 重执行
 - spec 内部自相矛盾（不可满足，非"跟代码对不上"）时禁止自行修改，强制 `ask_user`
 
-**验证机器硬校验**：verify_subtask 无条件执行验证命令；exit 0 + expectStdoutContains 全过 = 机器 PASS；exit 非零 / 缺字面量 / 命中 expectStdoutNotContains = 机器 FAIL（声明 PASS 时拒绝存储）；机器 PASS 而模型坚持 FAIL/PARTIAL → 记非 PASS + machineMismatch=true（异常态，主代理必须告知用户）。
+**验证机器硬判定**：verify_subtask 无条件执行 checkCommand（cwd 可配、超时默认 30 秒），stdout 必须是 `{"caseId": 标量}` JSON；机器按非 MANUAL case 逐条比对（Exact 严格相等 / Range 数值闭区间可单边）。exit 非零 / JSON 解析失败 / 观测缺失 / 比对不符 → 机器 FAIL（声明 PASS 时拒存 PASS、落 FAIL 并把逐 case 预期/实测摆到桌面要求重判）；超时或缺命令 → inconclusive，不记录验证结果；机器全过而模型坚持非 PASS → 记非 PASS + machineMismatch=true（异常态，主代理必须如实告知用户）。人工验收归看板（计划层签认已退役，2026-12-12 终裁）：存量全-MANUAL 子任务 verify_subtask 直接判完成并标注「人工验收归看板」，机器不再等待签认；legacy 子任务（cases 空 + verification 非空）拒验，要求 write_plan 重建计划。
 
-**验证契约撰写自检（rubric）**：
-1. **行为改动禁只用编译验收**：改了行为（新增逻辑 / 改分支 / 改输出）的子任务，验证命令必须断言"行为发生了"（grep 实现标记 / assert / 测试输出），不能只 `./gradlew compile`。`expectStdoutContains` 字面量应钉"行为标志"（如新增方法名、关键分支的日志/输出），而非"编译成功"之类的无信息量字面量。
-2. **`! grep X` 否定断言前先确认 X 在正确实现里无合法 fallback**：如 `! grep ConversationStatus.Error` 会误伤合法的 else 兜底分支。改用正向行为断言（"能 grep 到读 payload 的代码"而非"代码里零 Error 字面量"）。
-3. **grep 路径先 read 实际文件确认**：写 grep 验证命令前，先 `read_file` 目标文件确认路径、包名、类名拼写——不凭记忆或 grep 模糊命中写路径。
+**契约用例撰写自检（rubric）**：
+1. **行为改动必须有真实观测点**：每个行为改动子任务至少一个 case（MANUAL 已退役，新计划不得出现 MANUAL case），`observationSource` 指向真实入口（函数/CLI/UI/端到端流程），取证命令从该入口采集标量——不是 grep 实现标记或测试通过标记。
+2. **预期值钉在可观测结果上**：Exact 禁用空泛标记（PASS / ALL PASS / BUILD SUCCESSFUL / CHECK_PASS / BEHAVIOR_CHECK_PASS）；数值预期用 expectedMin/expectedMax（Range 闭区间，可单边，拒 NaN/Inf 与 min>max），不猜输出全文。
+3. **基线引用必须是批准前实测**：kind=BASELINE 的 case 必须有 baselineId，且指向计划级 baselines 中已记录 flow/measured/capturedAt 的实测记录；预期围绕基线设定，不凭空填空。
+4. **禁止用"编译成功"作为行为验收**：`./gradlew compile` 之类只证明可构建，不能证明行为发生；把能区分正确实现与缺陷的具体观测值写进 case。
 
-**严格 append-only（spec + verification）**：spec 修正（generate_spec 覆盖既有 spec）必须给 reason，完整旧 spec 文本保存进 specChanges；verification 契约修正（update_verification）必须给 reason，完整旧/新契约保存进 verificationChanges。信息零销毁，生效值 = Subtask.spec / Subtask.verification（最新）。
+**计划修订（同 ID 原地更新）**：修订既有计划沿用原 planId，必填一行 `revisionSummary`（说明改了什么）；只有正文实质变化才递增 `version`（首次 v1，每次实质修订 +1 = 修订次数）、写一份 `YYYY-MM-DD-HHmm.md` 修订档（简述 + 代码自动提取的改动清单）并回到 PENDING_APPROVAL；作废亦留痕（Plan.voidedAt/voidReason 随作废写入 plan.json，点名取代者/拒绝者）——APPROVAL 模式必须用户重新批准，AUTONOMOUS 自动批准立即执行；纯执行状态写入不递增版本、不落修订档。写计划前用只读 `query_plans` 自查项目内相关计划。I/O 契约不可原地改写（`update_verify` 已删除）：实现错按原 cases 修实现重试，契约本身错才修订计划并重批。
+
+**严格 append-only（spec）**：spec 修正（generate_spec 覆盖既有 spec）必须给 reason，完整旧 spec 文本保存进 specChanges；信息零销毁，生效值 = Subtask.spec（最新）。spec 修正属执行态写入（append-only 留痕），不递增版本、不落修订档、不触发计划重批；契约（cases/checkCommand）变更才必须 write_plan 重批。generate_spec 有对齐门禁：spec 必须引用对应子任务的 case ID 与 checkCommand 中 `--tests` 的类名，错位会被硬拒绝。spec 修订日志（reason + 新旧 spec append-only）的真正受众是 AI 自己——修正调用返回既有修订日志防上下文压缩后的 A→B→A 循环修订；日志模式与 plan/看板修订一致（AI 简述 + 机制自动留痕）。
 
 **并行调度硬性约束**：
-- `create_plan` 必须单独发一条消息，不得与任何工具同消息批量
+- `write_plan` 必须单独发一条消息，不得与任何工具同消息批量
 - **禁止同消息混发 `generate_spec` 与 `subagent`(SPAWN)**——先为所有独立子任务生成 spec，再同消息一起 subagent(SPAWN)
 - 并行批量时杜绝竞争：同文件并发写已由 `FileWriteRegistry` 代码级硬拒绝；编译命令经 `CompilationCoordinator` 工具级互斥（bash `compilation=true` 时同项目排队等待，AI 不参与协调）；其他命令仍靠 AI 自律
 
@@ -227,17 +234,19 @@ Store 层（纯持久化，可注入）   ProviderStore / ProjectStore / Session
 │    → update_todo 拆条目 → 逐个 ad-hoc subagent(SPAWN)（给足 briefing，见下「briefing 调查纪律」）
 │    → 每个子代理完成后 review 再继续下一条
 └─【复杂改动】方案未定 / 需工程分解 → Plan Loop：
-     （理解不足先 subagent(SPAWN_RESEARCHER)）→ create_plan → 批准 → generate_spec
+     （理解不足先 subagent(SPAWN_RESEARCHER)）→ write_plan → 批准 → generate_spec
      → 执行路径选择（见下「执行路径选择」）：
         ├─【直接执行】极小改动（几行、无判断）→ apply_patch/edit_file/write_file + bash → verify_subtask
         └─【subagent(SPAWN)】默认路径——主代理贵+用量有限，实现工作卸载给便宜子代理
              → spec 编码分析结论（不二次读代码），子代理读文件/写代码/跑构建
              → END TURN（子代理后台跑，完成自动唤醒父 turn）→ 唤醒后 verify_subtask
-      verify_subtask（机器无条件执行验证命令 + 字面量硬校验）：
-       ├─ PASS → 下一个子任务
-       ├─ rootCause=IMPLEMENTATION（spec 清楚、执行没做到）→ converge_plan 追加补救 → 重执行
-       └─ rootCause=PLAN（实现照 spec 做到、计划本身错）→ append-only 修订
-            （update_verification 改契约 / generate_spec reason= 改 spec）→ 重执行
+      verify_subtask（无条件执行 checkCommand，stdout JSON 逐 case 比对）：
+       ├─ case 全过 → PASS → 下一个子任务（计划层人工签认已退役，人工验收归看板）
+       ├─ 声明 PASS 而机器 FAIL / 比对不符 → 落 FAIL + 逐 case 预期/实测摆桌重判
+       ├─ 机器全过而模型坚持非 PASS → 记非 PASS + machineMismatch=true（异常态须告知用户）
+       ├─ rootCause=IMPLEMENTATION（spec 清楚、执行没做到）→ 按原 cases 修实现后重试（converge_plan 可直接追加补救子任务）
+       ├─ rootCause=PLAN（实现照 spec 做到、计划本身错）→ write_plan 同 ID 修订 / generate_spec reason= 改 spec → 重执行
+       └─ legacy 子任务（cases 空 + verification 非空）→ 拒验，write_plan 重建计划
       → 全部 PASS → 归档
 ```
 
@@ -265,9 +274,9 @@ generate_spec 之后、执行之前，主代理逐子任务判断走**直接执�
 
 ### 拆小可验证（硬性要求）
 
-create_plan 必须把需求拆成**多个小的、可独立验证的子任务**——每个子任务 = 一个 spec + 一个 verification
-（具体命令 + 预期结果 + 通过标准）。绝不把多个改动塞进一个含混的子任务；无法独立验证就继续拆。
-验证标准在 plan 批准时即对用户可见（PlanStore Markdown 每个子任务带 `#### Verification` 段）。
+write_plan 必须把需求拆成**多个小的、可独立验证的子任务**——每个子任务 = 一个 spec + 一组 I/O 契约用例
+（cases：输入 → 观测点 → 预期 + checkCommand 取证命令）。绝不把多个改动塞进一个含混的子任务；无法独立验证就继续拆。
+验证标准在 plan 批准时即对用户可见（PlanStore Markdown 的 `## 契约用例（Contract Cases）` 段按任务列出取证命令与每个 case）。
 
 ### 破坏性决策先 ask_user，计划里禁止 User Review 段（硬性要求）
 
@@ -291,21 +300,22 @@ create_plan 必须把需求拆成**多个小的、可独立验证的子任务**�
 
 三角色职责、代理继承策略中心化、上下文挂载、工作文件落地表、子代理主动上报机制、安全网、审计备忘详见 `docs/agent-internals.md`。
 
-## 5.7 存储架构（双库 + 设备本地偏好）
+## 5.7 存储架构（双根 + 设备本地偏好）
 
-**双库 + 设备本地偏好三分法**（根目录 `~/.mederi/`）：
+**双根布局（`MederiPaths`，`core/src/commonMain/kotlin/xyz/mederi/config/MederiPaths.kt`）**——路径字面量唯一分配点：
+
+| 根 | 内容 | 特性 |
+|---|---|---|
+| `configRoot`（`~/.mederi`，由 `MederiConfig.configDir` / `MEDERI_CONFIG_DIR` 指定） | `config.db`（providers、api_keys、projects、mcp_servers、settings（宿主权限等））+ 设备级 `preferences.json`（app:shared 层管理） | 极小、低频写、事务一致（provider 行 + key 行同库）；一个文件 = 全部配置，可单独备份迁移；preferences **不进库**——桌面端与遥控端连同一 server 时，主题不该跟着 server 走 |
+| `workingRoot`（显式配置 > config.db `app.workingDirectory` 键 > `<user.home>/Mederi`） | core 自管槽位 `data/data.db`（sessions、message_history、diffs）、`skills/`、`auth/`、`debug/`、`plan-evidence/`、`worktrees/`、`workspace-snapshots/`（`ensureCoreDirectories()` 建）；应用层槽位 `browser/`、`mermaid/` | data.db 高频 append、体积随使用增长；core 只分配应用层槽位路径，**永不创建/写入**，由宿主自建自理 |
+
+**两权分离（硬性规矩）**：core 拥有路径分配权，不拥有应用层目录内容权——`browserDir` / `mermaidCacheDir` 仅由 `MederiPaths` 提供路径值，core 永不创建/写入，宿主（KBrowser / Mermaid 渲染）自管；应用层禁止自造路径（不得散拼目录名字面量）。core 其它代码必须引用注册名常量 `DEBUG_DIR_NAME` / `PLAN_EVIDENCE_DIR_NAME` / `WORKSPACE_SNAPSHOTS_DIR_NAME` 或 `MederiPaths` 实例路径字段；`MederiPathsGuardTest` 扫描 core 生产源码（commonMain + jvmMain）守卫散拼字面量，命中即失败。
 
 产品名目录/标识符（`.mederi` 工作目录、`~/.mederi` 配置根、`MEDERI_CONFIG_DIR`、User-Agent 等）一律经 core `MederiIdentity.PRODUCT_NAME`（改名唯一改动点）派生；app/shared 走 `MederiProductNames` 镜像 + 契约测试；core 有守卫测试拦截字面量回归——新增代码禁止再写 `.mederi` 字面量。
 
-| 存储 | 内容 | 特性 |
-|---|---|---|
-| `config.db` | providers、api_keys、projects、mcp_servers、settings（宿主权限等） | 极小、低频写、事务一致（provider 行 + key 行同库）；一个文件 = 全部配置，可单独备份迁移 |
-| `data/data.db` | sessions、message_history、diffs | 高频 append、体积随使用增长 |
-| `preferences.json` | theme、上次打开等 UI 偏好（app:shared 层管理） | **设备级语义**——不进库：桌面端与遥控端连同一 server 时，主题不该跟着 server 走 |
-
 - 各 store 统一模式：payload 列存领域对象完整 JSON（存储即真相），常用查询字段提升为独立列
 - `message_history` 诊断列（model_id/duration_ms/finish_reason/status）写入时抽取，原始消息查看器可直接 SQL 筛选
-- driver 由 Mederi 装配层创建共享；sqldelight 拆两个 database（`MederiConfigDatabase` / `MederiDataDatabase`）
+- driver 由 Mederi 装配层创建共享；sqldelight 拆两个 database（`MederiConfigDatabase` / `MederiDataDatabase`），config.db 先开才能解析工作目录键，data.db 挂 workingRoot
 - 原始消息调试：`HistoryStore.listRaw()` → `GET /v1/sessions/{id}/messages/raw` 返回 payload JSON 原文（不解析不映射）
 
 ### 删库规矩（硬性义务）

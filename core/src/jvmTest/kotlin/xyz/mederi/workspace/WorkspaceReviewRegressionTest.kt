@@ -26,7 +26,10 @@ class WorkspaceReviewRegressionTest {
     private suspend fun withMederi(root: File, block: suspend (Mederi, String, Workspace, File) -> Unit) {
         val projectDir = File(root, "repo").apply { mkdirs() }
         git(projectDir, "init")
-        val mederi = Mederi.create { configDir = File(root, "runtime").path }
+        val mederi = Mederi.create {
+            configDir = File(root, "runtime").path
+            workingDirectory = File(root, "work").path
+        }
         try {
             val project = mederi.projects.create(CreateProjectRequest("Review fixture", projectDir.path))
             val workspace = mederi.workspaceManager.createWorkspace(project.id, projectDir.path)

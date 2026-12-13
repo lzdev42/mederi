@@ -9,10 +9,15 @@ package xyz.mederi.domain.model
  * - [RESEARCHER]：研究型。只读文件工具（read_file / list_directory），
  *   无任何写工具、无命令执行。用于调研代码、查文件、汇总等。
  *   不需要计划，task 直接给调研任务。
+ * - [WORKER]：任务级主 agent 化身（助理模式设计 D3/D5/D6）。接到助理分配的非平凡任务后
+ *   自治执行：全量工具 + 计划（免审批，AUTONOMOUS 自动批准）+ spawn + todo，无 ask_user；
+ *   只能再派 EXECUTOR/RESEARCHER，不递归派 WORKER（WORKER 会话的 SubagentTool 不带
+ *   SPAWN_WORKER）。
  */
 enum class SubagentRole {
     EXECUTOR,
     RESEARCHER,
+    WORKER,
 
     /**
      * 浏览器操作员（BrowserOperator，手和眼）。配置专属角色：仅用于在设置页为浏览器子代理

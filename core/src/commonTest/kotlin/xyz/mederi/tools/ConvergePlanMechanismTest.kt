@@ -1,5 +1,6 @@
 package xyz.mederi.tools
 
+import xyz.mederi.plan.testPlanStore
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.runBlocking
 import xyz.mederi.domain.model.AgentMode
@@ -9,6 +10,10 @@ import xyz.mederi.plan.Plan
 import xyz.mederi.plan.PlanApprovalRequester
 import xyz.mederi.plan.PlanStore
 import xyz.mederi.plan.PlanStatus
+import xyz.mederi.plan.CaseKind
+import xyz.mederi.plan.CheckSpec
+import xyz.mederi.plan.ContractCase
+import xyz.mederi.plan.Expected
 import xyz.mederi.plan.Subtask
 import xyz.mederi.plan.SubtaskStatus
 import xyz.mederi.plan.VerificationSpec
@@ -37,10 +42,9 @@ class ConvergePlanMechanismTest {
 
     private val tmpDir = File.createTempFile("mederi-conv-test", "").apply {
         delete(); mkdirs()
-        File(this, ".mederi/plans").mkdirs()
     }
 
-    private val planStore = PlanStore(listOf(tmpDir.absolutePath))
+    private val planStore = testPlanStore(tmpDir)
 
     private val eventBus = MutableSharedFlow<MederiEvent>(replay = 64)
 
@@ -61,6 +65,7 @@ class ConvergePlanMechanismTest {
     ): Plan {
         val plan = Plan(
             id = "plan_${UUID.randomUUID().toString().take(8)}",
+            projectId = "test-proj",
             title = "test plan",
             summary = "test",
             sessionId = "sess_test",
@@ -77,7 +82,7 @@ class ConvergePlanMechanismTest {
                     spec = "spec content",
                     targetFiles = listOf("file.txt"),
                     verification = VerificationSpec(command = verificationCommand),
-                    // executor 完成时记录了改动文件（规则 2 空产出门禁：非空即放行 PASS）
+                    // executor 完成时记录了改动文件（仅作变更留痕，判定只看 I/O 契约）
                     executorTouchedFiles = listOf("file.txt"),
                     dependsOn = emptyList(),
                     parallelizable = false
@@ -100,11 +105,17 @@ class ConvergePlanMechanismTest {
 
         val result = convergeTool.execute(PlanTools.ConvergePlanArgs(
             planId = plan.id,
+            revisionSummary = "Append permission fix",
             remediationSubtasks = listOf(PlanTools.SubtaskArg(
                 name = "fix permission",
                 planDetail = "chmod u+w then rewrite",
                 targetFiles = listOf("file.txt"),
-                verification = "test -w file.txt",
+                cases = listOf(PlanTools.ContractCaseArg(
+                    id = "C1", kind = CaseKind.DERIVED.name, input = "chmod u+w file.txt",
+                    observationSource = "shell exit status", expectedExact = "0",
+                    detects = "permission still broken"
+                )),
+                checkCommand = "test -w file.txt",
                 dependsOn = listOf(0)
             ))
         ))
@@ -124,10 +135,73 @@ class ConvergePlanMechanismTest {
     }
 
     @Test
+    fun `converge_plan appends remediation to I-O contract plan`() = runBlocking {
+        // 新格式计划（cases 非空）同样允许 converge——补救回路对契约计划开放（2026-12-09）
+        val plan = Plan(
+            id = "plan_${UUID.randomUUID().toString().take(8)}",
+            projectId = "test-proj",
+            title = "contract plan",
+            summary = "s",
+            sessionId = "sess_test",
+            status = PlanStatus.IN_PROGRESS,
+            createdAt = "2026-12-09T00:00:00Z",
+            agentMode = AgentMode.AUTONOMOUS,
+            subtasks = listOf(
+                Subtask(
+                    index = 0,
+                    name = "subtask 0",
+                    status = SubtaskStatus.FAILED,
+                    planDetail = "do something",
+                    targetFiles = listOf("file.txt"),
+                    cases = listOf(
+                        ContractCase(
+                            id = "orig", kind = CaseKind.DERIVED, input = "read file.txt",
+                            observationSource = "file content", expected = Expected.Exact("v2"),
+                            detects = "content wrong"
+                        )
+                    ),
+                    check = CheckSpec(command = "cat file.txt"),
+                    dependsOn = emptyList()
+                )
+            )
+        )
+        planStore.save(plan)
+
+        val result = planTools.ConvergePlanTool().execute(PlanTools.ConvergePlanArgs(
+            planId = plan.id,
+            revisionSummary = "Append content fix",
+            remediationSubtasks = listOf(PlanTools.SubtaskArg(
+                name = "fix content",
+                planDetail = "rewrite file",
+                targetFiles = listOf("file.txt"),
+                cases = listOf(PlanTools.ContractCaseArg(
+                    id = "R1", kind = CaseKind.DERIVED.name, input = "read file.txt",
+                    observationSource = "file content", expectedExact = "v2",
+                    detects = "content still wrong"
+                )),
+                checkCommand = "cat file.txt",
+                dependsOn = listOf(0)
+            ))
+        ))
+
+        assertTrue(result.contains("appended", ignoreCase = true), "Expected 'appended': $result")
+
+        val updated = planStore.load(plan.id)
+        assertNotNull(updated)
+        assertEquals(2, updated.subtasks.size)
+        val remediation = updated.subtasks[1]
+        assertEquals(SubtaskStatus.PENDING, remediation.status)
+        assertEquals(1, remediation.cases.size)
+        assertEquals("v2", (remediation.cases[0].expected as Expected.Exact).value)
+        assertEquals("cat file.txt", remediation.check?.command)
+    }
+
+    @Test
     fun `converge_plan rejects empty remediation`() = runBlocking {
         val plan = makePlan()
         val result = planTools.ConvergePlanTool().execute(PlanTools.ConvergePlanArgs(
             planId = plan.id,
+            revisionSummary = "Append a remediation",
             remediationSubtasks = emptyList()
         ))
         assertTrue(result.startsWith("Error"), "Expected error: $result")
@@ -137,8 +211,9 @@ class ConvergePlanMechanismTest {
     fun `converge_plan rejects nonexistent plan`() = runBlocking {
         val result = planTools.ConvergePlanTool().execute(PlanTools.ConvergePlanArgs(
             planId = "plan_nonexistent",
+            revisionSummary = "Append a remediation",
             remediationSubtasks = listOf(PlanTools.SubtaskArg(
-                name = "x", verification = "v"
+                name = "x"
             ))
         ))
         assertTrue(result.startsWith("Error"), "Expected error: $result")
@@ -148,8 +223,21 @@ class ConvergePlanMechanismTest {
     fun `verify_subtask PASS archives plan when all complete`() = runBlocking {
         val directories = listOf(tmpDir.absolutePath)
         val sandbox = CommandSandbox(directories, emptyList())
-        val command = if (sandbox.shell == "cmd") "if not exist file.txt exit /b 1" else "test -f file.txt"
-        val plan = makePlan(SubtaskStatus.PENDING, command)
+        // 新的 I/O 契约计划：check stdout 用一个 JSON 标量证明文件已创建。
+        val command = if (sandbox.shell == "cmd") """echo {"C1":"1"}""" else """printf '{"C1":"1"}'"""
+        val legacyPlan = makePlan(SubtaskStatus.PENDING)
+        val plan = legacyPlan.copy(subtasks = legacyPlan.subtasks.map { st ->
+            st.copy(
+                verification = null,
+                cases = listOf(ContractCase(
+                    id = "C1", kind = CaseKind.DERIVED, input = "create file.txt",
+                    observationSource = "checker JSON key C1", expected = Expected.Exact("1"),
+                    detects = "file was not created"
+                )),
+                check = CheckSpec(command = command)
+            )
+        })
+        planStore.save(plan)
         File(tmpDir, "file.txt").writeText("created by test")
         // 验证计划归档，保留真实命令执行而无需宿主提供受限沙盒。
         val manager = SandboxManager().apply {
@@ -173,10 +261,10 @@ class ConvergePlanMechanismTest {
 
         assertTrue(result.contains("archived"), "Expected 'archived': $result")
         // 归档后 plan 从 plans/ 移到 plans-done/——planStore.load 只查 plans/，归档后返回 null
-        assertTrue(File(tmpDir, ".mederi/plans-done/${plan.id}/plan.json").exists(),
+        assertTrue(File(tmpDir, "projects/test-proj/plans-done/${plan.id}/plan.json").exists(),
             "Plan not in plans-done/{planId}/")
         // 从 plans-done/ 直接读 JSON 验证状态
-        val archivedJson = File(tmpDir, ".mederi/plans-done/${plan.id}/plan.json").readText()
+        val archivedJson = File(tmpDir, "projects/test-proj/plans-done/${plan.id}/plan.json").readText()
         assertTrue(archivedJson.contains("\"COMPLETED\""), "Plan status not COMPLETED in archived JSON")
         assertTrue(archivedJson.contains("\"COMPLETED\"") && archivedJson.contains("subtask 0"),
             "Subtask not COMPLETED in archived JSON")

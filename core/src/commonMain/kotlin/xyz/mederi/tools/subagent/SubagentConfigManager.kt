@@ -39,7 +39,9 @@ class SubagentConfigManager(
         fun settingKey(role: SubagentRole): String = "$KEY_PREFIX${role.name}"
     }
 
-    private fun sessionRole(role: SubagentRole) = role == SubagentRole.EXECUTOR || role == SubagentRole.RESEARCHER
+    /** 会话级覆盖：EXECUTOR / RESEARCHER / WORKER（助理会话可按会话覆盖 WORKER 模型）。BROWSER_* 保留系统级默认。 */
+    private fun sessionRole(role: SubagentRole) =
+        role == SubagentRole.EXECUTOR || role == SubagentRole.RESEARCHER || role == SubagentRole.WORKER
 
     private fun requireSessionRole(role: SubagentRole) {
         if (!sessionRole(role)) throw MederiValidationException("Session subagent configuration is unsupported for $role")

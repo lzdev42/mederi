@@ -8,10 +8,13 @@ import kotlinx.coroutines.withTimeout
 import xyz.mederi.domain.model.AgentMode
 import xyz.mederi.domain.model.EventType
 import xyz.mederi.domain.model.MederiEvent
+import xyz.mederi.plan.CaseKind
+import xyz.mederi.plan.CheckSpec
 import xyz.mederi.plan.Notebook
 import xyz.mederi.plan.PlanApprovalRequester
 import xyz.mederi.plan.PlanStatus
 import xyz.mederi.plan.PlanStore
+import xyz.mederi.plan.testPlanStore
 import java.io.File
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -21,10 +24,10 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
- * validatePlan 命令格式校验直测（validatePlan 是 private，经 WritePlanTool.execute 绕道）：
- * - 含 CJK 的 verification（散文描述）→ 拒绝，报错含子任务索引与字段提示
+ * validatePlan 命令格式与 I/O 契约字段直测（validatePlan 是 private，经 WritePlanTool.execute 绕道）：
+ * - 含 CJK 的 checkCommand（散文描述）→ 拒绝，报错含子任务索引与字段提示
  * - 纯 ASCII 命令 → 通过
- * - SubtaskArg 的 verificationCwd/verificationTimeoutSeconds → 构造出的 VerificationSpec 字段正确
+ * - SubtaskArg 的 checkCommand/checkCwd/checkTimeoutSeconds → 构造出的 CheckSpec 字段正确
  *
  * 全部用 AUTONOMOUS：execute 校验通过即落盘返回，无需等待人工批准。
  */
@@ -33,10 +36,9 @@ class PlanValidationTest {
     private val tmpDir = File.createTempFile("mederi-plan-validation-test", "").apply {
         delete()
         mkdirs()
-        File(this, ".mederi/plans").mkdirs()
     }
 
-    private val planStore = PlanStore(listOf(tmpDir.absolutePath))
+    private val planStore = testPlanStore(tmpDir)
     private val eventBus = MutableSharedFlow<MederiEvent>(replay = 64)
     private val planApprovalRequester = PlanApprovalRequester("sess_validation", eventBus)
 
@@ -55,7 +57,7 @@ class PlanValidationTest {
     }
 
     @Test
-    fun `CJK prose verification is rejected`() = runBlocking {
+    fun `CJK prose checkCommand is rejected`() = runBlocking {
         val result = planTools().WritePlanTool().execute(
             PlanTools.WritePlanArgs(
                 title = "test plan",
@@ -64,17 +66,25 @@ class PlanValidationTest {
                 subtasks = listOf(
                     PlanTools.SubtaskArg(
                         name = "run tests",
-                        verification = "跑 pytest 全部通过"
+                        cases = listOf(contractCase()),
+                        checkCommand = "跑 pytest 全部通过"
                     )
                 )
             )
         )
         assertTrue(result.startsWith("Error"), "Expected rejection, got: $result")
         assertTrue(result.contains("Subtask 0"), "Error should name subtask index: $result")
-        assertTrue(result.contains("verification"), "Error should name verification field: $result")
+        assertTrue(result.contains("checkCommand"), "Error should name checkCommand field: $result")
         assertTrue(result.contains("ASCII"), "Error should explain the ASCII requirement: $result")
     }
 
+    @Test
+    fun `missing cases are rejected`() = runBlocking {
+        val result = planTools().WritePlanTool().execute(
+            validPlanArgs().copy(subtasks = listOf(validPlanArgs().subtasks.single().copy(cases = emptyList())))
+        )
+        assertTrue(result.contains("cases is empty"), result)
+    }
 
     @Test
     fun `pure ASCII command passes validation`() = runBlocking {
@@ -83,58 +93,84 @@ class PlanValidationTest {
     }
 
     @Test
-    fun `autonomous replacement approves without a request and archives the old plan`() = runBlocking {
+    fun `revision requires a non-empty revisionSummary`() = runBlocking {
         val tool = planTools().WritePlanTool()
         tool.execute(validPlanArgs())
         val original = assertNotNull(planStore.loadBySession("sess_validation"))
 
-        val response = withTimeout(2_000) {
-            tool.execute(validPlanArgs().copy(title = "Replacement", revisionReason = "Clarify the goal"))
-        }
-
-        assertTrue(response.contains("auto-approved"), response)
-        val replacement = assertNotNull(planStore.loadBySession("sess_validation"))
-        assertEquals(PlanStatus.APPROVED, replacement.status)
-        assertEquals(original.id, replacement.replacesPlanId)
-        assertEquals(PlanStatus.VOIDED, planStore.listBySession("sess_validation").single { it.id == original.id }.status)
+        val response = tool.execute(validPlanArgs().copy(planId = original.id, title = "Replacement"))
+        assertTrue(response.startsWith("Error"), response)
+        assertTrue(response.contains("revisionSummary"), response)
+        assertEquals(original.version, assertNotNull(planStore.load(original.id)).version)
         assertTrue(eventBus.replayCache.none { it.type == EventType.PLAN_APPROVAL_REQUESTED })
     }
 
     @Test
-    fun `approval replacement preserves the old plan until collector pins validate and approval commits`() = runBlocking {
+    fun `approved plan revision keeps its id and approval is required again`() = runBlocking {
         planTools().WritePlanTool().execute(validPlanArgs())
         val original = assertNotNull(planStore.loadBySession("sess_validation"))
-        val collector = File(tmpDir, "collector.sh").apply { writeText("original") }
-        val args = validPlanArgs().let { plan ->
-            plan.copy(
-                title = "Replacement",
-                revisionReason = "Verify with a collector",
-                subtasks = plan.subtasks.map { it.copy(acceptanceFiles = listOf(collector.name)) },
-            )
-        }
+        val args = validPlanArgs().copy(
+            planId = original.id, title = "Replacement", revisionSummary = "Verify with a collector"
+        )
+
         val waiting = async(start = CoroutineStart.UNDISPATCHED) {
             planTools(AgentMode.APPROVAL).WritePlanTool().execute(args)
         }
         try {
             val draft = planStore.listBySession("sess_validation").single { it.status == PlanStatus.PENDING_APPROVAL }
-            assertEquals(original.id, draft.replacesPlanId)
-            assertEquals(original.id, planStore.loadBySession("sess_validation")?.id)
-
-            collector.writeText("changed")
-            assertFalse(planApprovalRequester.resolve(draft.id, approved = true))
-            assertEquals(original.id, planStore.loadBySession("sess_validation")?.id)
-            assertTrue(eventBus.replayCache.none { it.type == EventType.PLAN_APPROVAL_RESOLVED })
+            assertEquals(original.id, draft.id, "同 ID 原地修订，不生成新计划")
+            assertEquals(2, draft.version)
             assertTrue(eventBus.replayCache.none { it.payload["action"] == "voided" })
 
-            collector.writeText("original")
             assertTrue(planApprovalRequester.resolve(draft.id, approved = true))
-            assertTrue(withTimeout(2_000) { waiting.await() }.startsWith("Plan approved."))
-            assertEquals(draft.id, planStore.loadBySession("sess_validation")?.id)
-            assertEquals(PlanStatus.VOIDED, planStore.listBySession("sess_validation").single { it.id == original.id }.status)
+            assertTrue(withTimeout(2_000) { waiting.await() }.contains("approved"))
+            val approved = assertNotNull(planStore.loadBySession("sess_validation"))
+            assertEquals(original.id, approved.id)
+            assertEquals(2, approved.version)
+            assertEquals(PlanStatus.APPROVED, approved.status)
+            assertEquals(1, planStore.listBySession("sess_validation").size)
         } finally {
             waiting.cancel()
         }
     }
+
+    /**
+     * 事故回归（会话 sess_c30c9591「远程控制设置与端口对接」永久卡死）：
+     * AUTONOMOUS 下显式 planId 修订已被 submitDraft 直批为 APPROVED；旧实现 UPDATE 分支仍无条件
+     * 调 requestApproval，发出一个永远无法 resolve 的批准请求（approveDraft 只接受 PENDING_APPROVAL）
+     * → 工具永久挂起、turn 不结束、UI 永远「等待执行」。
+     * 修复后必须立刻返回自动批准提示，且不发出任何 PLAN_APPROVAL_REQUESTED。
+     */
+    @Test
+    fun `autonomous revision never waits for approval`() = runBlocking {
+        val tool = planTools().WritePlanTool()
+        assertTrue(tool.execute(validPlanArgs()).startsWith("Plan created"))
+        val original = assertNotNull(planStore.loadBySession("sess_validation"))
+
+        val response = withTimeout(2_000) {
+            tool.execute(
+                validPlanArgs().copy(
+                    planId = original.id,
+                    title = "Replacement",
+                    revisionSummary = "Revise under autonomous mode"
+                )
+            )
+        }
+        assertTrue(response.contains("Plan updated and auto-approved"), response)
+        val revised = assertNotNull(planStore.load(original.id))
+        assertEquals(2, revised.version)
+        assertEquals(PlanStatus.APPROVED, revised.status)
+        assertTrue(eventBus.replayCache.none { it.type == EventType.PLAN_APPROVAL_REQUESTED })
+    }
+
+    private fun contractCase(id: String = "V-01") = PlanTools.ContractCaseArg(
+        id = id,
+        kind = CaseKind.DERIVED.name,
+        input = "line foo",
+        observationSource = "collector stdout JSON",
+        detects = "Missing line",
+        expectedExact = "foo"
+    )
 
     private fun validPlanArgs() = PlanTools.WritePlanArgs(
         title = "test plan",
@@ -160,65 +196,29 @@ class PlanValidationTest {
         ),
         successCriteria = listOf("grep -q foo file.txt exits 0"),
         languageStack = "Shell",
+        baselines = listOf(
+            PlanTools.BaselineRecordArg("b1", "run grep", "foo", "2026-01-01T00:00:00Z", "local shell")
+        ),
         subtasks = listOf(
             PlanTools.SubtaskArg(
                 name = "grep check",
                 planDetail = "run grep check",
                 targetFiles = listOf("check.sh"),
-                verification = "grep -q foo file.txt && echo PASS",
-                verificationExpected = "命令 exit 0，输出 PASS",
-                verificationExpectStdoutContains = listOf("PASS"),
-                overallAcceptance = true,
-                acceptanceCases = listOf(xyz.mederi.plan.AcceptanceCase(
-                    "V-01", "Check output", "file.txt exists", "line foo", "Run the script",
-                    "Collector stdout", "foo", "Missing line"
-                ))
+                checkCommand = "grep -q foo file.txt",
+                cases = listOf(contractCase())
             )
         )
     )
 
     @Test
-    fun `cwd and timeout flow into VerificationSpec`() = runBlocking {
+    fun `cwd timeout and baselines flow into CheckSpec and Plan`() = runBlocking {
         val result = planTools().WritePlanTool().execute(
-            PlanTools.WritePlanArgs(
-                title = "test plan",
-                summary = "test summary",
-                background = "b", problemAnalysis = "p", approach = "a", expectedOutcome = "e", testMethod = "t",
-                businessLogic = "Entry: CLI command; before: no check exists; after: runs the compile assertion and reports the result.",
-                inScope = listOf("Add compile check"),
-                keyDecisions = listOf(
-                    PlanTools.DecisionArg(
-                        question = "How to run the check?",
-                        choice = "Single shell command",
-                        rationale = "Keeps verification directly executable."
-                    )
-                ),
-                changes = listOf(
-                    PlanTools.PlannedChangeArg(
-                        module = "cli",
-                        action = "NEW",
-                        filePath = "compile.sh",
-                        description = "compile check script",
-                        rationale = "No existing file fits this purpose."
-                    )
-                ),
-                successCriteria = listOf("grep -q foo file.txt exits 0"),
-                languageStack = "Shell",
+            validPlanArgs().copy(
                 subtasks = listOf(
-                    PlanTools.SubtaskArg(
+                    validPlanArgs().subtasks.single().copy(
                         name = "compile",
-                        planDetail = "run compile check",
-                        targetFiles = listOf("compile.sh"),
-                        verification = "grep -q foo file.txt && echo PASS",
-                        verificationCwd = "sub/dir",
-                        verificationTimeoutSeconds = 120,
-                        verificationExpected = "命令 exit 0，输出 PASS",
-                        verificationExpectStdoutContains = listOf("PASS"),
-                        overallAcceptance = true,
-                        acceptanceCases = listOf(xyz.mederi.plan.AcceptanceCase(
-                            "V-01", "Check output", "file.txt exists", "line foo", "Run the script",
-                            "Collector stdout", "foo", "Missing line"
-                        ))
+                        checkCwd = "sub/dir",
+                        checkTimeoutSeconds = 120
                     )
                 )
             )
@@ -227,11 +227,11 @@ class PlanValidationTest {
 
         val planId = Regex("plan_[0-9a-f]{8}").find(result)?.value
         assertNotNull(planId, "Expected plan id in result: $result")
-        val plan = planStore.load(planId)
-        assertNotNull(plan, "Plan should be persisted")
+        val plan = assertNotNull(planStore.load(planId))
         assertEquals(1, plan.subtasks.size)
-        assertEquals("grep -q foo file.txt && echo PASS", plan.subtasks[0].verification.command)
-        assertEquals("sub/dir", plan.subtasks[0].verification.cwd)
-        assertEquals(120, plan.subtasks[0].verification.timeoutSeconds)
+        assertEquals(CheckSpec("grep -q foo file.txt", "sub/dir", 120), plan.subtasks[0].check)
+        assertEquals("b1", plan.baselines["b1"]?.id)
+        assertEquals("foo", plan.baselines["b1"]?.measured)
+        assertFalse(plan.subtasks[0].cases.isEmpty())
     }
 }

@@ -23,11 +23,15 @@ fun ArSegmentedProgress(
     progressWeight: Float,
     reviewWeight: Float,
     backlogWeight: Float,
+    /** 受阻（BLOCKED）权重；默认 0f 保持旧调用方行为 */
+    blockedWeight: Float = 0f,
+    /** 失败（FAILED）权重；默认 0f 保持旧调用方行为 */
+    failedWeight: Float = 0f,
     modifier: Modifier = Modifier,
     height: Dp = 4.5.dp
 ) {
     val colors = LocalArColors.current
-    val total = doneWeight + progressWeight + reviewWeight + backlogWeight
+    val total = doneWeight + progressWeight + reviewWeight + blockedWeight + failedWeight + backlogWeight
     val safeTotal = if (total <= 0f) 1f else total
 
     Row(
@@ -60,6 +64,22 @@ fun ArSegmentedProgress(
                     .weight(reviewWeight / safeTotal)
                     .height(height)
                     .background(colors.amber)
+            )
+        }
+        if (blockedWeight > 0f) {
+            Box(
+                modifier = Modifier
+                    .weight(blockedWeight / safeTotal)
+                    .height(height)
+                    .background(colors.purple)
+            )
+        }
+        if (failedWeight > 0f) {
+            Box(
+                modifier = Modifier
+                    .weight(failedWeight / safeTotal)
+                    .height(height)
+                    .background(colors.dotError)
             )
         }
         if (backlogWeight > 0f) {

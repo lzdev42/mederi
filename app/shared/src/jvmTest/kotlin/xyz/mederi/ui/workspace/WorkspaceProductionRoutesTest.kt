@@ -102,7 +102,11 @@ class WorkspaceProductionRoutesTest {
     private fun mederiFixture(block: suspend (Mederi, String, File) -> Unit) = runBlocking {
         val root = Files.createTempDirectory("ws-prod-routes").toFile().canonicalFile
         try {
-            val mederi = Mederi.create { configDir = File(root, "runtime").path }
+            // data.db 落在各自临时工作目录，避免固定 sessionId 写入共享默认 <user.home>/Mederi 而跨用例/跨运行撞主键
+            val mederi = Mederi.create {
+                configDir = File(root, "runtime").path
+                workingDirectory = File(root, "work").path
+            }
             try {
                 val projectDir = File(root, "repo").apply { mkdirs() }
                 git(projectDir, "init")
@@ -629,7 +633,11 @@ class WorkspaceProductionRoutesTest {
         git(projectDir, "commit", "-m", "base")
         val runtime = File(root, "runtime")
         val convId = "conv_ui_real"
-        val setup = Mederi.create { configDir = runtime.path }
+        // 与 mederiFixture 同理：config.db 持久化该工作目录，后续同 configDir 的 MederiAiCore 复用这份隔离 data.db
+        val setup = Mederi.create {
+            configDir = runtime.path
+            workingDirectory = File(root, "work").path
+        }
         val projectId: String
         val workspaceId: String
         try {

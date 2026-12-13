@@ -140,7 +140,7 @@ fun main() = application {
                         // 注入遥控 hooks：desktop 宿主 = 内嵌 server + cloudflared 隧道（共享同一 MederiAiCore 实例）
                         val aiCore = appState.aiCore
                         if (aiCore is MederiAiCore) {
-                            appState.remoteControl = DesktopRemoteControlHooks(aiCore, webappDir)
+                            appState.installRemoteControl(DesktopRemoteControlHooks(aiCore, webappDir))
 
                             // JCEF 是桌面渲染能力，由桌面宿主初始化并注入 InkCompose。
                             kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {

@@ -5,31 +5,24 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import xyz.mederi.domain.model.AgentMode
 import xyz.mederi.domain.model.MederiEvent
-import xyz.mederi.plan.AcceptanceCase
 import xyz.mederi.plan.Notebook
 import xyz.mederi.plan.PlanApprovalRequester
 import xyz.mederi.plan.PlanStore
+import xyz.mederi.plan.testPlanStore
 import java.io.File
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
  * write_plan 入参容错化回归测试：DTO 全字段默认值化 → 解码永不因缺字段失败，
  * 缺字段到 validatePlan/更新路径一次性全部点名（fix ALL + retry once）。
  *
- * 背景（2026-11 实测）：glm-5.3 的 write_plan 18 个 change 里 7 个缺 rationale，
- * kotlinx 只报 "Field 'rationale' is required ... $.3" 第一个，模型逐轮猜补；
- * glm-5.2 的 "Fields [title, subtasks] are required" 大半是局部更新模式被 DTO 必填挡住。
- * 本测试钉住新语义：
- * - 缺字段可解码（解析进默认值）；
- * - 校验期逐字段点名（multiple errors in ONE message）；
- * - 局部更新形状（planId + 少数字段）可解码；
- * - AcceptanceCase 缺 detects 可解码，validationError 点名。
- *
- * validatePlan 是 private，经 WritePlanTool.execute 绕道（AUTONOMOUS 下校验通过即落盘）。
+ * 新语义：cases / checkCommand / baselines 均为 DTO 字段；
+ * 缺字段在 I/O 契约校验期逐字段点名，不再在解码期炸。
  */
 class WritePlanArgsLeniencyTest {
 
@@ -38,10 +31,9 @@ class WritePlanArgsLeniencyTest {
     private val tmpDir = File.createTempFile("mederi-plan-leniency-test", "").apply {
         delete()
         mkdirs()
-        File(this, ".mederi/plans").mkdirs()
     }
 
-    private val planStore = PlanStore(listOf(tmpDir.absolutePath))
+    private val planStore = testPlanStore(tmpDir)
     private val eventBus = MutableSharedFlow<MederiEvent>(replay = 64)
     private val planApprovalRequester = PlanApprovalRequester("sess_leniency", eventBus)
 
@@ -61,7 +53,9 @@ class WritePlanArgsLeniencyTest {
 
     private val validChangeJson = """{"module":"core","action":"MODIFY","filePath":"a.kt","description":"d","rationale":"r"}"""
 
-    private val validSubtaskJson = """{"name":"s0","planDetail":"d","targetFiles":["f.kt"],"verification":"./gradlew test","verificationExpected":"pass","overallAcceptance":true,"acceptanceCases":[{"id":"case1","objective":"o","setup":"s","input":"i","steps":"st","observationSource":"obs","expected":"exp","detects":"det"}]}"""
+    private val validCaseJson = """{"id":"case1","kind":"DERIVED","input":"i","observationSource":"obs","expectedExact":"exp","detects":"det"}"""
+
+    private val validSubtaskJson = """{"name":"s0","planDetail":"d","targetFiles":["f.kt"],"checkCommand":"./gradlew test","cases":[$validCaseJson]}"""
 
     private fun planJson(
         titleJson: String? = "\"t\"",
@@ -79,6 +73,7 @@ class WritePlanArgsLeniencyTest {
         assertEquals("new summary", args.summary)
         assertEquals("", args.title)
         assertTrue(args.subtasks.isEmpty())
+        assertTrue(args.baselines.isEmpty())
     }
 
     @Test
@@ -110,7 +105,7 @@ class WritePlanArgsLeniencyTest {
 
     @Test
     fun `execute reports missing title and subtask name together`() = runBlocking {
-        val subtaskNoName = """{"planDetail":"d","targetFiles":["f.kt"],"verification":"./gradlew test","verificationExpected":"pass","overallAcceptance":true,"acceptanceCases":[{"id":"case1","objective":"o","setup":"s","input":"i","steps":"st","observationSource":"obs","expected":"exp","detects":"det"}]}"""
+        val subtaskNoName = """{"planDetail":"d","targetFiles":["f.kt"],"checkCommand":"./gradlew test","cases":[$validCaseJson]}"""
         val result = planTools().WritePlanTool().execute(
             json.decodeFromString<PlanTools.WritePlanArgs>(
                 planJson(titleJson = null, subtasksJson = "[$subtaskNoName]")
@@ -131,31 +126,33 @@ class WritePlanArgsLeniencyTest {
     }
 
     @Test
-    fun `acceptance case missing detects decodes and validation names it`() {
-        val case = json.decodeFromString<AcceptanceCase>(
-            """{"id":"c1","objective":"o","setup":"s","input":"i","steps":"st","observationSource":"obs","expected":"exp"}"""
+    fun `contract case missing detects decodes and validation names it`() {
+        val case = json.decodeFromString<PlanTools.ContractCaseArg>(
+            """{"id":"c1","kind":"DERIVED","input":"i","observationSource":"obs","expectedExact":"exp"}"""
         )
         assertEquals("", case.detects)
-        assertEquals("acceptance case 'c1': field 'detects' is blank", case.validationError())
+        val err = PlanTools.validateContractCaseArg(case)
+        assertNotNull(err)
+        assertEquals(true, err.contains("field 'detects' is blank"))
     }
 
     @Test
-    fun `execute reports banned literal in acceptance case and names it`() = runBlocking {
-        val subtaskBannedCase = """{"name":"s0","planDetail":"d","targetFiles":["f.kt"],"verification":"./gradlew test","verificationExpected":"pass","overallAcceptance":true,"acceptanceCases":[{"id":"case1","objective":"o","setup":"s","input":"i","steps":"st","observationSource":"obs","expected":"PASS","detects":"det"}]}"""
+    fun `execute reports banned literal in contract case and names it`() = runBlocking {
+        val bannedCase = """{"id":"case1","kind":"DERIVED","input":"i","observationSource":"obs","expectedExact":"PASS","detects":"det"}"""
+        val subtaskBannedCase = """{"name":"s0","planDetail":"d","targetFiles":["f.kt"],"checkCommand":"./gradlew test","cases":[$bannedCase]}"""
         val result = planTools().WritePlanTool().execute(
             json.decodeFromString<PlanTools.WritePlanArgs>(planJson(subtasksJson = "[$subtaskBannedCase]"))
         )
         assertTrue(result.contains("banned: PASS"), result)
-        assertTrue(result.contains("Task 0 (s0)"), result)
+        assertTrue(result.contains("Subtask 0 (s0)"), result)
     }
 
     @Test
-    fun `execute reports missing dependencies in overall acceptance task`() = runBlocking {
-        val st0 = """{"name":"s0","planDetail":"d","targetFiles":["f.kt"],"verification":"./gradlew test","verificationExpected":"pass","acceptanceCases":[{"id":"c1","objective":"o","setup":"s","input":"i","steps":"st","observationSource":"obs","expected":"val1","detects":"det"}]}"""
-        val st1 = """{"name":"s1","planDetail":"d","targetFiles":["f.kt"],"verification":"./gradlew test","verificationExpected":"pass","overallAcceptance":true,"dependsOn":[1],"acceptanceCases":[{"id":"c2","objective":"o","setup":"s","input":"i","steps":"st","observationSource":"obs","expected":"val2","detects":"det"}]}"""
+    fun `execute reports duplicate case ids`() = runBlocking {
+        val subtask = """{"name":"s0","planDetail":"d","targetFiles":["f.kt"],"checkCommand":"./gradlew test","cases":[$validCaseJson,$validCaseJson]}"""
         val result = planTools().WritePlanTool().execute(
-            json.decodeFromString<PlanTools.WritePlanArgs>(planJson(subtasksJson = "[$st0, $st1]"))
+            json.decodeFromString<PlanTools.WritePlanArgs>(planJson(subtasksJson = "[$subtask]"))
         )
-        assertTrue(result.contains("Missing dependencies: [0]"), result)
+        assertTrue(result.contains("Contract case ID 'case1' must be unique"), result)
     }
 }

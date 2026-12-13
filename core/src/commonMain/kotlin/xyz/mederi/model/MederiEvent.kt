@@ -29,6 +29,13 @@ enum class EventType {
     PLAN_PROGRESS,
 
     /**
+     * 项目需求看板数据变更（create / update / updateStatus / delete）。
+     * 照 [SANDBOX_SETTINGS_CHANGED] 先例：sessionId = 当前会话或空串，
+     * payload 约定：projectId。真理源 = data.db requirements 表；事件只是投影通知 UI 刷新。
+     */
+    REQUIREMENTS_CHANGED,
+
+    /**
      * 会话 todo 列表更新（update_todo 工具 / Plan 子任务投影共用）。
      * payload: todos = List<TodoItem> 的 JSON（key 统一为 "todos"），可选 explanation。
      * 真理源在持久化层（sessions.todos 列 / PlanStore），本事件只是投影通知。

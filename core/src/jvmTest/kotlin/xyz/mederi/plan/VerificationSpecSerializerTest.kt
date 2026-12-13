@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * VerificationSpec 序列化往返单测：
@@ -69,9 +70,9 @@ class VerificationSpecSerializerTest {
             {"index":0,"name":"t","planDetail":"d","verification":"pytest -x"}
         """.trimIndent()
         val subtask = json.decodeFromString<Subtask>(legacySubtaskJson)
-        assertEquals("pytest -x", subtask.verification.command)
-        assertNull(subtask.verification.cwd)
-        assertNull(subtask.verification.timeoutSeconds)
+        assertEquals("pytest -x", subtask.verification?.command)
+        assertNull(subtask.verification?.cwd)
+        assertNull(subtask.verification?.timeoutSeconds)
     }
 
     @Test
@@ -80,9 +81,9 @@ class VerificationSpecSerializerTest {
             {"index":1,"name":"build","planDetail":"d","verification":{"command":"gradle build","cwd":"sub","timeoutSeconds":60}}
         """.trimIndent()
         val subtask = json.decodeFromString<Subtask>(newSubtaskJson)
-        assertEquals("gradle build", subtask.verification.command)
-        assertEquals("sub", subtask.verification.cwd)
-        assertEquals(60, subtask.verification.timeoutSeconds)
+        assertEquals("gradle build", subtask.verification?.command)
+        assertEquals("sub", subtask.verification?.cwd)
+        assertEquals(60, subtask.verification?.timeoutSeconds)
     }
 
     @Test
@@ -98,5 +99,30 @@ class VerificationSpecSerializerTest {
         val encoded = json.encodeToString(Subtask.serializer(), original)
         val decoded = json.decodeFromString<Subtask>(encoded)
         assertEquals(original, decoded)
+    }
+
+    @Test
+    fun `old plan fields are ignored and new I O contract fields load`() {
+        // 旧 plan.json 含已删除字段（wire 投影 acceptanceCases / acceptanceFiles / overallAcceptance），归档渲染仍可加载。
+        val legacy = """
+            {"index":0,"name":"old","planDetail":"d","verification":"echo ok",
+             "acceptanceCases":[{"id":"V-1","expected":"1"}],"acceptanceFiles":{"a.sh":"digest"},"overallAcceptance":true}
+        """.trimIndent()
+        val old = json.decodeFromString<Subtask>(legacy)
+        assertEquals("echo ok", old.verification?.command)
+        assertTrue(old.cases.isEmpty())
+
+        val modern = """
+            {"index":1,"name":"new","planDetail":"d",
+             "cases":[{"id":"V-2","kind":"DERIVED","input":"i","observationSource":"o",
+                       "expected":{"type":"Exact","value":"42"},"detects":"d"}],
+             "check":{"command":"collector.sh","timeoutSeconds":30}}
+        """.trimIndent()
+        val loaded = json.decodeFromString<Subtask>(modern)
+        assertEquals("V-2", loaded.cases.single().id)
+        assertEquals("42", (loaded.cases.single().expected as Expected.Exact).value)
+        assertEquals("collector.sh", loaded.check?.command)
+        assertEquals(30, loaded.check?.timeoutSeconds)
+        assertNull(loaded.verification)
     }
 }

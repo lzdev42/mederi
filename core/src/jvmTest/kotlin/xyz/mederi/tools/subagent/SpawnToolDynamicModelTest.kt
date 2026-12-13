@@ -16,6 +16,7 @@ import xyz.mederi.plan.PlanStore
 import xyz.mederi.plan.Subtask
 import xyz.mederi.plan.SubtaskStatus
 import xyz.mederi.plan.VerificationSpec
+import xyz.mederi.plan.testPlanStore
 import xyz.mederi.provider.domain.model.ReasoningLevel
 import xyz.mederi.store.InMemorySessionStore
 import java.nio.file.Files
@@ -78,9 +79,9 @@ class SpawnToolDynamicModelTest {
 
     /** 带单个带 spec 子任务的最小计划（已批准）。 */
     private fun planStoreWithSpecdSubtask(): Pair<PlanStore, String> {
-        val planStore = PlanStore(listOf(tmpDir.toAbsolutePath().toString()))
+        val planStore = testPlanStore(tmpDir.toFile())
         val plan = Plan(
-            id = "plan_test", title = "t", sessionId = "sess_parent", background = "b", problemAnalysis = "p", approach = "a", expectedOutcome = "e", testMethod = "t",
+            id = "plan_test", projectId = "test-proj", title = "t", sessionId = "sess_parent", background = "b", problemAnalysis = "p", approach = "a", expectedOutcome = "e", testMethod = "t",
             subtasks = listOf(Subtask(
                 index = 0, name = "s0", status = SubtaskStatus.PENDING,
                 planDetail = "brief", spec = "1. do the thing",

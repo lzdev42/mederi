@@ -19,7 +19,11 @@ class WorkspaceRollbackThirdReviewTest {
         File(dir, "secret.txt").writeText("fake protected content")
         git(dir, "add", ".")
         git(dir, "commit", "-m", "fixture")
-        val mederi = Mederi.create { configDir = File(root, "runtime").path }
+        // 工作目录显式落在 fixture 内：否则各用例共用默认 <user.home>/Mederi，data.db 串数据的 PK 冲突。
+        val mederi = Mederi.create {
+            configDir = File(root, "runtime").path
+            workingDirectory = File(root, "work").path
+        }
         try {
             val project = mederi.projects.create(CreateProjectRequest("Review", dir.path))
             block(root, mederi, project.id, dir)

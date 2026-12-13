@@ -128,7 +128,7 @@ class AgentTools(
 
     @Serializable
     data class SkillNameArgs(
-        @LLMDescription("Skill name (the directory name under skills root, = SkillInfo.name).")
+        @LLMDescription("Skill name (the directory name under skills root, = SkillInfo.name). Pass an empty name (or '?') to list installed skills.")
         val name: String
     )
 
@@ -139,12 +139,10 @@ class AgentTools(
             "system prompt under '# Active Skill Workflows' on the next turn (NOT into your " +
             "conversation history). Use this when the task matches a skill's trigger description. " +
             "The skill stays active for the rest of the session until unload_skill. Idempotent " +
-            "(activating an already-active skill is a no-op)."
+            "(activating an already-active skill is a no-op). Pass an empty name (or '?') to list " +
+            "installed skills — the discovery channel when no skill catalog is mounted."
     ) {
         override suspend fun execute(args: SkillNameArgs): String {
-            if (sessionStore == null) {
-                return "Error: session persistence is not available in this context."
-            }
             if (skills == null) {
                 return "Error: skill manager is not available in this context."
             }
@@ -153,8 +151,17 @@ class AgentTools(
             val allSkills = runCatching { skills.list() }.getOrElse {
                 return "Error: failed to list skills: ${it.message}"
             }
+            if (name.isEmpty() || name == "?") {
+                return if (allSkills.isEmpty()) "No skills are installed."
+                else "Available skills:\n" + allSkills.sortedBy { it.name }.joinToString("\n") { skill ->
+                    "- **${skill.name}**: ${skill.description} (SKILL.md at `${skill.location}`)"
+                }
+            }
             val info = allSkills.find { it.name == name }
                 ?: return "Error: skill not found: '$name'. Available: ${allSkills.map { it.name }.sorted()}"
+            if (sessionStore == null) {
+                return "Error: session persistence is not available in this context."
+            }
             // 读当前激活列表
             val session = sessionStore.get(sessionId)
                 ?: return "Error: session not found: $sessionId"

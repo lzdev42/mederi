@@ -127,16 +127,16 @@ class AgentsFileLoader(
         return start
     }
 
-    /** 读取单个指令文件：超限截断，读取失败返回 null。 */
+    /** 读取单个指令文件：超限按 UTF-8 边界安全截断（上限单位=字节），读取失败返回 null。 */
     private fun readAgentsFile(file: File, projectDir: java.nio.file.Path): AgentsFile? {
         if (!file.isFileSync()) return null
         return try {
-            val text = file.readText()
-            val content = if (file.length() > maxFileBytes) {
-                text.take(maxFileBytes.toInt()) +
-                    "\n... (truncated, file is ${file.length()} bytes, limit is $maxFileBytes)"
+            val raw = file.readBytes()
+            val content = if (raw.size > maxFileBytes) {
+                decodeUtf8Prefix(raw, maxFileBytes.toInt()) +
+                    "\n... (truncated, file is ${raw.size} bytes, limit is $maxFileBytes)"
             } else {
-                text
+                raw.decodeToString()
             }
             val path = file.toPath().absolute().normalize()
             AgentsFile(
@@ -149,6 +149,24 @@ class AgentsFileLoader(
         } catch (_: java.nio.file.InvalidPathException) {
             null
         }
+    }
+
+    /**
+     * 按 UTF-8 字符边界安全截断到 [limit] 字节以内（不产生半个字符）。
+     *
+     * 上限单位是字节（与 [maxFileBytes] 语义一致）：截断点落在多字节字符中间时
+     * 逐字节回退，直到合法边界（最多回退 3 字节）。
+     */
+    private fun decodeUtf8Prefix(bytes: ByteArray, limit: Int): String {
+        var end = minOf(limit, bytes.size)
+        while (end > 0) {
+            try {
+                return bytes.decodeToString(0, end, throwOnInvalidSequence = true)
+            } catch (_: java.nio.charset.CharacterCodingException) {
+                end--
+            }
+        }
+        return ""
     }
 
     private fun normalizeDir(directory: String): File? {

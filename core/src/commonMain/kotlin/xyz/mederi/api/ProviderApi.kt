@@ -36,7 +36,8 @@ interface ProviderApi {
     suspend fun deleteModel(providerId: String, modelId: String)
 
     /**
-     * 刷新模型列表：从供应商 /models 端点同步列表——**只新增远端新模型，不碰已有模型的元数据**
+     * 刷新模型列表：从供应商 /models 端点同步列表——**以远端为准增删 FETCHED 模型，不碰存量模型的元数据**：
+     * 远端新模型落库，远端已不存在的 FETCHED 模型删除，MANUAL 模型（用户手动添加）保留。
      * （机制翻转：系统永不自动纠正存量数据，元数据应用只经 [autoSetupModels] 显式触发）。
      */
     suspend fun refreshModels(providerId: String): List<String>

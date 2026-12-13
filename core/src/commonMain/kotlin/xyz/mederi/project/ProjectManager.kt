@@ -13,6 +13,17 @@ import xyz.mederi.domain.model.Project
  */
 interface ProjectManager {
 
+    companion object {
+        /** settings 键：软件工作目录（绝对路径，持久化于 config.db）。 */
+        const val WORKING_DIRECTORY_KEY = "app.workingDirectory"
+
+        /** 隐藏系统项目固定 ID（助理会话宿主；不走 proj_ 随机 ID，幂等靠 ID 查重）。 */
+        const val ASSISTANT_PROJECT_ID = "assistant"
+
+        /** 隐藏系统项目目录名：`<工作目录>/assistant/`。 */
+        const val ASSISTANT_PROJECT_DIR_NAME = "assistant"
+    }
+
     /**
      * 列出所有项目。
      */
@@ -51,4 +62,20 @@ interface ProjectManager {
      * 重命名项目。
      */
     suspend fun rename(id: String, name: String): Project
+
+    /**
+     * 惰性获取/创建「隐藏系统项目 assistant」（助理会话宿主，ID 固定 = [ASSISTANT_PROJECT_ID]）。
+     *
+     * 目录 = `<工作目录>/[ASSISTANT_PROJECT_DIR_NAME]/`（工作目录读 settings [WORKING_DIRECTORY_KEY]）。
+     * 工作目录未设置时返回 null（不抛、不创建）。已设置则保证目录存在并返回项目（幂等）。
+     */
+    suspend fun getOrCreateAssistantProject(): Project?
+
+    /**
+     * 工作目录变更后重绑既有 assistant 项目的 directory（ID 与会话 projectId 不动）。
+     *
+     * @param newWorkingDirectory 新的软件工作目录绝对路径。
+     * @return 重绑后的项目；assistant 项目行尚不存在时 no-op 返回 null。
+     */
+    suspend fun rebindAssistantProject(newWorkingDirectory: String): Project?
 }

@@ -34,9 +34,6 @@ kotlin {
         commonTest.dependencies {
             implementation(libs.kotlin.test)
         }
-        jvmMain.dependencies {
-            implementation(libs.jackson.core)
-        }
         jvmTest.dependencies {
             implementation(libs.kotlin.testJunit)
             implementation(libs.kotlinx.coroutinesCore)
@@ -49,13 +46,17 @@ kotlin {
     }
 }
 
-// 观测文件（TestObservations 写入）声明为 jvmTest 任务输出：
+// 观测文件（TestObservations / WorkdirBootstrapContractTest 写入）声明为 jvmTest 任务输出：
 // 验证命令 `rm -f core/build/test-obs.json && gradle ...` 删除该文件后，
 // gradle 检测到输出缺失 → 任务失效 → 强制重跑测试 → 文件重建 → 后续 cat/python 成功。
 // 正常开发（未删除）保持 up-to-date 优化不受影响。
 // 注意：--rerun 是位置性任务选项（只附着紧前任务名），不能依赖它批量强制多个任务。
 tasks.named<Test>("jvmTest") {
     outputs.file(layout.buildDirectory.file("test-obs.json"))
+    outputs.file(layout.buildDirectory.file("workdir-bootstrap-observations.json"))
+    outputs.file(layout.buildDirectory.file("paths-guard-observations.json"))
+    outputs.file(layout.buildDirectory.file("project-plans-observations.json"))
+    outputs.file(layout.buildDirectory.file("plan-suffix-observations.json"))
 }
 
 sqldelight {

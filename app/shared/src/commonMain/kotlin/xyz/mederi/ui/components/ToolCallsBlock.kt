@@ -31,59 +31,8 @@ import mederi.app.shared.generated.resources.tool_detail_pending
 import mederi.app.shared.generated.resources.tool_detail_running
 import mederi.app.shared.generated.resources.tool_detail_empty_output
 import mederi.app.shared.generated.resources.tool_detail_empty_error
-import mederi.app.shared.generated.resources.tool_action_ask_answered
-import mederi.app.shared.generated.resources.tool_action_ask_answered_many
 import mederi.app.shared.generated.resources.tool_action_ask_unanswered
 import mederi.app.shared.generated.resources.tool_action_ask_declined
-import mederi.app.shared.generated.resources.tool_action_ask_failed
-import mederi.app.shared.generated.resources.tool_action_ask_running
-import mederi.app.shared.generated.resources.tool_action_edit_many
-import mederi.app.shared.generated.resources.tool_action_edit_one
-import mederi.app.shared.generated.resources.tool_action_edit_running
-import mederi.app.shared.generated.resources.tool_action_edit_running_target
-import mederi.app.shared.generated.resources.tool_action_edit_target
-import mederi.app.shared.generated.resources.tool_action_failed_suffix
-import mederi.app.shared.generated.resources.tool_action_list_many
-import mederi.app.shared.generated.resources.tool_action_list_one
-import mederi.app.shared.generated.resources.tool_action_list_running
-import mederi.app.shared.generated.resources.tool_action_list_running_target
-import mederi.app.shared.generated.resources.tool_action_list_target
-import mederi.app.shared.generated.resources.tool_action_mcp_many
-import mederi.app.shared.generated.resources.tool_action_mcp_one
-import mederi.app.shared.generated.resources.tool_action_mcp_running
-import mederi.app.shared.generated.resources.tool_action_mcp_running_target
-import mederi.app.shared.generated.resources.tool_action_mcp_target
-import mederi.app.shared.generated.resources.tool_action_other_many
-import mederi.app.shared.generated.resources.tool_action_other_one
-import mederi.app.shared.generated.resources.tool_action_other_running
-import mederi.app.shared.generated.resources.tool_action_read_many
-import mederi.app.shared.generated.resources.tool_action_read_one
-import mederi.app.shared.generated.resources.tool_action_read_running
-import mederi.app.shared.generated.resources.tool_action_read_running_target
-import mederi.app.shared.generated.resources.tool_action_read_target
-import mederi.app.shared.generated.resources.tool_action_run_many
-import mederi.app.shared.generated.resources.tool_action_run_one
-import mederi.app.shared.generated.resources.tool_action_run_running
-import mederi.app.shared.generated.resources.tool_action_run_running_target
-import mederi.app.shared.generated.resources.tool_action_run_target
-import mederi.app.shared.generated.resources.tool_action_search_many
-import mederi.app.shared.generated.resources.tool_action_search_one
-import mederi.app.shared.generated.resources.tool_action_search_running
-import mederi.app.shared.generated.resources.tool_action_search_running_target
-import mederi.app.shared.generated.resources.tool_action_search_target
-import mederi.app.shared.generated.resources.tool_action_subagent_many
-import mederi.app.shared.generated.resources.tool_action_subagent_one
-import mederi.app.shared.generated.resources.tool_action_subagent_running
-import mederi.app.shared.generated.resources.tool_action_subagent_running_target
-import mederi.app.shared.generated.resources.tool_action_subagent_target
-import mederi.app.shared.generated.resources.tool_action_todo_many
-import mederi.app.shared.generated.resources.tool_action_todo_one
-import mederi.app.shared.generated.resources.tool_action_todo_running
-import mederi.app.shared.generated.resources.tool_action_verify_many
-import mederi.app.shared.generated.resources.tool_action_verify_one
-import mederi.app.shared.generated.resources.tool_action_verify_running
-import mederi.app.shared.generated.resources.tool_action_verify_running_target
-import mederi.app.shared.generated.resources.tool_action_verify_target
 import mederi.app.shared.generated.resources.subagent_strip_dispatched_many
 import mederi.app.shared.generated.resources.subagent_dispatch_guidance
 import mederi.app.shared.generated.resources.subagent_strip_dispatched_one
@@ -96,6 +45,8 @@ import xyz.mederi.core.contract.models.QuestionRequest
 import xyz.mederi.ui.SubagentReportMarkdown
 import xyz.mederi.ui.chat.ToolActionGroup
 import xyz.mederi.ui.chat.ToolActionKind
+import xyz.mederi.ui.chat.toolActionRunningTitle
+import xyz.mederi.ui.chat.toolActionTitle
 import xyz.mederi.ui.chat.groupToolCallsByAction
 import xyz.mederi.theme.WorkspaceStyle
 import xyz.mederi.theme.LocalMederiColors
@@ -161,9 +112,6 @@ fun ToolActionGroupRow(
     var userChoice by remember(group.calls.map { it.id }) { mutableStateOf(false) }
     val isExpanded = userChoice
 
-    val count = group.calls.size
-    val firstCall = group.calls.first()
-    val singleTarget = firstCall.target?.trim()?.takeIf { it.isNotBlank() }
 
     val defaultMutedColor = colors.textSecondary
 
@@ -195,58 +143,14 @@ fun ToolActionGroupRow(
         else -> Pair(FeatherIcons.Zap, defaultMutedColor)
     }
 
-    // 标题文本（全部走资源化，三类：执行中 / 单条 / 多条；带目标时用 _target/_running_target 格式化）
-    val titleText = if (group.kind == ToolActionKind.ASK) {
-        when {
-            isFailed -> stringResource(Res.string.tool_action_ask_failed)
-            isGroupRunning -> toolRunningLabel(group)
-            answeredQuestionCount > 1 -> stringResource(Res.string.tool_action_ask_answered_many, answeredQuestionCount)
-            answeredQuestionCount == 1 -> stringResource(Res.string.tool_action_ask_answered)
-            isAskDeclined -> stringResource(Res.string.tool_action_ask_declined)
-            else -> stringResource(Res.string.tool_action_ask_unanswered)
-        }
-    } else {
-        val completedTargetLabel = group.kind.completedTargetLabel
-        val base = when {
-            isGroupRunning -> toolRunningLabel(group)
-            completedTargetLabel != null && singleTarget != null -> stringResource(completedTargetLabel, singleTarget)
-            group.kind.completedLabel != null -> stringResource(group.kind.completedLabel)
-            count == 1 -> when (group.kind) {
-                ToolActionKind.COMMAND -> singleTarget?.let { stringResource(Res.string.tool_action_run_target, it) }
-                    ?: stringResource(Res.string.tool_action_run_one)
-                ToolActionKind.READ -> singleTarget?.let { stringResource(Res.string.tool_action_read_target, it) }
-                    ?: stringResource(Res.string.tool_action_read_one)
-                ToolActionKind.EDIT -> singleTarget?.let { stringResource(Res.string.tool_action_edit_target, it) }
-                    ?: stringResource(Res.string.tool_action_edit_one)
-                ToolActionKind.SEARCH -> singleTarget?.let { stringResource(Res.string.tool_action_search_target, it) }
-                    ?: stringResource(Res.string.tool_action_search_one)
-                ToolActionKind.LIST -> singleTarget?.let { stringResource(Res.string.tool_action_list_target, it) }
-                    ?: stringResource(Res.string.tool_action_list_one)
-                ToolActionKind.SUBAGENT -> singleTarget?.let { stringResource(Res.string.tool_action_subagent_target, it) }
-                    ?: stringResource(Res.string.tool_action_subagent_one)
-                ToolActionKind.MCP -> singleTarget?.let { stringResource(Res.string.tool_action_mcp_target, it) }
-                    ?: stringResource(Res.string.tool_action_mcp_one)
-                ToolActionKind.TODO -> stringResource(Res.string.tool_action_todo_one)
-                ToolActionKind.VERIFY -> singleTarget?.let { stringResource(Res.string.tool_action_verify_target, it) }
-                    ?: stringResource(Res.string.tool_action_verify_one)
-                else -> stringResource(Res.string.tool_action_other_one)
-            }
-            else -> when (group.kind) {
-                ToolActionKind.COMMAND -> stringResource(Res.string.tool_action_run_many, count)
-                ToolActionKind.READ -> stringResource(Res.string.tool_action_read_many, count)
-                ToolActionKind.EDIT -> stringResource(Res.string.tool_action_edit_many, count)
-                ToolActionKind.SEARCH -> stringResource(Res.string.tool_action_search_many, count)
-                ToolActionKind.LIST -> stringResource(Res.string.tool_action_list_many, count)
-                ToolActionKind.SUBAGENT -> stringResource(Res.string.tool_action_subagent_many, count)
-                ToolActionKind.MCP -> stringResource(Res.string.tool_action_mcp_many, count)
-                ToolActionKind.TODO -> stringResource(Res.string.tool_action_todo_many, count)
-                ToolActionKind.VERIFY -> stringResource(Res.string.tool_action_verify_many, count)
-                else -> stringResource(Res.string.tool_action_other_many, count)
-            }
-        }
-
-        if (isFailed) "$base ${stringResource(Res.string.tool_action_failed_suffix)}" else base
-    }
+    // 标题口径统一由 ToolActions 提供，ArUI 单条调用复用同一函数。
+    val titleText = toolActionTitle(
+        group = group,
+        isFailed = isFailed,
+        isRunning = isGroupRunning,
+        answeredQuestionCount = answeredQuestionCount,
+        isAskDeclined = isAskDeclined,
+    )
 
     // 折叠微条：无卡片背景与硬边框，整行可点击查看详情与执行状态。
     // 外观壳（行高 / 圆角 / hover / 箭头 / 展开区导轨线）统一由 atoms/ProcessRow 提供，
@@ -635,32 +539,6 @@ fun SubagentCallsBlock(
 }
 
 
-/** 工具行与工作过程活动摘要共用同一运行中文案。 */
+/** 工具行与工作过程活动摘要共用同一运行中文案（实现在 ToolActions）。 */
 @Composable
-internal fun toolRunningLabel(group: ToolActionGroup): String {
-    val firstCall = group.calls.first()
-    val singleTarget = firstCall.target?.trim()?.takeIf { it.isNotBlank() }
-    val runningTargetLabel = group.kind.runningTargetLabel
-    if (runningTargetLabel != null && singleTarget != null) return stringResource(runningTargetLabel, singleTarget)
-    group.kind.runningLabel?.let { return stringResource(it) }
-    return when (group.kind) {
-        ToolActionKind.COMMAND -> singleTarget?.let { stringResource(Res.string.tool_action_run_running_target, it) }
-            ?: stringResource(Res.string.tool_action_run_running)
-        ToolActionKind.READ -> singleTarget?.let { stringResource(Res.string.tool_action_read_running_target, it) }
-            ?: stringResource(Res.string.tool_action_read_running)
-        ToolActionKind.EDIT -> singleTarget?.let { stringResource(Res.string.tool_action_edit_running_target, it) }
-            ?: stringResource(Res.string.tool_action_edit_running)
-        ToolActionKind.SEARCH -> singleTarget?.let { stringResource(Res.string.tool_action_search_running_target, it) }
-            ?: stringResource(Res.string.tool_action_search_running)
-        ToolActionKind.LIST -> singleTarget?.let { stringResource(Res.string.tool_action_list_running_target, it) }
-            ?: stringResource(Res.string.tool_action_list_running)
-        ToolActionKind.SUBAGENT -> stringResource(Res.string.tool_action_subagent_running)
-        ToolActionKind.MCP -> singleTarget?.let { stringResource(Res.string.tool_action_mcp_running_target, it) }
-            ?: stringResource(Res.string.tool_action_mcp_running)
-        ToolActionKind.ASK -> stringResource(Res.string.tool_action_ask_running)
-        ToolActionKind.TODO -> stringResource(Res.string.tool_action_todo_running)
-        ToolActionKind.VERIFY -> singleTarget?.let { stringResource(Res.string.tool_action_verify_running_target, it) }
-            ?: stringResource(Res.string.tool_action_verify_running)
-        else -> stringResource(Res.string.tool_action_other_running)
-    }
-}
+internal fun toolRunningLabel(group: ToolActionGroup): String = toolActionRunningTitle(group)

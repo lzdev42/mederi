@@ -181,27 +181,33 @@ class PlanOnDemandReadUiTest {
     @Test
     fun planOverviewKeepsTheEffectiveRevisionWithoutReadingPlanDocuments() = testVm(RecordingPlanDocCore()) { vm, core ->
         val original = PlanApprovalRequest("v1", "conv_1", "", "Original", status = "VOIDED")
-        val active = original.copy(id = "v2", title = "Current", status = "IN_PROGRESS", replacesPlanId = original.id)
+        val active = PlanApprovalRequest("plan_v2", "conv_1", "", "Current", status = "IN_PROGRESS")
         var snapshot = snapWithPlan(active).copy(planApprovals = listOf(original, active))
+        // 同 ID 修订：事件携带 version=2，不携带 replacesPlanId；待批卡片原地取代旧版本投影。
         snapshot = ConversationStateReducer.apply(snapshot, CoreEvent(
             CoreEventType.PLAN_APPROVAL_REQUESTED, "conv_1",
-            payload = mapOf("planId" to "v3", "title" to "Draft", "replacesPlanId" to active.id),
+            payload = mapOf("planId" to active.id, "title" to "Current", "version" to "2"),
         ))
+        assertEquals(2, snapshot.pendingPlanApproval?.version)
+        assertEquals("PENDING", snapshot.pendingPlanApproval?.status)
         applySnapshot(vm, snapshot)
         runCurrent()
-        assertEquals(listOf("v2", "v3"), vm.planOverviewList.map { it.id })
+        assertEquals(listOf("v1", active.id), vm.planOverviewList.map { it.id })
         assertTrue(core.planDocCalls.isEmpty())
 
         snapshot = ConversationStateReducer.apply(snapshot, CoreEvent(
-            CoreEventType.PLAN_APPROVAL_RESOLVED, "conv_1", payload = mapOf("planId" to "v3", "approved" to "true"),
+            CoreEventType.PLAN_APPROVAL_RESOLVED, "conv_1",
+            payload = mapOf("planId" to active.id, "approved" to "true", "version" to "2"),
         ))
         snapshot = ConversationStateReducer.apply(snapshot, CoreEvent(
-            CoreEventType.PLAN_PROGRESS, "conv_1", payload = mapOf("planId" to "v3", "action" to "completed"),
+            CoreEventType.PLAN_PROGRESS, "conv_1",
+            payload = mapOf("planId" to active.id, "action" to "completed", "version" to "2"),
         ))
         applySnapshot(vm, snapshot)
         runCurrent()
-        assertEquals(listOf("v3"), vm.planOverviewList.map { it.id })
-        assertEquals(PlanOverviewStatus.Completed, vm.planOverviewList.single().status)
+        assertEquals(2, snapshot.planApprovals.single { it.id == active.id }.version)
+        assertEquals(listOf("v1", active.id), vm.planOverviewList.map { it.id })
+        assertEquals(PlanOverviewStatus.Completed, vm.planOverviewList.single { it.id == active.id }.status)
         assertTrue(core.planDocCalls.isEmpty())
 
         vm.openPlanDocument(original.id, original.title)

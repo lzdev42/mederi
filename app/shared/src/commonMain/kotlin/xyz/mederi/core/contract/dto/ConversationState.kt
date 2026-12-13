@@ -47,6 +47,18 @@ data class ConversationState(
      */
     val statusHint: String? = null,
     /**
+     * 当前模型请求已发出、该请求的首个输出块尚未到达（会话流尾「工作中」标签的唯一依据）。
+     * 置位：SESSION_UPDATED{turnStarted=true}（core turn 起点）、MESSAGE_DELTA{type=response_started}；
+     * 清除：任一内容型 delta（text/reasoning/tool_call/image/response_completed）、TOOL_CALLED、
+     * MESSAGE_COMPLETED、MESSAGE_ERROR、压缩 IDLE。仅内存态，不落库。
+     */
+    val awaitingModelResponse: Boolean = false,
+    /**
+     * 上下文压缩进行中（STATUS{scope=compaction, code=RUNNING/IDLE} 驱动；手动/发送前/节点内三种触发共用）：
+     * RUNNING 置位，IDLE/SKIPPED 复位；turn 起点 SESSION_UPDATED 与 MESSAGE_COMPLETED/MESSAGE_ERROR 兜底复位。
+     */
+    val compactionRunning: Boolean = false,
+    /**
      * 错误 ID（ErrorCollector 生成）。JVM 端 UI 可经 `ErrorCollector.get(errorId)`
      * 取回完整 [ErrorRecord]（含堆栈、分类、严重级别、cause 链等富字段）。
      * null 表示无错误或错误来自旧路径。

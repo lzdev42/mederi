@@ -135,6 +135,21 @@ class SharedLogicDesktopTest {
     }
 
     @Test
+    fun testBuiltinProvidersIncludesOpenCodeGo() {
+        val entries = BuiltinProviders.allEntries()
+        val openCodeZen = entries.find { it.name == "OpenCode Zen" }
+        val openCodeGo = entries.find { it.name == "OpenCode Go" }
+        assertNotNull(openCodeZen, "BuiltinProviders.allEntries() 应包含 'OpenCode Zen'")
+        assertNotNull(openCodeGo, "BuiltinProviders.allEntries() 应包含 'OpenCode Go'")
+        assertEquals("https://opencode.ai/zen/go/v1", openCodeGo.baseUrl)
+        assertEquals(ProviderType.OPENAI_CHAT, openCodeGo.def.type)
+        assertEquals("opencode-go", openCodeGo.def.modelsDevKey)
+        assertEquals(openCodeZen.def.responseSanitization, openCodeGo.def.responseSanitization)
+        assertEquals(openCodeZen.def.reasoningParameter, openCodeGo.def.reasoningParameter)
+        assertTrue(BuiltinProviders.isBuiltinName("OpenCode Go"))
+    }
+
+    @Test
     fun testBuiltinProvidersDisplayNameNoTrailingWhitespace() {
         for (entry in BuiltinProviders.allEntries()) {
             assertEquals(entry.name.trim(), entry.name, "预设名 '${entry.name}' 不应包含首尾空格")

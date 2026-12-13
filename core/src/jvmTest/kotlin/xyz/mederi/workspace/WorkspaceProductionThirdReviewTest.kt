@@ -19,7 +19,10 @@ class WorkspaceProductionThirdReviewTest {
         File(dir, "secret.txt").writeText("fake protected content")
         git(dir, "add", ".")
         git(dir, "commit", "-m", "fixture")
-        val mederi = Mederi.create { configDir = File(root, "runtime").path }
+        val mederi = Mederi.create {
+            configDir = File(root, "runtime").path
+            workingDirectory = File(root, "work").path
+        }
         try {
             val project = mederi.projects.create(CreateProjectRequest("Review", dir.path))
             block(root, mederi, project.id, dir)

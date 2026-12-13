@@ -72,8 +72,8 @@ enum class ToolName(val value: String) {
     @SerialName("converge_plan")
     CONVERGE_PLAN("converge_plan"),
 
-    @SerialName("update_verify")
-    UPDATE_VERIFY("update_verify"),
+    @SerialName("query_plans")
+    QUERY_PLANS("query_plans"),
 
     // 计划验证工具（VerifyTools）
     @SerialName("verify_subtask")
@@ -125,8 +125,28 @@ enum class ToolName(val value: String) {
     @SerialName("stop_process")
     STOP_PROCESS("stop_process"),
 
+    // 看板工具（KanbanTools）
+    @SerialName("kanban_tool")
+    KANBAN_TOOL("kanban_tool"),
+
     @SerialName("set_timer")
-    SET_TIMER("set_timer");
+    SET_TIMER("set_timer"),
+
+    // 影子仓库工具（ShadowTools）
+    @SerialName("shadow_status")
+    SHADOW_STATUS("shadow_status"),
+
+    @SerialName("shadow_log")
+    SHADOW_LOG("shadow_log"),
+
+    @SerialName("shadow_show")
+    SHADOW_SHOW("shadow_show"),
+
+    @SerialName("shadow_diff")
+    SHADOW_DIFF("shadow_diff"),
+
+    @SerialName("shadow_restore")
+    SHADOW_RESTORE("shadow_restore");
 
     override fun toString(): String = value
 

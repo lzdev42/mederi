@@ -75,7 +75,10 @@ import xyz.mederi.ui.aeroui.ArWorkspaceItem
 import xyz.mederi.ui.aeroui.components.ArButton
 import xyz.mederi.ui.aeroui.components.ArButtonVariant
 import xyz.mederi.ui.aeroui.components.ArIconButton
+import xyz.mederi.ui.aeroui.components.ArItemActionKind
+import xyz.mederi.ui.aeroui.components.ArItemActionsMenu
 import xyz.mederi.ui.aeroui.components.ArSessionDropdownPopup
+import xyz.mederi.ui.aeroui.components.arSessionDisplayTitle
 import xyz.mederi.ui.aeroui.components.ArWorkspaceDropdownPopup
 import xyz.mederi.ui.aeroui.settings.ArSettingsSystem
 import xyz.mederi.ui.aeroui.settings.ArTopBarNotification
@@ -85,7 +88,6 @@ import xyz.mederi.ui.aeroui.theme.ArThemeMode
 import xyz.mederi.ui.aeroui.theme.LocalArColors
 
 private val CompactTopBarWidth = 480.dp
-private val ExpandedStatusWidth = 880.dp
 private val NavigationMinWidth = 236.dp
 private val NotificationMenuWidth = 240.dp
 private val TopBarControlSize = 34.dp
@@ -109,9 +111,11 @@ internal fun ArTopBar(
     onToggleLeftPane: () -> Unit,
     onToggleRightPane: () -> Unit,
     onSelectWorkspace: (ArWorkspaceItem) -> Unit,
+    onWorkspaceAction: (ArWorkspaceItem, ArItemActionKind) -> Unit,
     onOpenWorkspaceModal: () -> Unit,
     onSelectSession: (ArSessionItem) -> Unit,
     onCreateSession: (String) -> Unit,
+    onSessionAction: (ArSessionItem, ArItemActionKind) -> Unit,
     system: ArSettingsSystem?,
     notification: ArTopBarNotification?,
     onOpenSettings: () -> Unit,
@@ -143,7 +147,8 @@ internal fun ArTopBar(
 
             appMode == ArAppMode.CHAT -> Box(navigationModifier, contentAlignment = Alignment.Center) {
                 Text(
-                    text = currentSession?.title ?: stringResource(Res.string.ar_settings_topbar_primary_chat),
+                    text = currentSession?.let { arSessionDisplayTitle(it.title) }
+                        ?: stringResource(Res.string.ar_settings_topbar_primary_chat),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                     color = colors.textPrimary,
@@ -158,12 +163,23 @@ internal fun ArTopBar(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(modifier = Modifier.weight(1f, fill = false)) {
-                    ArTopBarNavigationButton(
-                        title = currentWorkspace.name,
-                        icon = FeatherIcons.Folder,
-                        expanded = isProjectDropdownOpen,
-                        onClick = { isProjectDropdownOpen = !isProjectDropdownOpen }
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        ArTopBarNavigationButton(
+                            title = currentWorkspace.name,
+                            icon = FeatherIcons.Folder,
+                            expanded = isProjectDropdownOpen,
+                            onClick = { isProjectDropdownOpen = !isProjectDropdownOpen },
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        ArItemActionsMenu(
+                            onDeleteRequest = {
+                                onWorkspaceAction(currentWorkspace, ArItemActionKind.DELETE)
+                            },
+                            onRenameRequest = {
+                                onWorkspaceAction(currentWorkspace, ArItemActionKind.RENAME)
+                            },
+                        )
+                    }
                     ArWorkspaceDropdownPopup(
                         isOpen = isProjectDropdownOpen,
                         workspaces = workspaces,
@@ -171,22 +187,38 @@ internal fun ArTopBar(
                         onSelectWorkspace = onSelectWorkspace,
                         onNewWorkspace = onOpenWorkspaceModal,
                         onManageAll = onOpenWorkspaceModal,
+                        onActionRequest = onWorkspaceAction,
                         onClose = { isProjectDropdownOpen = false }
                     )
                 }
                 Box(modifier = Modifier.weight(1f, fill = false)) {
-                    ArTopBarNavigationButton(
-                        title = currentSession?.title ?: defaultSessionTitle,
-                        icon = FeatherIcons.MessageSquare,
-                        expanded = isSessionDropdownOpen,
-                        onClick = { isSessionDropdownOpen = !isSessionDropdownOpen }
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        ArTopBarNavigationButton(
+                            title = currentSession?.let { arSessionDisplayTitle(it.title) } ?: defaultSessionTitle,
+                            icon = FeatherIcons.MessageSquare,
+                            expanded = isSessionDropdownOpen,
+                            onClick = { isSessionDropdownOpen = !isSessionDropdownOpen },
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        // 无会话时只有占位标题，没有可操作对象，不显示 ⋮
+                        if (currentSession != null) {
+                            ArItemActionsMenu(
+                                onDeleteRequest = {
+                                    onSessionAction(currentSession, ArItemActionKind.DELETE)
+                                },
+                                onRenameRequest = {
+                                    onSessionAction(currentSession, ArItemActionKind.RENAME)
+                                },
+                            )
+                        }
+                    }
                     ArSessionDropdownPopup(
                         isOpen = isSessionDropdownOpen,
                         sessions = sessions,
                         currentSessionId = currentSession?.id.orEmpty(),
                         onSelectSession = onSelectSession,
                         onNewSession = { onCreateSession(newSessionTitle) },
+                        onActionRequest = onSessionAction,
                         onClose = { isSessionDropdownOpen = false }
                     )
                 }
@@ -200,12 +232,10 @@ internal fun ArTopBar(
             .background(containerColor)
     ) {
         val compact = maxWidth < CompactTopBarWidth
-        val expandedStatus = maxWidth >= ExpandedStatusWidth
         val toolbar: @Composable () -> Unit = {
             ArTopBarTools(
                 system = system,
                 notification = notification,
-                expandedStatus = expandedStatus,
                 showThemeShortcut = !compact,
                 themeMode = themeMode,
                 onThemeToggle = onThemeToggle,
@@ -329,11 +359,12 @@ private fun ArTopBarNavigationButton(
     title: String,
     icon: ImageVector,
     expanded: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val colors = LocalArColors.current
     Row(
-        modifier = Modifier
+        modifier = modifier
             .clip(RoundedCornerShape(ArDimens.RadiusSm))
             .background(if (expanded) colors.bgHover else colors.bgSubtle)
             .clickable(role = Role.Button, onClick = onClick)
@@ -360,7 +391,6 @@ private fun ArTopBarNavigationButton(
 private fun ArTopBarTools(
     system: ArSettingsSystem?,
     notification: ArTopBarNotification?,
-    expandedStatus: Boolean,
     showThemeShortcut: Boolean,
     themeMode: ArThemeMode,
     onThemeToggle: () -> Unit,
@@ -386,16 +416,10 @@ private fun ArTopBarTools(
                 backgroundColor = colors.amberTint,
             )
         }
-        if (expandedStatus && system != null) {
+        // system == null（如遥控端无 ProcessStats / 拉取失败）时该位置不渲染：
+        // 设置页永远可达（齿轮按钮），降级图标与摘要点击行为重复，无存在价值。
+        if (system != null) {
             ArTopBarSystemSummary(system, onOpenSystem, Modifier.weight(1f, fill = false))
-        } else {
-            ArIconButton(
-                icon = FeatherIcons.Activity,
-                onClick = onOpenSystem,
-                contentDescription = stringResource(Res.string.ar_settings_topbar_system),
-                size = TopBarControlSize,
-                iconSize = TopBarToolIconSize
-            )
         }
         if (showThemeShortcut) {
             ArIconButton(

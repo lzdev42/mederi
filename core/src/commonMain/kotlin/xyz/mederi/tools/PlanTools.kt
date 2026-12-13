@@ -8,7 +8,12 @@ import kotlinx.serialization.Serializable
 import xyz.mederi.domain.model.AgentMode
 import xyz.mederi.domain.model.EventType
 import xyz.mederi.domain.model.MederiEvent
-import xyz.mederi.plan.AcceptanceCase
+import xyz.mederi.plan.BaselineRecord
+import xyz.mederi.plan.CaseKind
+import xyz.mederi.plan.CheckSpec
+import xyz.mederi.plan.ContractCase
+import xyz.mederi.plan.Expected
+import xyz.mederi.plan.validationError
 import xyz.mederi.plan.Decision
 import xyz.mederi.plan.encodeSubtasksWire
 import xyz.mederi.plan.Notebook
@@ -19,9 +24,7 @@ import xyz.mederi.plan.PlanStore
 import xyz.mederi.plan.PlannedChange
 import xyz.mederi.plan.SpecChange
 import xyz.mederi.plan.Subtask
-import xyz.mederi.plan.VerificationSpec
 import xyz.mederi.plan.SubtaskStatus
-import xyz.mederi.plan.VerificationChange
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -29,16 +32,18 @@ import java.util.UUID
 import xyz.mederi.debug.DebugLog
 
 /**
- * write_plan 参数完整 JSON 结构（全字段 + 空值/类型说明，无示例数据）。
+ * write_plan 参数完整 JSON 结构（全字段 + 空值/类型说明）。
  *
  * 挂在 write_plan 工具描述里防「模型不知道格式」（AGENTS.md §5 不兜底原则：解码层不做
  * 错形矫正，错形由 kotlinx 原生 SerializationException 报错回喂模型自纠；能在源头减少
- * 错形的唯一位置是工具描述）。字段较多、嵌套较深，给一份字段穷尽的结构让模型照抄形状。
+ * 错形的唯一位置是工具描述）。字段较多、嵌套较深，给一份字段穷尽的结构让模型照抄形状；
+ * cases / checkCommand / baselines 内嵌取值示例，说明期望形态互斥与引用方式。
  */
 internal val WRITE_PLAN_ARGS_STRUCTURE: String = """
 {
   "planId": "",
-  "revisionReason": "",
+  "kanbanCardId": "req-12345678",
+  "revisionSummary": "",
   "title": "",
   "summary": "",
   "projectContext": "",
@@ -64,6 +69,9 @@ internal val WRITE_PLAN_ARGS_STRUCTURE: String = """
   "architecture": null,
   "researchNotes": "",
   "appendix": null,
+  "baselines": [
+    {"id": "b1", "flow": "Run the collector on a clean checkout", "measured": "42", "capturedAt": "2026-01-01T00:00:00Z", "conditions": "local JDK 21"}
+  ],
   "subtasks": [
     {
       "name": "",
@@ -72,20 +80,17 @@ internal val WRITE_PLAN_ARGS_STRUCTURE: String = """
       "decisions": [
         {"question": "", "choice": "", "rationale": "", "alternatives": []}
       ],
-      "verification": "",
-      "verificationCwd": null,
-      "verificationTimeoutSeconds": null,
-      "verificationExpected": "",
-      "verificationExpectStdoutContains": [],
-      "verificationExpectStdoutNotContains": [],
+      "cases": [
+        {"id": "CASE_1", "kind": "DERIVED", "input": "submit id=m-001 twice", "observationSource": "collector stdout JSON", "detects": "duplicate insertion", "expectedExact": "1", "expectedMin": null, "expectedMax": null, "expectedCriteria": null, "baselineId": null, "manual": false},
+        {"id": "CASE_2", "kind": "BASELINE", "input": "repeat the measured flow", "observationSource": "collector stdout JSON", "detects": "regression beyond baseline", "expectedExact": null, "expectedMin": "41", "expectedMax": "43", "expectedCriteria": null, "baselineId": "b1", "manual": false},
+        {"id": "CASE_3", "kind": "CLARIFIED", "input": "open the rendered page", "observationSource": "collector stdout JSON", "detects": "visual regression", "expectedExact": "stable at 1280px", "expectedMin": null, "expectedMax": null, "expectedCriteria": null, "baselineId": null, "manual": false}
+      ],
+      "checkCommand": "python3 collector.py",
+      "checkCwd": null,
+      "checkTimeoutSeconds": null,
       "dependsOn": [],
       "parallelizable": false,
-      "appendix": null,
-      "acceptanceCases": [
-        {"id": "", "objective": "", "setup": "", "input": "", "steps": "", "observationSource": "", "expected": "", "detects": "", "manual": false}
-      ],
-      "acceptanceFiles": [],
-      "overallAcceptance": false
+      "appendix": null
     }
   ]
 }
@@ -95,9 +100,19 @@ class PlanTools(
     private val sessionId: String,
     private val agentMode: AgentMode,
     private val planStore: PlanStore,
-    private val planApprovalRequester: PlanApprovalRequester,
+    /**
+     * 计划审批请求器。WORKER（助理模式 D3/D6）免审批——AUTONOMOUS 自动批准路径下
+     * [requestApproval] 不可达，故可为 null；APPROVAL 模式下为 null 属装配缺陷，
+     * 到达审批路径时报错而非静默批准。
+     */
+    private val planApprovalRequester: PlanApprovalRequester?,
     private val notebook: Notebook,
-    private val eventBus: MutableSharedFlow<MederiEvent>
+    private val eventBus: MutableSharedFlow<MederiEvent>,
+    /**
+     * 看板卡存在性校验（由 ToolFactory 注入 RequirementManager.getDetail）。默认恒 false：
+     * 没有看板能力的装配不得静默接受绑定。
+     */
+    private val cardExists: suspend (String) -> Boolean = { false },
 ) {
 
     @Serializable
@@ -127,6 +142,46 @@ class PlanTools(
     )
 
     @Serializable
+    data class ContractCaseArg(
+        @LLMDescription("Case ID: starts with a letter, then letters/digits/_/- (max 64). Unique in the plan.")
+        val id: String = "",
+        @LLMDescription("Reference source: DERIVED (from requirements), BASELINE (measured before approval), or CLARIFIED (user-confirmed).")
+        val kind: String = "",
+        @LLMDescription("The concrete input applied to the program for this case (one observable I/O contract).")
+        val input: String = "",
+        @LLMDescription("Where the observation is read from (e.g. a named key in collector stdout JSON, an API response field).")
+        val observationSource: String = "",
+        @LLMDescription("What defect this case detects — the behavior that would be wrong if the expectation fails.")
+        val detects: String = "",
+        @LLMDescription("Expected shape 1/3: exact scalar value. Machine compares strict string equality. Mutually exclusive with expectedMin/expectedMax and expectedCriteria.")
+        val expectedExact: String? = null,
+        @LLMDescription("Expected shape 2/3: inclusive numeric lower bound (string, parseable as Double). Use with expectedMax or alone for one-sided Range. Mutually exclusive with expectedExact and expectedCriteria.")
+        val expectedMin: String? = null,
+        @LLMDescription("Expected shape 2/3: inclusive numeric upper bound (string, parseable as Double). Use with expectedMin or alone for one-sided Range. Mutually exclusive with expectedExact and expectedCriteria.")
+        val expectedMax: String? = null,
+        @LLMDescription("Legacy-only expected shape (human judgment criteria). New plans must use expectedExact or expectedMin/expectedMax; MANUAL cases are retired. Mutually exclusive with the numeric/exact shapes.")
+        val expectedCriteria: String? = null,
+        @LLMDescription("Required when kind=BASELINE: ID of a baseline in the plan-level baselines map. The baseline must be captured before approval.")
+        val baselineId: String? = null,
+        @LLMDescription("Legacy compatibility field for decoding existing plans. Always false for new plans — MANUAL cases are retired; human acceptance lives in kanban review.")
+        val manual: Boolean = false
+    )
+
+    @Serializable
+    data class BaselineRecordArg(
+        @LLMDescription("Baseline ID referenced by BASELINE cases (unique in the plan).")
+        val id: String = "",
+        @LLMDescription("Reproducible measurement flow: how this value was measured on the real system.")
+        val flow: String = "",
+        @LLMDescription("The measured value, as a string.")
+        val measured: String = "",
+        @LLMDescription("When the baseline was captured (ISO-8601 timestamp).")
+        val capturedAt: String = "",
+        @LLMDescription("Optional environment/precondition notes for reproducing the measurement.")
+        val conditions: String = ""
+    )
+
+    @Serializable
     data class SubtaskArg(
         @LLMDescription("Subtask name (concise action-noun). Required.")
         val name: String = "",
@@ -141,48 +196,28 @@ class PlanTools(
         val targetFiles: List<String> = emptyList(),
         @LLMDescription("Design decisions resolved during planning this subtask.")
         val decisions: List<DecisionArg> = emptyList(),
-        @LLMDescription("Verification: a single executable command (ASCII, assert-style). verify_subtask actually runs it; prose is rejected.")
-        val verification: String = "",
-        @LLMDescription("Optional working directory for the verification command (relative to project root). Default = project root.")
-        val verificationCwd: String? = null,
-        @LLMDescription("Optional timeout for the verification command, in seconds. Default = 30.")
-        val verificationTimeoutSeconds: Int? = null,
-        @LLMDescription(
-            "REQUIRED. Expected result in plain words: what the command must output for this subtask to " +
-                "count as passed (e.g. 'pytest reports 3 passed, 0 failed'). Rendered on the approval card " +
-                "so the user can judge whether the verification method itself is right. Use the user's language."
-        )
-        val verificationExpected: String = "",
-        @LLMDescription(
-            "REQUIRED. Literal strings the command's output MUST contain — " +
-                "MACHINE-CHECKED. Exiting 0 is not enough: if any literal here is missing from the real " +
-                "output, verification is mechanically judged FAIL. Pin the actual expectation " +
-                "(e.g. [\"3 passed\", \"BEHAVIOR_CHECK_PASS\"]) so a partially-passing command cannot slip through."
-        )
-        val verificationExpectStdoutContains: List<String> = emptyList(),
-        @LLMDescription(
-            "Optional. Literal strings the command's output MUST NOT contain — MACHINE-CHECKED " +
-                "(e.g. [\"FAILED\", \"Traceback\"])."
-        )
-        val verificationExpectStdoutNotContains: List<String> = emptyList(),
-        @LLMDescription("Indices of subtasks this depends on (0-based). For overallAcceptance=true, this MUST contain every preceding index from 0 to lastIndex-1 (e.g. [0, 1, ..., n-1]; never omit index 0).")
+        @LLMDescription("REQUIRED. I/O contract cases: at least one per subtask. Collector stdout is one JSON object with a scalar value under each case ID; each case compares its observed scalar with its expected shape (Exact / inclusive Range). Case kinds: DERIVED / BASELINE / CLARIFIED.")
+        val cases: List<ContractCaseArg> = emptyList(),
+        @LLMDescription("Required single executable ASCII collector command (no prose/CJK) that emits the case JSON.")
+        val checkCommand: String = "",
+        @LLMDescription("Optional working directory for the check command (relative to project root). Default = project root.")
+        val checkCwd: String? = null,
+        @LLMDescription("Optional timeout for the check command, in seconds. Default = 30.")
+        val checkTimeoutSeconds: Int? = null,
+        @LLMDescription("Indices of subtasks this depends on (0-based).")
         val dependsOn: List<Int> = emptyList(),
         @LLMDescription("Whether this can run in parallel with other subtasks.")
         val parallelizable: Boolean = false,
         @LLMDescription("Optional. Subtask-level technical appendix for reviewers/controllers: current logic, code evidence, root cause, fix preview (pseudo-code or real code), business logic. High information density — no full source dumps, only key code lines + core contradiction + key pseudocode. Leave empty for simple subtasks (new files, mechanical changes). This is the argument version (why), distinct from spec (how).")
         val appendix: String? = null,
-        @LLMDescription("Structured acceptance cases. Collector outputs one JSON object with scalar actual values keyed by case ID. Include setup, concrete input, actual entry point, expected value, evidence source and defect detected. Expected must be an exact scalar string (strict equality observed == expected; no prose comments like 'PASS(...)'; banned literals: PASS, ALL PASS, BUILD SUCCESSFUL).")
-        val acceptanceCases: List<AcceptanceCase> = emptyList(),
-        @LLMDescription("Existing project-relative collector, assertion and fixture files read by the verification command. Inline-only collectors can leave this empty.")
-        val acceptanceFiles: List<String> = emptyList(),
-        @LLMDescription("True for the final task validating the overall outcome through its actual entry point. It depends on every implementation task (dependsOn must strictly contain all indices from 0 to lastIndex-1; never omit 0).")
-        val overallAcceptance: Boolean = false,
     )
 
     @Serializable
     data class WritePlanArgs(
-        @LLMDescription("Optional. Empty = create a new plan. Non-empty = update an existing PENDING_APPROVAL plan in place — only provide fields you want to change, blank/empty fields keep their existing values.")
+        @LLMDescription("Optional. Empty = create a new plan (always a fresh plan id; never touches existing plans). Non-empty = update an existing plan in place — to revise the current plan you MUST pass its planId explicitly; only provide fields you want to change, blank/empty fields keep their existing values.")
         val planId: String = "",
+        @LLMDescription("Bind this plan to a kanban card. The card MUST really exist (checked before writing). When creating a plan for a card this field is REQUIRED. Omit/empty = no binding; in revision mode empty keeps the current binding.")
+        val kanbanCardId: String? = null,
         @LLMDescription("Plan title. Required for new plans.")
         val title: String = "",
         @LLMDescription(
@@ -213,7 +248,7 @@ class PlanTools(
         val approach: String = "",
         @LLMDescription("Optional. What will be different after; omit when folded into the Goal.")
         val expectedOutcome: String = "",
-        @LLMDescription("Optional. Verification approach; rendered as '验证计划（Verification Plan）'. Omit for tasks with no verification needs.")
+        @LLMDescription("Optional. Verification approach, rendered as the plan's verification section. Omit for tasks with no verification needs.")
         val testMethod: String = "",
         @LLMDescription("Optional. What this plan will do; omit when scope is obvious from the Goal.")
         val inScope: List<String> = emptyList(),
@@ -245,11 +280,31 @@ class PlanTools(
         val researchNotes: String = "",
         @LLMDescription("Optional. Plan-level technical context: cross-subtask shared background, plan-level key decisions/changes/data. Omit when there is no cross-subtask content.")
         val appendix: String? = null,
-        @LLMDescription("Subtask list (the skeleton). Required for new plans; in update mode keep empty — subtasks cannot be edited in place, submit a new draft instead. Each subtask must include name, brief intent, targetFiles, and verification. Detailed implementation specs are generated after approval via generate_spec.")
+        @LLMDescription("Subtask list (the skeleton). Required for new plans; in update mode keep empty — subtasks cannot be edited in place, submit a new draft instead. Each subtask must include name, brief intent, targetFiles, at least one I/O contract case, and a checkCommand. Detailed implementation specs are generated after approval via generate_spec.")
         val subtasks: List<SubtaskArg> = emptyList(),
-        @LLMDescription("Required when revising the current approved plan. State why the plan changes. Submit the complete revised plan with planId empty.")
-        val revisionReason: String = "",
+        @LLMDescription("Plan-level baselines captured before approval. Each BASELINE case must reference one existing baseline id; ids must be unique.")
+        val baselines: List<BaselineRecordArg> = emptyList(),
+        @LLMDescription("Required when revising an existing plan (planId supplied): ONE sentence describing what changed. The change list itself is extracted from the plan.md diff by code — do not write it here.")
+        val revisionSummary: String = "",
     )
+
+    /** 卡片关联计划概要：供契约层/UI 转调，不暴露整份 plan.json。 */
+    @Serializable
+    data class PlanCardSummary(
+        val id: String,
+        val title: String,
+        val summary: String,
+        val status: PlanStatus,
+        val version: Int,
+        val createdAt: String,
+    )
+
+    /**
+     * 项目下绑定指定看板卡的计划（一卡多计划，含 plans-done / plans-voided 归档与作废）。
+     * planStore 本身已按项目隔离，[projectId] 仅用于防错调用；不匹配直接抛异常，不返回空列表冒充"无计划"。
+     */
+    fun plansForCard(projectId: String, cardId: String): List<PlanCardSummary> =
+        plansForCard(planStore, projectId, cardId)
 
     @Serializable
     data class GenerateSpecArgs(
@@ -276,7 +331,24 @@ class PlanTools(
                 "State why the old spec was wrong; it is kept in the append-only spec audit trail " +
                 "(the full old spec text is preserved). Omit on first generation."
         )
-        val reason: String = ""
+        val reason: String = "",
+        @LLMDescription("Legacy compatibility field — spec corrections are execution-state writes (no plan revision/archive), so this is neither required nor used. Leave empty.")
+        val revisionSummary: String = ""
+    )
+
+    private fun buildSubtask(index: Int, st: SubtaskArg) = Subtask(
+        index = index,
+        name = st.name,
+        planDetail = st.planDetail,
+        targetFiles = st.targetFiles,
+        decisions = st.decisions.map { Decision(it.question, it.choice, it.rationale, it.alternatives.joinToString("; ")) },
+        cases = st.cases.map(::toContractCase),
+        check = st.checkCommand.takeIf { it.isNotBlank() }?.let {
+            CheckSpec(command = it, cwd = st.checkCwd, timeoutSeconds = st.checkTimeoutSeconds)
+        },
+        dependsOn = st.dependsOn,
+        parallelizable = st.parallelizable,
+        appendix = st.appendix
     )
 
     inner class WritePlanTool : SimpleTool<WritePlanArgs>(
@@ -285,35 +357,29 @@ class PlanTools(
         description = "Software-development workflow only; not for browser, research, office, or document tasks, " +
             "even when temporary scripts are used. Resolve substantive decisions via ask_user first; " +
             "leave openQuestions empty. Submit a plan for the current session. Without planId: " +
-            "submits the complete plan. To revise the current executable plan, include revisionReason. The new version takes effect after approval. With planId: updates the existing " +
-            "plan in place — only provide fields you want to change, blank/empty fields keep their existing " +
-            "values. Only a legacy PENDING_APPROVAL draft can be edited in place. Structured drafts use a " +
-            "fresh ID for each revision. Approval mode waits for the user. Autonomous mode auto-approves each submitted version. " +
+            "submits the complete plan as a NEW plan (a fresh id; existing plans are never touched — " +
+            "to revise the session's active plan you must pass its planId explicitly). With planId: revises the existing plan in place — only provide fields " +
+            "you want to change, blank/empty fields keep their existing values. Every revision requires " +
+            "revisionSummary, increments version, and returns to PENDING_APPROVAL for re-approval. " +
+            "Approval mode waits for the user. When a plan is created for a kanban card, pass " +
+            "kanbanCardId (the card must exist); omit it only for plans not tied to a card. " +
             "Arguments format: " + WRITE_PLAN_ARGS_STRUCTURE
     ) {
         override suspend fun execute(args: WritePlanArgs): String {
-            if (args.planId.isBlank()) validatePlan(args)?.let { return "Error: $it" }
-            val acceptanceError = validateAcceptance(args.subtasks)
-            if (acceptanceError != null) return "Error: $acceptanceError"
-            val pinnedFiles = try {
-                args.subtasks.map { st -> planStore.pinAcceptanceFiles(st.acceptanceFiles) }
-            } catch (failure: IllegalArgumentException) {
-                return "Error: ${failure.message}"
-            } catch (failure: java.io.IOException) {
-                return "Error: could not read acceptance files: ${failure.message}"
+            // 绑定卡片必须真实存在；缺看板能力时默认校验恒 false，绝不静默接受假绑定。
+            val cardId = args.kanbanCardId?.trim()?.takeIf { it.isNotEmpty() }
+            if (cardId != null && !cardExists(cardId)) {
+                return "Error: kanban card not found: $cardId"
             }
+            if (args.planId.isBlank()) validatePlan(args)?.let { return "Error: $it" }
             // ===== UPDATE MODE =====
             if (args.planId.isNotBlank()) {
                 val existing = planStore.load(args.planId)
                     ?: return "Error: Plan not found: ${args.planId}"
-                if (existing.sessionId != sessionId || existing.status != PlanStatus.PENDING_APPROVAL)
-                    return "Error: Cannot update plan — status is ${existing.status}. " +
-                        "Only PENDING_APPROVAL plans can be updated. " +
-                        "To revise an approved plan, submit the complete plan with planId empty and include revisionReason. " +
-                        "Spec corrections: use generate_spec with reason= (append-only)."
-
-                if (existing.subtasks.any { it.acceptanceCases.isNotEmpty() } || args.subtasks.isNotEmpty())
-                    return "Error: submit a new draft with a new plan ID so the approval refers to the exact version."
+                if (existing.sessionId != sessionId || existing.isTerminal)
+                    return "Error: Cannot revise plan — status is ${existing.status}."
+                if (args.revisionSummary.isBlank())
+                    return "Error: revisionSummary is required — one sentence describing what changed."
                 if (args.changes.isNotEmpty()) {
                     val changeErrors = validateChanges(args.changes)
                     if (changeErrors.isNotEmpty())
@@ -324,6 +390,7 @@ class PlanTools(
                 // 应用非空字段，blank/empty = 保持原值
                 val updated = existing.copy(
                     agentMode = agentMode,
+                    kanbanCardId = cardId ?: existing.kanbanCardId,
                     title = args.title.takeIf { it.isNotBlank() } ?: existing.title,
                     summary = args.summary.takeIf { it.isNotBlank() } ?: existing.summary,
                     projectContext = if (args.projectContext.isNotBlank() && args.projectContext.equals("GREENFIELD", ignoreCase = true))
@@ -345,22 +412,33 @@ class PlanTools(
                     successCriteria = args.successCriteria.takeIf { it.isNotEmpty() } ?: existing.successCriteria,
                     architecture = args.architecture ?: existing.architecture,
                     researchNotes = args.researchNotes.takeIf { it.isNotBlank() } ?: existing.researchNotes,
-                    appendix = args.appendix ?: existing.appendix
+                    appendix = args.appendix ?: existing.appendix,
+                    subtasks = args.subtasks.takeIf { it.isNotEmpty() }?.mapIndexed(::buildSubtask)
+                        ?: existing.subtasks,
+                    baselines = args.baselines.takeIf { it.isNotEmpty() }
+                        ?.let { records -> toBaselines(args.copy(baselines = records)) } ?: existing.baselines
                 )
 
-                val saved = planStore.updatePlan(existing.id) { if (it == existing) updated else null }
-                    ?: return "Error: the pending draft changed or was superseded. Load the current version before retrying."
+                val submitted = try {
+                    planStore.submitDraft(updated, args.revisionSummary)
+                } catch (failure: IllegalArgumentException) {
+                    return "Error: ${failure.message}"
+                } ?: return "Error: could not persist the revision. Load the current version before retrying."
+                val saved = submitted.plan
                 val planPath = planStore.getPlanAbsolutePath(saved.id)
                     ?: return "Error: plan was updated but plan.md could not be read."
-                if (agentMode == AgentMode.AUTONOMOUS) {
-                    val activated = planStore.approveDraft(saved)
-                        ?: return "Error: the pending draft changed or was superseded. Load the current version before retrying."
-                    emitVoidedPlans(eventBus, sessionId, activated.voidedPlanIds)
-                    notebook.append("## ${Instant.now()} — Plan updated (auto-approved): ${saved.title}")
-                    emitPlanProgress(activated.plan, "approved")
-                    return executionGuidance(activated.plan, "Plan updated and auto-approved.")
+                emitVoidedPlans(eventBus, sessionId, submitted.voidedPlanIds)
+
+                // APPROVAL 模式：正文修订须用户重批（submitDraft 已回退 PENDING_APPROVAL）。
+                // AUTONOMOUS 下 submitDraft 已直批为 APPROVED——此时若仍请求批准，会发出一个永远
+                // 无法 resolve 的请求（approveDraft 只接受 PENDING_APPROVAL 草案），工具永久挂起、
+                // turn 无法结束，会话卡死于「等待执行」（事故：会话 sess_c30c9591 显式修订）。
+                if (saved.status == PlanStatus.PENDING_APPROVAL) {
+                    return requestApproval(saved, planPath, updated = true)
                 }
-                return requestApproval(saved, planPath, updated = true)
+                notebook.append("## ${Instant.now()} — Plan revised (auto-approved): ${saved.title}")
+                emitPlanProgress(saved, "approved")
+                return executionGuidance(saved, "Plan updated and auto-approved.")
             }
 
             val now = Instant.now().atZone(ZoneOffset.UTC)
@@ -368,6 +446,8 @@ class PlanTools(
 
             val draft = Plan(
                 id = "plan_${UUID.randomUUID().toString().take(8)}",
+                projectId = planStore.projectId,
+                kanbanCardId = cardId,
                 title = args.title,
                 summary = args.summary,
                 projectContext = if (args.projectContext.equals("GREENFIELD", ignoreCase = true))
@@ -392,40 +472,18 @@ class PlanTools(
                 architecture = args.architecture,
                 researchNotes = args.researchNotes,
                 appendix = args.appendix,
-                subtasks = args.subtasks.mapIndexed { i, st ->
-                    Subtask(
-                        index = i,
-                        name = st.name,
-                        planDetail = st.planDetail,
-                        targetFiles = st.targetFiles,
-                        decisions = st.decisions.map { Decision(it.question, it.choice, it.rationale, it.alternatives.joinToString("; ")) },
-                        verification = VerificationSpec(
-                            command = st.verification,
-                            cwd = st.verificationCwd,
-                            timeoutSeconds = st.verificationTimeoutSeconds,
-                            expected = st.verificationExpected,
-                            expectStdoutContains = st.verificationExpectStdoutContains,
-                            expectStdoutNotContains = st.verificationExpectStdoutNotContains,
-                        ),
-                        dependsOn = st.dependsOn,
-                        parallelizable = st.parallelizable,
-                        appendix = st.appendix,
-                        acceptanceCases = st.acceptanceCases,
-                        acceptanceFiles = pinnedFiles[i],
-                        overallAcceptance = st.overallAcceptance
-                    )
-                },
+                baselines = toBaselines(args),
+                subtasks = args.subtasks.mapIndexed(::buildSubtask),
                 createdAt = timestamp,
                 agentMode = agentMode,
-                revisionReason = args.revisionReason.takeIf { it.isNotBlank() },
             )
 
             val submitted = try {
-                planStore.submitDraft(draft)
+                planStore.submitDraft(draft, args.revisionSummary)
             } catch (failure: IllegalArgumentException) {
                 return "Error: ${failure.message}"
             }
-                ?: return "Error: could not persist the plan or its declared verification files changed. Check the plan directory and verification files before retrying."
+            ?: return "Error: could not persist the plan. Check the plan directory before retrying."
             val plan = submitted.plan
             emitVoidedPlans(eventBus, sessionId, submitted.voidedPlanIds)
             DebugLog.data(
@@ -440,64 +498,72 @@ class PlanTools(
             return executionGuidance(plan, "Plan created and auto-approved.")
         }
 
-        private suspend fun requestApproval(plan: Plan, path: String, updated: Boolean = false): String {
-            var activation: PlanStore.PlanLifecycleChange? = null
-            val result = planApprovalRequester.request(
-                planId = plan.id,
-                planPath = path,
-                title = plan.title,
-                summary = plan.summary,
-                subtaskCount = plan.subtasks.size,
-                subtasksJson = encodeSubtasksWire(plan.subtasks),
-                replacesPlanId = plan.replacesPlanId,
-            ) {
-                val approved = planStore.approveDraft(plan)
-                activation = approved
-                approved != null
-            }
-            if (result.superseded) return "Plan superseded by a newer plan request."
-            if (!result.approved) {
-                return "Plan remains PENDING_APPROVAL. Respond to the user's latest message. " +
-                    "Do not retry write_plan now or ask why the draft was not approved."
-            }
-            val approved = checkNotNull(activation)
-            emitVoidedPlans(eventBus, sessionId, approved.voidedPlanIds)
-            notebook.append("## ${Instant.now()} — Plan approved: ${plan.title}")
-            emitPlanProgress(approved.plan, "approved")
-            return executionGuidance(approved.plan, if (updated) "Plan updated and approved." else "Plan approved.")
-        }
+    }
 
-        private fun executionGuidance(plan: Plan, status: String) = buildString {
-            append("$status Plan ID: ${plan.id}. ")
-            if (plan.revisionReason != null) {
-                append("This is the current approved revision. Read its plan.md before execution: ")
-                append("${planStore.getPlanRelativePath(plan.id)}. ")
-            }
-            append("Use subagent(SPAWN, planId=..., subtaskIndex=...) to execute subtasks.")
+    /**
+     * 计划审批请求（write_plan / converge_plan / generate_spec 修正共用）：
+     * APPROVAL 模式走 requester 等用户；AUTONOMOUS 模式修订已在 submitDraft 直批为 APPROVED，不会走到这里。
+     */
+    private suspend fun requestApproval(plan: Plan, path: String, updated: Boolean = false): String {
+        val requester = planApprovalRequester
+            ?: return "Error: plan approval is not available in this session (autonomous context has no user approval step). " +
+                "This state is unexpected — the plan stays PENDING_APPROVAL."
+        var activation: PlanStore.PlanLifecycleChange? = null
+        val result = requester.request(
+            planId = plan.id,
+            planPath = path,
+            title = plan.title,
+            summary = plan.summary,
+            subtaskCount = plan.subtasks.size,
+            subtasksJson = encodeSubtasksWire(plan.subtasks),
+            version = plan.version,
+        ) {
+            val approved = planStore.approveDraft(plan)
+            activation = approved
+            approved != null
         }
+        if (result.superseded) return "Plan superseded by a newer plan request."
+        if (result.failed) {
+            return "Error: approval could not be committed — the plan changed since the request (new version pending). " +
+                "Load the current version before retrying."
+        }
+        if (!result.approved) {
+            return "Plan remains PENDING_APPROVAL. Respond to the user's latest message. " +
+                "Do not retry write_plan now or ask why the draft was not approved."
+        }
+        val approved = checkNotNull(activation)
+        emitVoidedPlans(eventBus, sessionId, approved.voidedPlanIds)
+        notebook.append("## ${Instant.now()} — Plan approved: ${plan.title}")
+        emitPlanProgress(approved.plan, "approved")
+        return executionGuidance(approved.plan, if (updated) "Plan updated and approved." else "Plan approved.")
+    }
 
-        /**
-         * PLAN_PROGRESS 事件：驱动 UI planApprovals 投影表。
-         * 四类发射点（create/spawn/verify/converge）经由本函数统一发出，不发各自手拼 payload。
-         */
-        private suspend fun emitPlanProgress(plan: Plan, action: String) {
-            val subtasksJson = encodeSubtasksWire(plan.subtasks)
-            eventBus.emit(MederiEvent(
-                type = EventType.PLAN_PROGRESS,
-                sessionId = sessionId,
-                payload = mapOf(
-                    "planId" to plan.id,
-                    "action" to action,
-                    "subtasks" to subtasksJson
-                ) + if (action == "created") buildMap {
-                    put("title", plan.title)
-                    put("summary", plan.summary)
-                    put("planPath", planStore.getPlanAbsolutePath(plan.id).orEmpty())
-                    plan.replacesPlanId?.let { put("replacesPlanId", it) }
-                } else emptyMap(),
-                timestamp = Instant.now().toString()
-            ))
-        }
+    private fun executionGuidance(plan: Plan, status: String) = buildString {
+        append("$status Plan ID: ${plan.id}. ")
+        append("Use subagent(SPAWN, planId=..., subtaskIndex=...) to execute subtasks.")
+    }
+
+    /**
+     * PLAN_PROGRESS 事件：驱动 UI planApprovals 投影表。
+     * 四类发射点（create/spawn/verify/converge）经由本函数统一发出，不发各自手拼 payload。
+     */
+    private suspend fun emitPlanProgress(plan: Plan, action: String) {
+        val subtasksJson = encodeSubtasksWire(plan.subtasks)
+        eventBus.emit(MederiEvent(
+            type = EventType.PLAN_PROGRESS,
+            sessionId = sessionId,
+            payload = mapOf(
+                "planId" to plan.id,
+                "action" to action,
+                "subtasks" to subtasksJson,
+                "version" to plan.version.toString(),
+            ) + if (action == "created") buildMap {
+                put("title", plan.title)
+                put("summary", plan.summary)
+                put("planPath", planStore.getPlanAbsolutePath(plan.id).orEmpty())
+            } else emptyMap(),
+            timestamp = Instant.now().toString()
+        ))
     }
 
     @Serializable
@@ -505,49 +571,47 @@ class PlanTools(
         @LLMDescription("Plan ID to converge.")
         val planId: String,
         @LLMDescription("Remediation subtasks to append. Same structure as write_plan subtasks.")
-        val remediationSubtasks: List<SubtaskArg>
+        val remediationSubtasks: List<SubtaskArg>,
+        @LLMDescription("REQUIRED: ONE sentence describing why these remediation subtasks are appended. The change list is extracted from the plan.md diff by code — do not write it here.")
+        val revisionSummary: String = ""
     )
 
     inner class ConvergePlanTool : SimpleTool<ConvergePlanArgs>(
         argsType = typeToken<ConvergePlanArgs>(),
         name = ToolName.CONVERGE_PLAN.value,
         description = "When verify_subtask reports PARTIAL or FAIL, append remediation subtasks to the plan. " +
-            "Append-only: never rewrites or renumbers existing subtasks."
+            "Append-only: never rewrites or renumbers existing subtasks. " +
+            "Requires revisionSummary; the revision increments the plan version and returns it to PENDING_APPROVAL."
     ) {
         override suspend fun execute(args: ConvergePlanArgs): String {
             val plan = planStore.load(args.planId)
                 ?: return "Error: Plan not found: ${args.planId}"
-            if (plan.sessionId != sessionId || plan.subtasks.any { it.acceptanceCases.isNotEmpty() })
-                return "Error: approved scope is fixed. Repair and retry with the same cases, or submit a replacement for approval."
+            // converge 对新旧格式计划均开放（2026-12-09 用户方向：计划可修改，补救回路是设计内路径；
+            // Phase 2 将为所有计划编辑补正式修订记录）。仅会话归属不符才拒绝。
+            if (plan.sessionId != sessionId)
+                return "Error: this plan does not belong to the current session."
             if (args.remediationSubtasks.isEmpty())
                 return "Error: Must provide at least one remediation subtask."
+            if (args.revisionSummary.isBlank())
+                return "Error: revisionSummary is required — one sentence describing this remediation."
 
             val nextIndex = plan.subtasks.size
             val newSubtasks = args.remediationSubtasks.mapIndexed { i, st ->
-                Subtask(
-                    index = nextIndex + i,
-                    name = st.name,
-                    planDetail = st.planDetail,
-                    targetFiles = st.targetFiles,
-                    decisions = st.decisions.map { Decision(it.question, it.choice, it.rationale, it.alternatives.joinToString("; ")) },
-                    verification = VerificationSpec(
-                        command = st.verification,
-                        cwd = st.verificationCwd,
-                        timeoutSeconds = st.verificationTimeoutSeconds,
-                        expected = st.verificationExpected,
-                        expectStdoutContains = st.verificationExpectStdoutContains,
-                        expectStdoutNotContains = st.verificationExpectStdoutNotContains,
-                    ),
-                    dependsOn = st.dependsOn,
-                    parallelizable = st.parallelizable,
-                    appendix = st.appendix
-                )
+                buildSubtask(nextIndex + i, st)
             }
 
-            // 原子 RMW（AGENTS.md §5.5）：converge 与并行工具调度共存时，裸 load→copy→save 会覆盖他人写入
-            val updatedPlan = planStore.updatePlan(args.planId) { p ->
-                p.copy(subtasks = p.subtasks + newSubtasks)
-            } ?: return "Error: Plan not found: ${args.planId}"
+            // 与 write_plan 同一修订写入链：同 ID 原地、指纹变化则 version+1 + 修订档 + 重批。
+            val submitted = try {
+                planStore.submitDraft(plan.copy(subtasks = plan.subtasks + newSubtasks), args.revisionSummary)
+            } catch (failure: IllegalArgumentException) {
+                return "Error: ${failure.message}"
+            } ?: return "Error: could not persist the revision. Load the current version before retrying."
+            val updatedPlan = submitted.plan
+
+            // APPROVAL 模式：补救追加=正文修订，须用户重批（与 write_plan 修订同一审批口径）。
+            if (updatedPlan.status == PlanStatus.PENDING_APPROVAL) {
+                return requestApproval(updatedPlan, submitted.path, updated = true)
+            }
 
             val passed = updatedPlan.subtasks.count { it.status == SubtaskStatus.COMPLETED }
             val failed = updatedPlan.subtasks.count { it.status == SubtaskStatus.FAILED }
@@ -594,6 +658,11 @@ class PlanTools(
     /**
      * generate_spec：计划批准后，为单个子任务派生可执行 Spec。
      *
+     * 语义定稿（2026-12-11）：spec 是批准计划之后才生成的执行依据（给子代理看的 HOW），
+     * 不是给人审批的对象、不属于计划正文。修正 spec = 纯执行态写入，只追加审计留痕
+     * （specChanges 完整保存新旧 spec + reason），永不翻版本、永不落修订档、永不触发计划重批。
+     * 只有契约（cases/checkCommand）变更才必须 write_plan 重批。
+     *
      * 分层语义（docs/sandbox-plan.md / AGENTS.md §5.5）：
      * - Plan（批准前）= WHAT：意图级骨架，用户审的是这个
      * - Spec（批准后）= HOW：对照真实代码写函数签名/数据结构/边界情况——
@@ -610,6 +679,10 @@ class PlanTools(
             "optional subagent — and re-call it (with reason=) to CORRECT the spec whenever verification shows " +
             "the spec itself is wrong. Corrections are append-only: the full old spec text is preserved " +
             "in the audit trail (specChanges). The spec is stored per (planId, subtaskIndex); " +
+            "make the spec reference this subtask's contract case IDs and the same test class as its " +
+            "checkCommand — misaligned specs (e.g. a spec written for a different subtaskIndex) are rejected. " +
+            "Corrections return the prior revision log (why each earlier revision happened) — read it before " +
+            "deciding, and never revert an earlier correction without stating why in reason=. " +
             "subagent(SPAWN) will execute exactly this spec. The executor does NOT guess — the spec is " +
             "its sole source of implementation requirements. Include an applicable build/compile check, " +
             "or explain why compilation is inapplicable and specify a non-test check. " +
@@ -634,32 +707,57 @@ class PlanTools(
                     "not generating it. Pass reason=<why the old spec was wrong>. " +
                     "The old spec text is preserved in the append-only audit trail (specChanges)."
 
+            // 对齐门禁（写入前）：spec 必须引用本子任务的契约 case ID（词边界，避免子串误命中），
+            // 且 checkCommand 里 --tests '<类名>' 的类名必须在 spec 中原样出现。caseIds 为空的
+            // legacy 子任务跳过 case 校验，只校验 --tests 类名。守住 spec 不被错配到别的子任务。
+            val caseIds = st.cases.map { it.id }
+            val expectedTestClass = st.check?.command?.let { command ->
+                Regex("--tests\\s+['\"]?([A-Za-z0-9_.$]+)").find(command)?.groupValues?.get(1)
+            }
+            val caseAligned = caseIds.isEmpty() ||
+                caseIds.any { id -> Regex("\\b${Regex.escape(id)}\\b").containsMatchIn(args.spec) }
+            val testClassAligned = expectedTestClass == null || args.spec.contains(expectedTestClass)
+            if (!caseAligned || !testClassAligned) {
+                val details = buildList {
+                    if (caseIds.isNotEmpty()) add("case IDs: ${caseIds.joinToString(", ")}")
+                    if (expectedTestClass != null) add("check command expects $expectedTestClass")
+                }.joinToString("; ")
+                return "Error: spec content does not align with subtask ${args.subtaskIndex} \"${st.name}\" " +
+                    "contract ($details). Did you assign the spec to the wrong subtaskIndex?"
+            }
+
             // Spec 生效值写 Subtask.spec（spawn_agent 读取的真理源）；brief（planDetail）保留不动，
             // 用户批准时看到的内容永不失真。修正 = 追加一条 SpecChange（含完整旧 spec）+ 更新生效值，
-            // 不是覆盖销毁（严格 append-only）。
+            // 不是覆盖销毁（严格 append-only），也不是计划正文修订：不递增版本、不落修订档、不重批。
             // 用 updatePlan 原子写入：工具支持并行调度，同消息多次 generate_spec 时
             // 裸 load→copy→save 会互相覆盖（后写把前写的 spec 恢复成旧值）。
+            fun revisedSpecs(p: Plan): Plan = p.copy(
+                status = if (p.status == PlanStatus.APPROVED) PlanStatus.IN_PROGRESS else p.status,
+                subtasks = p.subtasks.map { s ->
+                    if (s.index == args.subtaskIndex) s.copy(
+                        status = if (s.status == SubtaskStatus.PENDING) SubtaskStatus.IN_PROGRESS else s.status,
+                        spec = args.spec,
+                        specChanges = s.specChanges + SpecChange(
+                            oldSpec = s.spec,
+                            newSpec = args.spec,
+                            reason = args.reason,
+                            timestamp = Instant.now().toString()
+                        )
+                    ) else s
+                }
+            )
             val updated = planStore.updatePlan(args.planId) { p ->
                 val current = p.subtasks.getOrNull(args.subtaskIndex) ?: return@updatePlan null
                 if (p.sessionId != sessionId || p.isTerminal || p.status == PlanStatus.PENDING_APPROVAL ||
-                    current.status == SubtaskStatus.COMPLETED || (current.spec != st.spec && args.reason.isBlank()))
+                    current.status == SubtaskStatus.COMPLETED)
                     return@updatePlan null
-                p.copy(
-                    status = if (p.status == PlanStatus.APPROVED) PlanStatus.IN_PROGRESS else p.status,
-                    subtasks = p.subtasks.map { s ->
-                        if (s.index == args.subtaskIndex) s.copy(
-                            status = if (s.status == SubtaskStatus.PENDING) SubtaskStatus.IN_PROGRESS else s.status,
-                            spec = args.spec,
-                            specChanges = s.specChanges + SpecChange(
-                                oldSpec = s.spec,
-                                newSpec = args.spec,
-                                reason = args.reason,
-                                timestamp = Instant.now().toString()
-                            )
-                        ) else s
-                    }
-                )
-            } ?: return "Error: Plan not found: ${args.planId}"
+                if (isCorrection) {
+                    // 修正：既有 spec 非空且 reason 已校验；首次生成：spec 必须为空。
+                    if (current.spec.isNullOrBlank() || args.reason.isBlank()) return@updatePlan null
+                } else if (!current.spec.isNullOrBlank()) return@updatePlan null
+                revisedSpecs(p)
+            } ?: return "Error: could not persist the spec — the plan may have changed concurrently or is no longer eligible."
+
             notebook.append(
                 "## ${Instant.now()} — Spec generated: Subtask ${args.subtaskIndex} (${st.name})\n"
             )
@@ -675,53 +773,28 @@ class PlanTools(
                 ),
                 timestamp = Instant.now().toString()
             ))
-            return "Spec saved for Subtask ${args.subtaskIndex} (${st.name}). " +
-                "Execute it directly or optionally delegate with planId=${args.planId}, " +
-                "subtaskIndex=${args.subtaskIndex}; choose based on total cost and context value. Then verify_subtask."
-        }
-    }
-
-    /**
-     * 计划校验（聚合报错）：一次列出全部问题，模型一轮补齐所有缺失项。
-     * 逐条报错的台阶实测爬不完（弱模型 6+ 轮都到不了底），聚合后一轮收敛。
-     */
-    private fun validateAcceptance(subtasks: List<SubtaskArg>): String? {
-        if (subtasks.isEmpty()) return null // Partial updates may keep the existing task list.
-        val caseErrors = mutableListOf<String>()
-        subtasks.forEachIndexed { i, task ->
-            val label = "Task $i (${task.name.ifBlank { "<unnamed>" }})"
-            if (task.acceptanceCases.isEmpty()) {
-                caseErrors.add("$label: acceptanceCases is empty — needs at least one concrete acceptance case.")
-            } else {
-                task.acceptanceCases.forEach { case ->
-                    case.validationError()?.let { err ->
-                        caseErrors.add("$label - $err")
+            // 修正时把既有修订日志回给发起修正的 AI：spec 修订日志的真正受众是 AI 自己——
+            // 防止上下文压缩后遗忘「为什么改过」而形成 A→B→A 的循环修订。日志与 plan/看板
+            // 修订同构：AI 写 reason（为什么改）+ 机制自动留存完整新旧 spec（append-only）。
+            val revisionLog = if (isCorrection && st.specChanges.isNotEmpty()) {
+                buildString {
+                    appendLine()
+                    appendLine(
+                        "Spec revision log for subtask ${args.subtaskIndex} " +
+                            "(older revisions stay in the append-only audit trail; do not re-introduce a reverted approach without stating why):"
+                    )
+                    st.specChanges.forEachIndexed { index, change ->
+                        val reason = change.reason.replace('\r', ' ').replace('\n', ' ').trim()
+                            .ifBlank { if (change.oldSpec == null) "(initial generation)" else "(no reason recorded)" }
+                        appendLine("- #${index + 1} ${change.timestamp}: $reason")
                     }
                 }
-            }
+            } else ""
+            return "Spec saved for Subtask ${args.subtaskIndex} (${st.name}). " +
+                "Execute it directly or optionally delegate with planId=${args.planId}, " +
+                "subtaskIndex=${args.subtaskIndex}; choose based on total cost and context value. Then verify_subtask." +
+                revisionLog
         }
-        if (caseErrors.isNotEmpty()) {
-            return "Acceptance cases validation failed:\n" + caseErrors.joinToString("\n")
-        }
-        if (subtasks.any { task -> task.acceptanceCases.any { it.manual } &&
-                (task.acceptanceCases.any { !it.manual } || task.verification.isNotBlank() || task.acceptanceFiles.isNotEmpty()) })
-            return "Put manual cases in a dedicated task with no collector command or collector files."
-        val cases = subtasks.flatMap { it.acceptanceCases }
-        if (cases.map { it.id }.distinct().size != cases.size) return "Acceptance case IDs must be unique in the plan."
-        val overall = subtasks.withIndex().filter { it.value.overallAcceptance }
-        if (overall.isEmpty()) {
-            return "Missing overall acceptance task: the final task (index ${subtasks.lastIndex}) must set overallAcceptance=true."
-        }
-        if (overall.size != 1 || overall.single().index != subtasks.lastIndex) {
-            return "The final task (index ${subtasks.lastIndex}) must be the only overall acceptance task (got overallAcceptance on indices ${overall.map { it.index }})."
-        }
-        val expectedDeps = (0 until subtasks.lastIndex).toSet()
-        val actualDeps = overall.single().value.dependsOn.toSet()
-        val missingDeps = expectedDeps - actualDeps
-        if (missingDeps.isNotEmpty()) {
-            return "The final task must depend on every preceding task. Missing dependencies: ${missingDeps.sorted()}."
-        }
-        return null
     }
 
     /**
@@ -755,6 +828,10 @@ class PlanTools(
         return errors
     }
 
+    /**
+     * 计划校验（聚合报错）：一次列出全部问题，模型一轮补齐所有缺失项。
+     * 旧的双体系校验（validateAcceptance）已合并进本函数，规则 1/3/4 已删除。
+     */
     private fun validatePlan(args: WritePlanArgs): String? {
         val errors = mutableListOf<String>()
         if (args.subtasks.isEmpty())
@@ -778,28 +855,18 @@ class PlanTools(
         errors.addAll(validateChanges(args.changes))
         if (args.title.isBlank())
             errors.add("Title is required — name what will change and to what end.")
+        errors.addAll(validateBaselines(args.baselines))
+        val baselineIds = args.baselines.map { it.id }.toSet()
+        val allCaseIds = args.subtasks.flatMap { it.cases.map { case -> case.id } }
+        allCaseIds.groupingBy { it }.eachCount().filter { it.value > 1 }.keys.forEach { id ->
+            errors.add("Contract case ID '$id' must be unique in the plan.")
+        }
         args.subtasks.forEachIndexed { i, st ->
             if (st.name.isBlank())
                 errors.add("Subtask $i: name is required (concise action-noun).")
-            if (st.verification.isBlank() && st.acceptanceCases.none { it.manual })
-                errors.add("Subtask $i (${st.name}): verification is required.")
-            val hasCJK = st.verification.any { it.code in 0x4E00..0x9FFF }
-            if (hasCJK)
-                errors.add(
-                    "Subtask $i (${st.name}): verification 必须是单条可执行命令（ASCII），不能是散文描述。" +
-                        "示例：`python3 -c 'assert 1+1==2'`。"
-                )
-            if (st.verificationExpected.isBlank() && st.acceptanceCases.isEmpty())
-                errors.add(
-                    "Subtask $i (${st.name}): verificationExpected is required — state in plain words what the " +
-                        "command must output for this subtask to count as passed (e.g. '3 passed, 0 failed'). " +
-                        "It is rendered on the approval card so the user can judge whether the verification " +
-                        "method itself is right."
-                )
-            if (st.targetFiles.isEmpty() && !st.overallAcceptance && st.acceptanceCases.none { it.manual })
+            errors.addAll(validateSubtaskCases(i, st, baselineIds))
+            if (st.targetFiles.isEmpty())
                 errors.add("Subtask $i (${st.name}): targetFiles required (which files will be changed?).")
-            // 规则 1：每个子任务的验证必须钉至少 1 个期望 stdout 字面量（裸 exit-code 验证抓不到"活没干成"）
-            if (st.acceptanceCases.isEmpty()) checkLiteralRequired(st)?.let { errors.add("Subtask $i (${st.name}): $it") }
             for (dep in st.dependsOn) {
                 if (dep >= args.subtasks.size || dep < 0)
                     errors.add("Subtask $i (${st.name}): dependsOn $dep out of range (0..${args.subtasks.size - 1}).")
@@ -820,112 +887,36 @@ class PlanTools(
                     )
             }
         }
-        // 规则 4：两个 parallelizable 子任务若共享 gradle 模块，其验证编译会竞争——同批并行 spawn 直接拒绝
-        errors.addAll(checkParallelizableModuleOverlap(args.subtasks))
         if (errors.isEmpty()) return null
         return "Plan validation failed — fix ALL of the following items, then retry write_plan once with the complete arguments:\n" +
             errors.mapIndexed { i, e -> "${i + 1}. $e" }.joinToString("\n")
     }
-    @Serializable
-    data class UpdateVerificationArgs(
-        @LLMDescription("Plan ID.")
-        val planId: String,
-        @LLMDescription("Subtask index (0-based) to amend.")
-        val subtaskIndex: Int,
-        @LLMDescription("New verification command: single executable command (ASCII, assert-style). Prose is rejected.")
-        val command: String = "",
-        @LLMDescription("Optional: working directory for the verification command (relative to project root).")
-        val cwd: String? = null,
-        @LLMDescription("Optional: timeout seconds. Default 30.")
-        val timeoutSeconds: Int? = null,
-        @LLMDescription("Optional. New expected result in plain words. Omit to KEEP the existing one.")
-        val expected: String? = null,
-        @LLMDescription("Optional. New machine-checked literals the output MUST contain. Omit to KEEP the existing list.")
-        val expectStdoutContains: List<String>? = null,
-        @LLMDescription("Optional. New machine-checked literals the output MUST NOT contain. Omit to KEEP the existing list.")
-        val expectStdoutNotContains: List<String>? = null,
-        @LLMDescription("Required: why the verification contract is being changed (e.g. 'old command counted comments as false-positives'). Human-readable reason for the append-only audit trail.")
-        val reason: String = "",
-    )
-
-    inner class UpdateVerificationTool : SimpleTool<UpdateVerificationArgs>(
-        argsType = typeToken<UpdateVerificationArgs>(),
-        name = ToolName.UPDATE_VERIFY.value,
-        description = "Amend a legacy unapproved draft's verification contract. Approved plans and structured " +
-            "drafts require a replacement through write_plan. The full legacy contract history is retained."
-    ) {
-        override suspend fun execute(args: UpdateVerificationArgs): String {
-            if (args.command.isBlank()) return "Error: command must not be blank."
-            val hasCJK = args.command.any { it.code in 0x4E00..0x9FFF }
-            if (hasCJK) return "Error: command 必须是单条可执行命令（ASCII），不能是散文描述。"
-            if (args.reason.isBlank()) return "Error: reason must not be blank — the audit trail requires a human-readable explanation of why the contract is being changed."
-            var oldSpec: VerificationSpec? = null
-            var downgradeRejected = false
-            val updated = planStore.updatePlan(args.planId) { p ->
-                val st = p.subtasks.getOrNull(args.subtaskIndex) ?: return@updatePlan null
-                if (p.sessionId != sessionId || p.status != PlanStatus.PENDING_APPROVAL ||
-                    st.acceptanceCases.isNotEmpty() || st.status == SubtaskStatus.COMPLETED) return@updatePlan null
-                oldSpec = st.verification
-                // null = 保留原值：避免"只想改命令"却把既有预期静默清空（数据零销毁原则）
-                val newSpec = VerificationSpec(
-                    command = args.command,
-                    cwd = args.cwd,
-                    timeoutSeconds = args.timeoutSeconds,
-                    expected = args.expected ?: st.verification.expected,
-                    expectStdoutContains = args.expectStdoutContains ?: st.verification.expectStdoutContains,
-                    expectStdoutNotContains = args.expectStdoutNotContains ?: st.verification.expectStdoutNotContains,
-                )
-                // 规则 3 降级检测（引用的是修订前旧契约 st.verification）：
-                // 丢命令段 / 减字面量 且 reason 无决策变更关键词 → 拒写（append-only 审计不受影响）
-                if (isVerificationDowngrade(st.verification, newSpec) && !reasonIndicatesDecisionChange(args.reason)) {
-                    downgradeRejected = true
-                    return@updatePlan null
-                }
-                val change = VerificationChange(
-                    oldSpec = st.verification,
-                    newSpec = newSpec,
-                    reason = args.reason,
-                    timestamp = java.time.Instant.now().toString()
-                )
-                p.copy(subtasks = p.subtasks.map { s ->
-                    if (s.index == args.subtaskIndex) s.copy(
-                        verification = newSpec,
-                        verificationChanges = s.verificationChanges + change
-                    ) else s
-                })
-            }
-            if (downgradeRejected)
-                return "Error: verification DOWNGRADE rejected — the new contract drops a command clause " +
-                    "(./gradlew/assert/test) or reduces expectStdoutContains count without a decision-change " +
-                    "justification. Either re-run the original verification when the module is stable " +
-                    "(do NOT drop checks to clear a false-fail), or fully restate the contract for a genuinely " +
-                    "changed task disposition (and state that in reason with a 'decision/disposition/restated/" +
-                    "changed' keyword)."
-            if (updated == null)
-                return "Error: Plan not found, or subtask ${args.subtaskIndex} missing/COMPLETED or locked (submit a new plan revision for approval)."
-            eventBus.emit(MederiEvent(
-                type = EventType.PLAN_PROGRESS,
-                sessionId = sessionId,
-                payload = mapOf(
-                    "planId" to args.planId,
-                    "action" to "verification-updated",
-                    "subtaskIndex" to args.subtaskIndex.toString(),
-                    "oldCommand" to (oldSpec?.command ?: ""),
-                    "newCommand" to args.command,
-                    "reason" to args.reason
-                ),
-                timestamp = java.time.Instant.now().toString()
-            ))
-            return "Updated verification for subtask ${args.subtaskIndex}.\n" +
-                "Old command: ${oldSpec?.command ?: ""}\n" +
-                "New command: ${args.command}\n" +
-                "Expected: ${updated.subtasks[args.subtaskIndex].verification.expected}\n" +
-                "Reason: ${args.reason}\n" +
-                "Change #${updated.subtasks[args.subtaskIndex].verificationChanges.size} recorded in plan audit trail (full old contract preserved)."
-        }
-    }
-
     companion object {
+        /** 项目级只读查询入口：契约层无需构造完整 PlanTools 即可转调。 */
+        fun plansForCard(
+            planStore: PlanStore,
+            projectId: String,
+            cardId: String,
+        ): List<PlanCardSummary> {
+            require(projectId == planStore.projectId) {
+                "PlanStore belongs to project ${planStore.projectId}, not $projectId"
+            }
+            val id = cardId.trim()
+            return planStore.allPlansIncludingArchived()
+                .filter { it.kanbanCardId == id }
+                .map {
+                    PlanCardSummary(
+                        id = it.id,
+                        title = it.title,
+                        summary = it.summary,
+                        status = it.status,
+                        version = it.version,
+                        createdAt = it.createdAt,
+                    )
+                }
+                .sortedByDescending { it.createdAt }
+        }
+
         internal suspend fun emitVoidedPlans(
             eventBus: MutableSharedFlow<MederiEvent>, sessionId: String, planIds: List<String>
         ) {
@@ -942,51 +933,120 @@ class PlanTools(
         /** write_plan 工具名（TurnExecutor 据此刻意写或找到挂起的计划工具调用）。 */
         val PLAN_TOOL = ToolName.WRITE_PLAN.value
 
-        /** 规则 1：每个子任务的验证契约必须钉至少 1 个期望 stdout 字面量（返错误文本，null = 通过）。
-         *  调用方（validatePlan）负责补 "Subtask $i (${st.name}): " 前缀。 */
-        internal fun checkLiteralRequired(st: SubtaskArg): String? =
-            if (st.verificationExpectStdoutContains.isEmpty())
-                "verificationExpectStdoutContains is REQUIRED — pin >=1 literal the output MUST contain " +
-                    "(e.g. [\"BEHAVIOR_CHECK_PASS\"]). Use behavior assertions for behavior changes; a compile-success " +
-                    "literal alone is not evidence of changed behavior. An empty literal list is rejected: " +
-                    "it cannot catch 'the work was not done' (a glitched executor that compiles would false-pass)."
-            else null
+        /**
+         * ContractCaseArg → ContractCase（跨代理绑定契约的最终字段映射）：
+          * id/kind/input/observationSource/detects 原样；manual 原样（legacy 字段，新计划恒 false）；baselineId 原样（空白 → null）；
+         * expectedExact → Expected.Exact；expectedMin/expectedMax 任一非空 → Expected.Range（字符串解析为 Double）；
+         * expectedCriteria → Expected.Criteria。形态冲突由 [validateContractCaseArg] 先点名拒绝。
+         */
+        internal fun toContractCase(arg: ContractCaseArg): ContractCase {
+            val kind = runCatching { CaseKind.valueOf(arg.kind.trim().uppercase()) }
+                .getOrDefault(CaseKind.DERIVED)
+            val expected = when {
+                !arg.expectedExact.isNullOrBlank() -> Expected.Exact(arg.expectedExact)
+                !arg.expectedMin.isNullOrBlank() || !arg.expectedMax.isNullOrBlank() -> Expected.Range(
+                    min = arg.expectedMin?.takeIf { it.isNotBlank() }?.toDoubleOrNull(),
+                    max = arg.expectedMax?.takeIf { it.isNotBlank() }?.toDoubleOrNull()
+                )
+                !arg.expectedCriteria.isNullOrBlank() -> Expected.Criteria(arg.expectedCriteria)
+                else -> Expected.Exact("") // 校验期必报错；转换本身不抛异常以保留聚合报错
+            }
+            return ContractCase(
+                id = arg.id,
+                kind = kind,
+                input = arg.input,
+                observationSource = arg.observationSource,
+                expected = expected,
+                baselineId = arg.baselineId?.takeIf { it.isNotBlank() },
+                detects = arg.detects,
+                manual = arg.manual
+            )
+        }
 
-        /** 文件路径 → gradle 模块名（如 core/src/... → core，src/ 前缀缺失时取第一级目录）。 */
-        private fun moduleOf(path: String): String =
-            path.substringBefore("/src/").ifBlank { path.substringBefore('/') }
+        internal fun toBaselines(args: WritePlanArgs): Map<String, BaselineRecord> =
+            args.baselines.associate { record ->
+                record.id to BaselineRecord(record.id, record.flow, record.measured, record.capturedAt, record.conditions)
+            }
 
-        /** 规则 4：两个 parallelizable 子任务共享 gradle 模块时，同批并行 spawn 的验证编译会竞争——逐对报错。 */
-        internal fun checkParallelizableModuleOverlap(subtasks: List<SubtaskArg>): List<String> {
+        /** 计划级基线逐项校验（id 唯一 + 必填字段）。 */
+        internal fun validateBaselines(baselines: List<BaselineRecordArg>): List<String> {
             val errors = mutableListOf<String>()
-            val parallelGroups = subtasks.mapIndexed { i, st -> i to st }.filter { it.second.parallelizable }
-            for ((i, a) in parallelGroups) for ((j, b) in parallelGroups) {
-                if (j <= i) continue
-                val aMods = a.targetFiles.map(::moduleOf).toSet()
-                val bMods = b.targetFiles.map(::moduleOf).toSet()
-                val shared = aMods.intersect(bMods)
-                if (shared.isNotEmpty())
-                    errors.add(
-                        "Subtasks $i (${a.name}) and $j (${b.name}) are both parallelizable but share gradle module(s) " +
-                            "$shared — their verification compiles of that module will race. " +
-                            "Set parallelizable=false on one, or split into separate batches."
-                    )
+            baselines.groupingBy { it.id }.eachCount().filter { it.value > 1 }.keys.forEach { id ->
+                errors.add("Baseline id '$id' must be unique in the plan.")
+            }
+            baselines.forEach { b ->
+                val label = "Baseline ${b.id.ifBlank { "<unnamed>" }}"
+                if (b.id.isBlank()) errors.add("$label: id is required.")
+                if (b.flow.isBlank()) errors.add("$label: flow is required — describe the reproducible measurement.")
+                if (b.measured.isBlank()) errors.add("$label: measured is required — the observed baseline value.")
+                if (b.capturedAt.isBlank()) errors.add("$label: capturedAt is required — when the baseline was measured.")
             }
             return errors
         }
 
-        /** 规则 3：新验证契约是否较旧契约"降级"——丢命令段（./gradlew/assert/test）或字面量数量减少。 */
-        internal fun isVerificationDowngrade(old: VerificationSpec, new: VerificationSpec): Boolean {
-            val droppedClause = (old.command.contains("./gradlew") && !new.command.contains("./gradlew")) ||
-                (old.command.contains("assert") && !new.command.contains("assert")) ||
-                (old.command.contains(" test ") && !new.command.contains(" test "))
-            val fewerLiterals = new.expectStdoutContains.size < old.expectStdoutContains.size
-            return droppedClause || fewerLiterals
+        /** 单条 ASCII 命令门禁：CJK 散文拒绝（沿用旧 verification 报错文案）。 */
+        internal fun validateCheckCommand(command: String): String? =
+            if (command.any { it.code in 0x4E00..0x9FFF })
+                "checkCommand 必须是单条可执行命令（ASCII），不能是散文描述。示例：`python3 -c 'assert 1+1==2'`。"
+            else null
+
+        /** 单个契约用例：形态互斥 / kind / 形态与 kind 配套 / 基线存在性 / 逐字段点名。 */
+        internal fun validateContractCaseArg(
+            arg: ContractCaseArg,
+            baselineIds: Set<String> = emptySet()
+        ): String? {
+            val id = arg.id.ifBlank { "<unnamed>" }
+            val kind = runCatching { CaseKind.valueOf(arg.kind.trim().uppercase()) }.getOrElse {
+                return "case '$id': kind must be DERIVED|BASELINE|CLARIFIED (got '${arg.kind}'). $MANUAL_CASE_RETIRED"
+            }
+            val shapes = buildList {
+                if (!arg.expectedExact.isNullOrBlank()) add("expectedExact")
+                if (!arg.expectedMin.isNullOrBlank() || !arg.expectedMax.isNullOrBlank()) add("expectedMin/expectedMax")
+                if (!arg.expectedCriteria.isNullOrBlank()) add("expectedCriteria")
+            }
+            if (shapes.size > 1)
+                return "case '$id': expected shapes are mutually exclusive — got $shapes; " +
+                    "use exactly one of expectedExact / expectedMin-expectedMax / expectedCriteria"
+            if (shapes.isEmpty())
+                return "case '$id': one expected shape is required " +
+                    "(expectedExact / expectedMin-expectedMax / expectedCriteria)"
+            if (kind == CaseKind.BASELINE && arg.baselineId.isNullOrBlank())
+                return "case '$id': kind=BASELINE requires a non-blank baselineId"
+            if (!arg.baselineId.isNullOrBlank() && arg.baselineId !in baselineIds)
+                return "case '$id': baselineId '${arg.baselineId}' not found in plan baselines"
+            listOf("expectedMin" to arg.expectedMin, "expectedMax" to arg.expectedMax).forEach { (field, value) ->
+                if (!value.isNullOrBlank() && value.toDoubleOrNull() == null)
+                    return "case '$id': $field='$value' must be parseable as Double"
+            }
+            return toContractCase(arg).validationError()
         }
 
-        /** 规则 3 放行词：reason 是否含决策变更关键词（decision/disposition/restated/changed，大小写不敏感）。 */
-        internal fun reasonIndicatesDecisionChange(reason: String): Boolean =
-            reason.contains(Regex("decision|disposition|restated|changed", RegexOption.IGNORE_CASE))
+        /** 每子任务 cases ≥1、checkCommand 必填；2026-12-12 终裁：MANUAL case 一律拒绝（存量解码容错保留）。 */
+        internal fun validateSubtaskCases(
+            index: Int,
+            st: SubtaskArg,
+            baselineIds: Set<String> = emptySet()
+        ): List<String> {
+            val label = "Subtask $index (${st.name.ifBlank { "<unnamed>" }})"
+            val errors = mutableListOf<String>()
+            if (st.cases.isEmpty()) {
+                errors.add("$label: cases is empty — needs at least one concrete I/O contract case.")
+            } else {
+                st.cases.forEach { case ->
+                    if (case.kind.equals("MANUAL", ignoreCase = true))
+                        errors.add("$label - case '${case.id}': $MANUAL_CASE_RETIRED")
+                    validateContractCaseArg(case, baselineIds)?.let { errors.add("$label - $it") }
+                }
+            }
+            if (st.checkCommand.isBlank())
+                errors.add("$label: checkCommand is required — a single ASCII command emitting one JSON object of case observations.")
+            else validateCheckCommand(st.checkCommand)?.let { errors.add("$label: $it") }
+            return errors
+        }
+
+        /** 2026-12-12 用户终裁：签认退役，人工验收归看板；MANUAL 只保留存量 plan.json 解码容错。 */
+        const val MANUAL_CASE_RETIRED =
+            "MANUAL cases are retired; use DERIVED/BASELINE/CLARIFIED — human acceptance lives in kanban review (2026-12-12 user decision)"
 
         /**
          * 用户在有计划待批准时直接继续对话的中性结果语料（非批准、非拒绝、非作废）。

@@ -127,6 +127,12 @@ object BuiltinProviders {
             modelsDevKey = "opencode"
         ),
         BuiltinProviderDef(
+            name = "OpenCode Go",
+            type = ProviderType.OPENAI_CHAT,
+            endpoints = listOf(EndpointDef("", "https://opencode.ai/zen/go/v1")),
+            modelsDevKey = "opencode-go"
+        ),
+        BuiltinProviderDef(
             name = "OpenRouter",
             type = ProviderType.OPENAI_CHAT,
             endpoints = listOf(EndpointDef("", "https://openrouter.ai/api/v1")),

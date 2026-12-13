@@ -1,133 +1,157 @@
 package xyz.mederi.tools
 
-import xyz.mederi.plan.VerificationSpec
+import xyz.mederi.plan.CaseKind
+import xyz.mederi.plan.ContractCase
+import xyz.mederi.plan.Expected
+import xyz.mederi.plan.validationError
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * PlanTools 规则 1 / 规则 4 / 规则 3 硬校验 helper 直测。
+ * I/O 契约校验 helper 直测（PlanTools companion internal，无需构造 PlanTools 实例）：
+ * - 期望形态互斥（Exact / Range / Criteria 只能一种）
+ * - banned Exact 字面量 / kind 与 manual / Criteria 配套 / BASELINE 基线引用
+ * - 每子任务 cases ≥1、checkCommand 必填、ASCII checkCommand、MANUAL 退役拒绝
  *
- * validatePlan（规则 1/4）与 UpdateVerificationTool（规则 3）的判定逻辑已抽成
- * PlanTools companion 内的 4 个 internal helper（同 module 可见），测试直接调 helper，
- * 无需构造完整 PlanTools 实例（planStore/eventBus/审批器）：
- * - checkLiteralRequired：空 expectStdoutContains → 返错误文本；非空 → null
- * - checkParallelizableModuleOverlap：两 parallelizable 子任务同 gradle 模块 → 报错；异模块 → 空
- * - isVerificationDowngrade：丢命令段 / 减字面量 → true；都保持 → false
- * - reasonIndicatesDecisionChange：含 decision/changed 等关键词 → true；纯 "race" → false
+ * 旧规则 1/3/4（stdout 字面量/降级检测/并行模块重叠）随双体系一并删除。
  */
 class PlanToolsValidationTest {
 
-    private fun subtask(
-        name: String = "st",
-        targetFiles: List<String> = emptyList(),
-        parallelizable: Boolean = false,
-        expectStdoutContains: List<String> = emptyList()
-    ) = PlanTools.SubtaskArg(
-        name = name,
-        verification = "./gradlew :core:build",
-        verificationExpected = "BUILD SUCCESSFUL",
-        targetFiles = targetFiles,
-        parallelizable = parallelizable,
-        verificationExpectStdoutContains = expectStdoutContains
+    private fun arg(
+        id: String = "C1",
+        kind: String = "DERIVED",
+        exact: String? = "42",
+        min: String? = null,
+        max: String? = null,
+        criteria: String? = null,
+        baselineId: String? = null,
+        manual: Boolean = false
+    ) = PlanTools.ContractCaseArg(
+        id = id, kind = kind, input = "submit id=m-001", observationSource = "collector stdout JSON",
+        detects = "duplicate insertion", expectedExact = exact, expectedMin = min, expectedMax = max,
+        expectedCriteria = criteria, baselineId = baselineId, manual = manual
     )
 
-    // ===== 规则 1：验证必钉 ≥1 字面量 =====
+    private fun subtask(
+        cases: List<PlanTools.ContractCaseArg> = listOf(arg()),
+        checkCommand: String = "collector.sh"
+    ) = PlanTools.SubtaskArg(name = "st", cases = cases, checkCommand = checkCommand)
 
     @Test
-    fun `checkLiteralRequired returns error when expectStdoutContains is empty`() {
-        val err = PlanTools.checkLiteralRequired(subtask(expectStdoutContains = emptyList()))
-        assertNotNull(err, "empty literals must be rejected")
-        assertTrue(err!!.contains("REQUIRED"), "error must state the requirement: $err")
-        assertTrue(err.contains("verificationExpectStdoutContains"), "error must name the field: $err")
+    fun `expected shapes are mutually exclusive`() {
+        val err = PlanTools.validateContractCaseArg(arg(exact = "42", min = "1"))
+        assertNotNull(err)
+        assertTrue(err.contains("mutually exclusive"), err)
+        assertTrue(err.contains("expectedExact") && err.contains("expectedMin"), err)
     }
 
     @Test
-    fun `checkLiteralRequired passes when literals are pinned`() {
-        assertNull(PlanTools.checkLiteralRequired(subtask(expectStdoutContains = listOf("PASS"))))
+    fun `a single expected shape passes`() {
+        assertNull(PlanTools.validateContractCaseArg(arg(exact = "42")))
+        assertNull(PlanTools.validateContractCaseArg(arg(exact = null, min = "1", max = "3")))
     }
 
-    // ===== 规则 4：parallelizable 同模块 reject =====
+    @Test
+    fun `cases must be present for every subtask`() {
+        val errors = PlanTools.validateSubtaskCases(0, subtask(cases = emptyList()))
+        assertTrue(errors.any { it.contains("cases is empty") }, errors.toString())
+    }
 
     @Test
-    fun `parallelizable subtasks sharing a gradle module are rejected`() {
-        val errors = PlanTools.checkParallelizableModuleOverlap(listOf(
-            subtask(name = "a", targetFiles = listOf("core/src/main/kotlin/A.kt"), parallelizable = true),
-            subtask(name = "b", targetFiles = listOf("core/src/main/kotlin/B.kt"), parallelizable = true)
+    fun `manual cases are rejected with retired message`() {
+        val manual = arg(kind = "MANUAL", exact = null, criteria = "layout stable", manual = true)
+        val errors = PlanTools.validateSubtaskCases(0, subtask(cases = listOf(manual)))
+        assertTrue(errors.any { it.contains("MANUAL cases are retired") && it.contains("human acceptance lives in kanban review") },
+            errors.toString())
+    }
+
+    @Test
+    fun `mixed manual cases are rejected with retired message`() {
+        val manual = arg(id = "M1", kind = "MANUAL", exact = null, criteria = "layout stable", manual = true)
+        val errors = PlanTools.validateSubtaskCases(0, subtask(cases = listOf(arg(), manual)))
+        assertTrue(errors.any { it.contains("MANUAL cases are retired") }, errors.toString())
+    }
+
+    @Test
+    fun `checkCommand is required and CJK prose is rejected`() {
+        val missing = PlanTools.validateSubtaskCases(0, subtask(checkCommand = ""))
+        assertTrue(missing.any { it.contains("checkCommand is required") }, missing.toString())
+        val prose = PlanTools.validateSubtaskCases(0, subtask(checkCommand = "跑 pytest 全部通过"))
+        assertTrue(prose.any { it.contains("ASCII") }, prose.toString())
+        assertTrue(PlanTools.validateSubtaskCases(0, subtask(checkCommand = "python3 collector.py")).isEmpty())
+    }
+
+    @Test
+    fun `baseline case requires an existing baseline id`() {
+        val missing = PlanTools.validateContractCaseArg(arg(kind = "BASELINE", baselineId = null))
+        assertNotNull(missing, missing)
+        assertTrue(missing.contains("baselineId"))
+        val unknown = PlanTools.validateContractCaseArg(
+            arg(kind = "BASELINE", exact = null, min = "1", max = "3", baselineId = "b9"), setOf("b1")
+        )
+        assertNotNull(unknown)
+        assertTrue(unknown.contains("not found"), unknown)
+        val noBaselines = PlanTools.validateContractCaseArg(
+            arg(kind = "BASELINE", exact = null, min = "1", max = "3", baselineId = "b9")
+        )
+        assertNotNull(noBaselines)
+        assertTrue(noBaselines.contains("not found"), noBaselines)
+        assertNull(PlanTools.validateContractCaseArg(
+            arg(kind = "BASELINE", exact = null, min = "1", max = "3", baselineId = "b1"), setOf("b1")
         ))
-        assertEquals(1, errors.size, "one pair, one error: $errors")
-        assertTrue(errors[0].contains("(a)"), "error must name subtask 0: ${errors[0]}")
-        assertTrue(errors[0].contains("(b)"), "error must name subtask 1: ${errors[0]}")
-        assertTrue(errors[0].contains("core"), "error must name the shared module: ${errors[0]}")
     }
 
     @Test
-    fun `parallelizable subtasks in different modules pass`() {
-        val errors = PlanTools.checkParallelizableModuleOverlap(listOf(
-            subtask(name = "a", targetFiles = listOf("core/src/main/kotlin/A.kt"), parallelizable = true),
-            subtask(name = "b", targetFiles = listOf("inkcompose/src/main/kotlin/B.kt"), parallelizable = true)
+    fun `non numeric range bounds are named`() {
+        val err = PlanTools.validateContractCaseArg(arg(exact = null, min = "abc"))
+        assertNotNull(err)
+        assertTrue(err.contains("expectedMin") && err.contains("Double"), err)
+    }
+
+    @Test
+    fun `baselines must have unique ids and required fields`() {
+        val errors = PlanTools.validateBaselines(listOf(
+            PlanTools.BaselineRecordArg("b1", "flow", "42", "2026-01-01T00:00:00Z"),
+            PlanTools.BaselineRecordArg("b1", "", "", "")
         ))
-        assertTrue(errors.isEmpty(), "different modules must not conflict: $errors")
+        assertTrue(errors.any { it.contains("unique") }, errors.toString())
+        assertTrue(errors.any { it.contains("flow is required") }, errors.toString())
     }
 
     @Test
-    fun `non-parallelizable subtasks sharing a module pass`() {
-        val errors = PlanTools.checkParallelizableModuleOverlap(listOf(
-            subtask(name = "a", targetFiles = listOf("core/src/main/kotlin/A.kt"), parallelizable = false),
-            subtask(name = "b", targetFiles = listOf("core/src/main/kotlin/B.kt"), parallelizable = true)
-        ))
-        assertTrue(errors.isEmpty(), "only parallelizable pairs conflict: $errors")
-    }
-
-    // ===== 规则 3：修订降级检测 =====
-
-    @Test
-    fun `dropping the gradlew clause is a downgrade`() {
-        val old = VerificationSpec(
-            command = "./gradlew :core:build",
-            expectStdoutContains = listOf("BUILD SUCCESSFUL")
+    fun `domain contract case validation pins banned literals and kind rules`() {
+        val banned = ContractCase("C1", CaseKind.DERIVED, "in", "obs", Expected.Exact("PASS"), detects = "d")
+        assertEquals(
+            "contract case 'C1': expected='PASS' is a content-free literal " +
+                "(banned: PASS / ALL PASS / BUILD SUCCESSFUL / CHECK_PASS / BEHAVIOR_CHECK_PASS) — " +
+                "state the concrete observed value that proves the requirement, not a pass marker",
+            banned.validationError()
         )
-        val new = VerificationSpec(
-            command = "echo done",
-            expectStdoutContains = listOf("BUILD SUCCESSFUL")
+        val wrongManual = ContractCase(
+            "C1", CaseKind.MANUAL, "in", "obs", Expected.Exact("1"), detects = "d", manual = false
         )
-        assertTrue(PlanTools.isVerificationDowngrade(old, new))
-    }
-
-    @Test
-    fun `reducing literal count is a downgrade`() {
-        val old = VerificationSpec(
-            command = "./gradlew :core:build",
-            expectStdoutContains = listOf("a", "b")
+        assertTrue(wrongManual.validationError()!!.contains("manual=true"), wrongManual.validationError().orEmpty())
+        val wrongCriteria = ContractCase(
+            "C1", CaseKind.CLARIFIED, "in", "obs", Expected.Criteria("subjective"), detects = "d"
         )
-        val new = VerificationSpec(
-            command = "./gradlew :core:build",
-            expectStdoutContains = listOf("a")
-        )
-        assertTrue(PlanTools.isVerificationDowngrade(old, new))
+        assertTrue(wrongCriteria.validationError()!!.contains("Exact or Range"))
+        val blank = ContractCase("C1", CaseKind.DERIVED, " ", "obs", Expected.Exact("1"), detects = "d")
+        assertTrue(blank.validationError()!!.contains("field 'input' is blank"))
+        assertNull(ContractCase("C1", CaseKind.DERIVED, "in", "obs", Expected.Range(min = 1.0), detects = "d").validationError())
     }
 
     @Test
-    fun `keeping clauses and literals is not a downgrade`() {
-        val old = VerificationSpec(
-            command = "./gradlew :core:build",
-            expectStdoutContains = listOf("a")
-        )
-        val new = VerificationSpec(
-            command = "./gradlew :core:build",
-            expectStdoutContains = listOf("a", "b")
-        )
-        assertFalse(PlanTools.isVerificationDowngrade(old, new))
-    }
-
-    @Test
-    fun `reason with decision keywords passes rule 3`() {
-        assertTrue(PlanTools.reasonIndicatesDecisionChange("Decision restated: task disposition changed"))
-        assertTrue(PlanTools.reasonIndicatesDecisionChange("changed the verification strategy"))
-        // 纯 "race"（无关键词）→ 不构成决策变更
-        assertFalse(PlanTools.reasonIndicatesDecisionChange("race"))
+    fun `arg to domain mapping keeps the binding contract fields`() {
+        val case = PlanTools.toContractCase(arg(kind = "CLARIFIED", exact = null, min = "1", max = "3"))
+        assertEquals("C1", case.id)
+        assertEquals(CaseKind.CLARIFIED, case.kind)
+        assertEquals("submit id=m-001", case.input)
+        assertEquals("collector stdout JSON", case.observationSource)
+        assertEquals("duplicate insertion", case.detects)
+        assertEquals(Expected.Range(1.0, 3.0), case.expected)
+        assertEquals(false, case.manual)
     }
 }

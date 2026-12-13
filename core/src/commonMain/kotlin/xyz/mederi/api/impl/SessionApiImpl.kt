@@ -14,6 +14,7 @@ import xyz.mederi.domain.model.MederiEvent
 import xyz.mederi.domain.model.Message
 import xyz.mederi.domain.model.ModelRequestRecord
 import xyz.mederi.domain.model.Session
+import xyz.mederi.question.PendingQuestion
 import xyz.mederi.provider.domain.model.ReasoningLevel
 import xyz.mederi.session.SessionManager
 import xyz.mederi.skills.domain.SkillInfo
@@ -35,6 +36,14 @@ class SessionApiImpl(private val sessionManager: SessionManager) : SessionApi {
     }
 
     override suspend fun get(id: String): Session = mederiCall { sessionManager.require(id) }
+
+    override suspend fun ensureMainAssistantConversation(): Session = mederiCall {
+        sessionManager.ensureMainAssistantConversation()
+    }
+
+    override suspend fun createAssistantConversation(title: String): Session = mederiCall {
+        sessionManager.createAssistantConversation(title)
+    }
 
     override suspend fun rename(id: String, request: RenameSessionRequest): Session = mederiCall {
         sessionManager.rename(id, request.title)
@@ -89,10 +98,9 @@ class SessionApiImpl(private val sessionManager: SessionManager) : SessionApi {
         sessionManager.resolveQuestion(sessionId, questionId, answers)
     }
 
-    override suspend fun recordPlanManualAcceptance(
-        sessionId: String, planId: String, caseId: String, observed: String, evidence: String, confirmedBy: String
-    ) =
-        mederiCall { sessionManager.recordPlanManualAcceptance(sessionId, planId, caseId, observed, evidence, confirmedBy) }
+    override suspend fun getPendingQuestion(sessionId: String): PendingQuestion? = mederiCall {
+        sessionManager.getPendingQuestion(sessionId)
+    }
 
     override suspend fun getPlanAcceptanceReport(sessionId: String, planId: String): String =
         mederiCall { sessionManager.getPlanAcceptanceReport(sessionId, planId) }

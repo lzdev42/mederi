@@ -61,6 +61,8 @@ class PlanApprovalModelOverrideTest {
         override suspend fun create(name: String, directory: String): Project = unused()
         override suspend fun delete(id: String) = unused()
         override suspend fun rename(id: String, name: String): Project = unused()
+        override suspend fun getOrCreateAssistantProject(): Project? = unused()
+        override suspend fun rebindAssistantProject(newWorkingDirectory: String): Project? = unused()
     }
 
     private fun model(id: String) = AIModel(id = id, providerModelId = id, name = "Model $id")
@@ -70,7 +72,10 @@ class PlanApprovalModelOverrideTest {
         historyStore = xyz.mederi.store.InMemoryHistoryStore(),
         eventBus = MutableSharedFlow<xyz.mederi.domain.model.MederiEvent>(),
         providerManager = UnusedProviderManager,
-        projectManager = UnusedProjectManager
+        projectManager = UnusedProjectManager,
+        projectsDir = java.io.File.createTempFile("mederi-approval-projects", "").apply {
+            delete(); mkdirs()
+        }
     )
 
     private suspend fun insertSession(store: InMemorySessionStore): String {

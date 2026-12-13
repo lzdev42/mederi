@@ -115,6 +115,17 @@ class AppState(
 
     /** 宿主启动后注入；null = 平台不支持遥控（UI 提示走 remote_unsupported 资源） */
     var remoteControl: RemoteControlHooks? = null
+        private set
+
+    /** 宿主是否注入了遥控 hooks（null = 平台不支持；ArUI 数据层据此诚实暴露 supported=false）。 */
+    private val _remoteControlSupported = MutableStateFlow(false)
+    val remoteControlSupported: StateFlow<Boolean> = _remoteControlSupported.asStateFlow()
+
+    /** 宿主注入遥控能力（desktop main 用；赋值与 supported 流同步翻转，禁止外部直接写 hooks）。 */
+    fun installRemoteControl(hooks: RemoteControlHooks?) {
+        remoteControl = hooks
+        _remoteControlSupported.value = hooks != null
+    }
 
     /** 宿主启动后注入；null = 当前端无本地终端（wasm/移动端为遥控端，后续接远程 WS 客户端） */
     var terminalManager: TerminalManager? = null
@@ -292,6 +303,11 @@ class AppState(
         flushCallbacks.add(callback)
     }
 
+    /** 注销程序关闭时的 flush 回调（幂等；屏幕 DisposableEffect 清理，防重注册 / 回调长期持有已销毁 VM）。 */
+    fun deregisterFlushCallback(callback: suspend () -> Unit) {
+        flushCallbacks.remove(callback)
+    }
+
     /** 程序关闭前同步 flush：先跑所有注册的 flush 回调（compose state 等），再等待偏好写盘完成。 */
     suspend fun flushAll() {
         flushCallbacks.forEach { runCatching { it() } }
@@ -338,13 +354,44 @@ class AppState(
     /**
      * 远程遥控开关（设置页调用）。只写状态 + 持久化；
      * server 启停由 [startRemoteControl]/[stopRemoteControl] 执行（异步拿结果）。
+     * 已 Running 且密码变化 → 先 stop 再 start（新密码即时生效；enabled 流保持 true 不触发宿主 collector 重入）。
      */
     fun setRemoteControl(enabled: Boolean, password: String?) {
+        val newPassword = password?.takeIf { it.isNotBlank() }
+        val restartWithNewPassword = enabled &&
+            _remoteServerState.value is RemoteServerUiState.Running &&
+            _remoteControlPassword.value != newPassword
         _remoteControlEnabled.value = enabled
-        _remoteControlPassword.value = password?.takeIf { it.isNotBlank() }
+        _remoteControlPassword.value = newPassword
         persist("remote.enabled", enabled) { it.toString() }
-        persist("remote.password", password?.takeIf { it.isNotBlank() }) { it }
-        if (enabled) startRemoteControl() else stopRemoteControl()
+        persist("remote.password", newPassword) { it }
+        if (!enabled) {
+            stopRemoteControl()
+        } else if (restartWithNewPassword) {
+            // startRemoteControl 幂等守卫会跳过 Starting/Running：必须先 stop 置 Idle 再 start。
+            stopRemoteControl()
+            startRemoteControl()
+        } else {
+            startRemoteControl()
+        }
+    }
+
+    /**
+     * 修改遥控监听端口（写状态 + 持久化）。非法端口直接忽略，不钳制、不落盘、不静默改成默认值。
+     * 服务正在运行时先 stop 再 start，让新端口立即生效（必须按此顺序，start 自带幂等守卫）。
+     */
+    fun setRemotePort(port: Int) {
+        if (port !in 1..65535) {
+            DebugLog.info("remote", "Ignoring invalid remote port: $port")
+            return
+        }
+        val running = _remoteControlEnabled.value && _remoteServerState.value is RemoteServerUiState.Running
+        _remotePort.value = port
+        persist("remote.port", port) { it.toString() }
+        if (running) {
+            stopRemoteControl()
+            startRemoteControl()
+        }
     }
 
     /** 启动遥控 server：用已保存端口起，占用则自动换端口；结果回写 [remoteServerState] 并保存实际端口。 */

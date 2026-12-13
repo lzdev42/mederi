@@ -39,6 +39,13 @@ import xyz.mederi.provider.domain.model.ReasoningParameter
  * GOOGLE 类型走 [GoogleParams.thinkingConfig] 强类型参数（不支持根级合并），
  * levels 值为标量：数字 → thinkingBudget，"low"/"high" → thinkingLevel。
  *
+ * ## max_tokens 字段探测（OPENAI_CHAT）
+ *
+ * Koog 恒发 `max_completion_tokens`，但 DeepSeek/Moonshot/Together/ZAI/NVIDIA/
+ * Cerebras/Chutes/Cloudflare 等 OpenAI 兼容端点只认 `max_tokens`。命中探测表
+ * 的端点时，把上限改走 additionalProperties 以 `"max_tokens"` 键发出，并把
+ * Koog 的 maxTokens 置 null（避免请求体同时出现两个字段）；其余端点行为不变。
+ *
  * 前置条件：
  * 采用协议默认档位或供应商显式配置，生效值为 null 时省略 thinkingConfig。
  *
@@ -59,6 +66,7 @@ object KoogParamsBuilder {
      * @param reasoningParameter 供应商推理参数，缺省使用协议默认配置。
      * @param temperature 温度参数（可选，默认 null）。
      * @param maxTokens 最大输出 token 数（可选，默认 null）。
+     * @param baseUrl 供应商端点地址（可选）；仅 OPENAI_CHAT 用于探测输出上限字段名。
      * @return Koog LLMParams 实例（具体类型取决于供应商类型）。
      */
     fun build(
@@ -66,12 +74,13 @@ object KoogParamsBuilder {
         reasoningLevel: ReasoningLevel,
         reasoningParameter: ReasoningParameter?,
         temperature: Double? = null,
-        maxTokens: Int? = null
+        maxTokens: Int? = null,
+        baseUrl: String? = null
     ): LLMParams {
         val effectiveParameter = ReasoningParameter.effective(type, reasoningParameter)
         return when (type) {
             ProviderType.OPENAI_CHAT -> buildOpenAIChatParams(
-                reasoningLevel, effectiveParameter, temperature, maxTokens
+                reasoningLevel, effectiveParameter, temperature, maxTokens, baseUrl
             )
             ProviderType.OPENAI_RESPONSES -> buildOpenAIResponsesParams(
                 reasoningLevel, effectiveParameter, temperature, maxTokens
@@ -141,22 +150,71 @@ object KoogParamsBuilder {
      *
      * 级别片段根级合并进 additionalProperties，Koog 序列化时原样写入请求 JSON。
      * Koog 的 reasoningEffort 枚举字段无法表达完整 JSON 片段，直接使用 additionalProperties。
+     *
+     * 输出上限字段名按端点探测（[detectMaxTokensField]）：命中 `max_tokens` 系端点时
+     * 改走 additionalProperties 的 `"max_tokens"` 键，Koog maxTokens 置 null。
      */
     private fun buildOpenAIChatParams(
         level: ReasoningLevel,
         reasoningParameter: ReasoningParameter,
         temperature: Double?,
-        maxTokens: Int?
+        maxTokens: Int?,
+        baseUrl: String?
     ): OpenAIChatParams {
-        val additionalProps = resolveAdditionalProps(reasoningParameter, level).takeIf { it.isNotEmpty() }
+        val useLegacyMaxTokensField = maxTokens != null && !baseUrl.isNullOrBlank() &&
+            detectMaxTokensField(baseUrl) == MaxTokensField.MAX_TOKENS
+        val props = resolveAdditionalProps(reasoningParameter, level)
+        val mergedProps = if (useLegacyMaxTokensField) {
+            // 级别片段约定不含 max_tokens；此处写入优先，覆盖同名键
+            props + ("max_tokens" to JsonPrimitive(maxTokens))
+        } else {
+            props
+        }
+        val additionalProps = mergedProps.takeIf { it.isNotEmpty() }
 
         return OpenAIChatParams(
             temperature = temperature,
-            maxTokens = maxTokens,
+            maxTokens = if (useLegacyMaxTokensField) null else maxTokens,
             reasoningEffort = null,
             additionalProperties = additionalProps
         )
     }
+
+    /** OPENAI_CHAT 输出上限字段名：Koog 默认通道 vs 兼容端点旧字段。 */
+    private enum class MaxTokensField {
+        MAX_TOKENS,
+        MAX_COMPLETION_TOKENS
+    }
+
+    /**
+     * 探测端点输出上限应发哪个字段：移植 opencode 的 detectMaxTokensField
+     * （openai-chat.ts），对 baseUrl 做 lowercase host 子串匹配。
+     *
+     * 命中返回 [MaxTokensField.MAX_TOKENS]，其余返回默认的
+     * [MaxTokensField.MAX_COMPLETION_TOKENS]（Koog 通道，行为不变）。
+     */
+    private fun detectMaxTokensField(baseUrl: String): MaxTokensField {
+        val normalized = baseUrl.lowercase()
+        return if (legacyMaxTokensHosts.any { it in normalized }) {
+            MaxTokensField.MAX_TOKENS
+        } else {
+            MaxTokensField.MAX_COMPLETION_TOKENS
+        }
+    }
+
+    /** 只认旧字段 `max_tokens` 的 OpenAI 兼容端点 host 子串（探测表）。 */
+    private val legacyMaxTokensHosts = listOf(
+        "deepseek.com",
+        "api.moonshot.ai",
+        "api.together.",
+        "api.z.ai",
+        "open.bigmodel.cn",
+        "integrate.api.nvidia.com",
+        "cerebras.ai",
+        "llm.chutes.ai",
+        "gateway.ai.cloudflare.com",
+        "api.cloudflare.com"
+    )
 
     /**
      * 构建 OpenAI Responses API 参数。

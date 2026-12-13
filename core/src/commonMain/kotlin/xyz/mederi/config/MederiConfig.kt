@@ -29,6 +29,15 @@ class MederiConfig {
     var configDir: String? = null
 
     /**
+     * 软件工作目录的完整路径（除 config.db 外的全部数据根目录）。
+     *
+     * 优先级最高：显式指定后覆盖 config.db 的 `app.workingDirectory` 键与默认值
+     * `<user.home>/Mederi`；宿主/测试可用它做一次性重定向。未指定时由配置库键或默认值解析，
+     * 首次启动自动落位（建目录 + 持久化键）。纯内存模式（无 configDir）忽略此值。
+     */
+    var workingDirectory: String? = null
+
+    /**
      * 旧版存储文件清理审批器。
      *
      * 检测到 JSON 时代的遗留文件（config/providers/、config/projects.json、

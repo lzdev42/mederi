@@ -14,6 +14,7 @@ import xyz.mederi.api.exception.MederiNotFoundException
 import xyz.mederi.api.exception.MederiStateException
 import xyz.mederi.api.exception.MederiWorkspaceException
 import xyz.mederi.config.MederiIdentity
+import xyz.mederi.config.MederiPaths
 import xyz.mederi.domain.model.EventType
 import xyz.mederi.domain.model.MederiEvent
 import xyz.mederi.domain.model.Message
@@ -41,7 +42,7 @@ class WorkspaceManager(
     val historyStore: HistoryStore,
     val gitDriver: GitWorkspaceDriver = GitWorkspaceDriver(),
     val worktreesRoot: String,
-    val snapshotsRoot: String = File(worktreesRoot).parentFile?.resolve("workspace-snapshots")?.absolutePath ?: "/tmp/workspace-snapshots",
+    val snapshotsRoot: String = defaultSnapshotsRoot(worktreesRoot),
     val snapshotService: WorkspaceSnapshotService = WorkspaceSnapshotService(snapshotsRoot = File(snapshotsRoot), gitDriver = gitDriver),
     val includeService: WorkspaceIncludeService = WorkspaceIncludeService(gitDriver = gitDriver),
     val leaseManager: WorkspaceLeaseManager = gitDriver.leaseManager,
@@ -3192,5 +3193,12 @@ class WorkspaceManager(
      */
     fun getWorkspaceOperationLog(id: String, afterOffset: Long = 0, maxBytes: Int = 262144): LogChunk {
         return environmentService.readLog(id, afterOffset, maxBytes)
+    }
+
+    companion object {
+        /** 未注入注册表时的快照根兜底（与 worktrees 根同级）；生产路径由 MederiPaths 显式提供。 */
+        fun defaultSnapshotsRoot(worktreesRoot: String): String =
+            File(worktreesRoot).parentFile?.resolve(MederiPaths.WORKSPACE_SNAPSHOTS_DIR_NAME)?.absolutePath
+                ?: "/tmp/" + MederiPaths.WORKSPACE_SNAPSHOTS_DIR_NAME
     }
 }

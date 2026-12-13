@@ -25,9 +25,9 @@ import java.time.Instant
  */
 @Serializable
 data class SpawnAgentArgs(
-    @LLMDescription("Task description for the sub-agent. With planId: brief identifier only (e.g. 'Execute subtask N: <name>') — the stored spec is the implementation source, do NOT put implementation instructions here. Without planId: clear, specific, independently executable task description.")
+    @LLMDescription("Task description for the sub-agent. With planId: brief identifier only (e.g. 'Execute subtask N: <name>') — the stored spec is the implementation source, do NOT put implementation instructions here. Without planId: clear, specific, independently executable task description. The task (and, if provided, briefing) are mounted under the executor's # Active Plan section alongside the spec.")
     val task: String = "",
-    @LLMDescription("Extra context from the parent: key constraints and relevant file paths. With planId: not used (spec is the sole implementation source). Without planId: supplementary context for the task.")
+    @LLMDescription("Extra context from the parent: key constraints and relevant file paths. When provided, mounted under the executor's # Active Plan section (## Briefing). With planId: only the explicitly provided text is used (the stored spec remains the sole implementation source; the plan's own detail is never auto-injected). Without planId: supplementary context for the task.")
     val briefing: String = "",
     @LLMDescription("Optional. Approved plan ID — with subtaskIndex, the sub-agent executes the exact spec stored by generate_spec. Omit for ad-hoc execution (no plan needed).")
     val planId: String = "",
@@ -195,12 +195,12 @@ class SpawnAgentTool(
         val agentId = try {
             subagentManager.spawn(
                 task = args.task,
-                // Plan 路径：spec 是唯一实现指令来源（作为 plan 参数单独传）。
-                // briefing = null：planDetail（用户批准的意图）不进执行器输入——
-                // planDetail 可能含处理逻辑，与后续修订的 spec 产生两套要求；
-                // 主代理负责确保 spec 符合批准意图，执行器不需要参与判断两份文本的关系。
-                // 调研结论（researchNotes）也不注入——executor 需要时 read_file research.md。
-                briefing = null,
+                // Plan 路径：spec 是唯一实现指令来源（作为 plan 参数单独传）；显式传入的 args.briefing
+                // 透传给执行器，与 task/spec 一起挂载在执行器的 # Active Plan 下
+                // （见 SubagentRunnerImpl.buildSubagentActivePlan）。绝不自动注入 st.planDetail——
+                // planDetail 可能含处理逻辑，与后续修订的 spec 产生两套要求，主代理负责确保 spec 符合
+                // 批准意图，执行器不需要参与判断两份文本的关系。未传或为空白时仍为 null（不挂 Briefing 段）。
+                briefing = args.briefing.takeIf { it.isNotBlank() },
                 plan = st.spec,
                 role = SubagentRole.EXECUTOR,
                 directories = directories,
@@ -244,6 +244,10 @@ data class SpawnResearcherArgs(
  * 子代理的意识：自己是研究助手，不对用户发问，自主调研、汇总结果、返回给父 Agent。
  *
  * 模型动态读 session 现值（与 SpawnAgentTool 同策略），构造时捕获的 turn 模型仅作 fallback。
+ *
+ * [role] 默认 RESEARCHER；SubagentTool 的 SPAWN_WORKER 动作复用本类构造 [SubagentRole.WORKER]
+ * 变体（内部委派，不直接注册——对外只有 subagent 工具名）。WORKER 变体不带活跃 planId
+ * （WORKER 的计划由它自己建，不属于派发方会话）。
  */
 class SpawnResearcherTool(
     private val subagentManager: SubagentManager,
@@ -255,7 +259,8 @@ class SpawnResearcherTool(
     private val apiKeyId: String? = null,
     private val sessionStore: xyz.mederi.store.SessionStore? = null,
     private val subagentConfigManager: SubagentConfigManager? = null,
-    private val planStore: PlanStore? = null
+    private val planStore: PlanStore? = null,
+    private val role: SubagentRole = SubagentRole.RESEARCHER
 ) : SimpleTool<SpawnResearcherArgs>(
     argsType = typeToken<SpawnResearcherArgs>(),
     name = ToolName.SPAWN_RESEARCHER.value,
@@ -276,23 +281,24 @@ class SpawnResearcherTool(
         val parentModel = sessionNow?.aiModel ?: aiModel
         val parentReasoning = sessionNow?.reasoningLevel ?: reasoningLevel
         val (effectiveAiModel, effectiveReasoningLevel) = subagentConfigManager?.resolve(
-            role = SubagentRole.RESEARCHER,
+            role = role,
             fallbackModel = parentModel,
             fallbackReasoning = parentReasoning,
             sessionId = parentSessionId
         ) ?: (parentModel to parentReasoning)
         // apiKeyId：子代理独立配置指定了就覆盖父会话的 apiKeyId，否则继承父会话的
-        val subagentConfig = subagentConfigManager?.get(SubagentRole.RESEARCHER, parentSessionId)
+        val subagentConfig = subagentConfigManager?.get(role, parentSessionId)
         val effectiveApiKeyId = subagentConfig?.apiKeyId ?: sessionNow?.apiKeyId ?: apiKeyId
         // 查活跃 plan：有 plan 时把 planId 传下去，researcher 完成时把报告落盘到 {planId}/research.md；
         // 无 plan（分诊阶段调研，plan 尚未建）时 planId=null，保持原有行为（全文回灌父上下文）。
-        val activePlanId = planStore?.loadBySession(parentSessionId)?.id
+        // WORKER 不带派发方活跃 plan：WORKER 的计划由它自己在自己的会话里建。
+        val activePlanId = if (role == SubagentRole.RESEARCHER) planStore?.loadBySession(parentSessionId)?.id else null
         val agentId = try {
             subagentManager.spawn(
                 task = args.task,
                 briefing = args.briefing.takeIf { it.isNotBlank() },
                 plan = null,
-                role = SubagentRole.RESEARCHER,
+                role = role,
                 directories = directories,
                 aiModel = effectiveAiModel,
                 reasoningLevel = effectiveReasoningLevel,

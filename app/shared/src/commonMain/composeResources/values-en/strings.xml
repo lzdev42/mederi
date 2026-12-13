@@ -70,6 +70,7 @@
     <string name="subagent_role_researcher">Researcher</string>
     <string name="subagent_role_browser_operator">Browser Operator</string>
     <string name="subagent_role_browser_brain">Browser Brain</string>
+    <string name="subagent_role_worker">Worker</string>
     <string name="subagent_role_generic">Subagent</string>
     <string name="tool_action_mcp_target">Called MCP tool %1$s</string>
     <string name="tool_action_mcp_running">Calling an MCP tool…</string>
@@ -516,6 +517,8 @@
     <string name="dock_plan_approve">Approve &amp; run</string>
     <string name="plan_approval_title">Plan: %1$s</string>
     <string name="plan_approval_title_default">Plan</string>
+    <string name="plan_version_label">Version %1$d</string>
+    <string name="plan_version_reapproval">Version %1$d · awaiting re-approval after revision</string>
     <string name="plan_approval_approved">Approved</string>
     <string name="plan_approval_proceed">Proceed</string>
     <string name="dock_artifact_empty">No artifact or attachment open</string>
@@ -1092,13 +1095,14 @@
     <string name="plan_manual_case">Case ID</string>
     <string name="plan_manual_observed">Observed value</string>
     <string name="plan_manual_evidence">Evidence (record, link, or observation)</string>
-    <string name="plan_manual_reviewer">Reviewer</string>
     <string name="plan_manual_submit">Record result</string>
     <string name="plan_manual_error">Could not record result: %1$s</string>
     <string name="ar_settings_topbar_system">System and resources</string>
     <string name="ar_settings_topbar_resources">Physical memory %1$d MB · JVM heap %2$d/%3$d MB</string>
     <string name="ar_settings_dismiss_notification">Dismiss notification</string>
     <string name="ar_settings_notifications">Notifications</string>
+    <string name="ar_agents_assistant_only">Only used for assistant-mode task execution</string>
+    <string name="ar_agents_key_missing">Key no longer valid (was %1$s)</string>
     <string name="ar_settings_topbar_home">Go to home</string>
     <string name="ar_settings_topbar_primary_chat">Main chat</string>
     <string name="ar_settings_topbar_main_session">Main session</string>
@@ -1134,6 +1138,8 @@
     <string name="ar_plan_read_failed">Could not read the plan document.</string>
     <string name="ar_question_submission_failed">Answers could not be submitted. Try again.</string>
     <string name="ar_question_submitting">Submitting…</string>
+    <string name="ar_question_expired">This question is no longer active.</string>
+    <string name="ar_question_failure_reason">Submission failed: %1$s</string>
     <string name="ar_subagent_report_tokens">%1$s tokens</string>
     <string name="ar_subagent_dispatch_hint">Tasks run in the background. You can keep chatting.</string>
     <string name="ar_toast_compact_skipped_low_tokens">Context token count is too low to compact.</string>
@@ -1163,5 +1169,14 @@
     <string name="ar_settings_usage_empty">No cumulative usage data yet</string>
     <string name="ar_settings_usage_requests">%1$d requests</string>
     <string name="ar_topbar_runtime_warning">Runtime tools missing (%1$d)</string>
+    <!-- More actions on project/session dropdown rows: Delete then Rename -->
+    <string name="ar_menu_delete">Delete</string>
+    <string name="ar_menu_rename">Rename</string>
+    <string name="ar_more_actions">More actions</string>
+    <string name="ar_delete_workspace_title">Delete project</string>
+    <string name="ar_delete_workspace_message">Delete project "%1$s"? All sessions in this project will also be deleted. This cannot be undone.</string>
+    <string name="ar_delete_session_title">Delete session</string>
+    <string name="ar_delete_session_message">Delete session "%1$s"? This cannot be undone.</string>
+    <string name="ar_session_untitled">Untitled session</string>
 </resources>
 

@@ -15,11 +15,11 @@ class ArtifactParserTest {
         val input = """
             为了解决显示问题，我生成了以下文档：
             
-            <artifact identifier="test-doc" title="架构设计方案" type="text/markdown">
+            <mederi artifact docId="test-doc" title="架构设计方案" type="text/markdown">
             # 架构设计方案
             
             这是方案正文的第一段。
-            </artifact>
+            </mederi artifact>
             
             请查阅上述文档。
         """.trimIndent()
@@ -39,7 +39,7 @@ class ArtifactParserTest {
         val input = """
             我正在为您生成排版报告：
             
-            <artifact title="传统蒙古文排版评估">
+            <mederi artifact title="传统蒙古文排版评估">
             # 传统蒙古文排版评估
             
             正在实时流式输出中...
@@ -57,11 +57,11 @@ class ArtifactParserTest {
     @Test
     fun testArtifactWithoutTitleAttribute() {
         val input = """
-            <artifact>
+            <mederi artifact>
             # 自动提取的主标题
             
             正文内容...
-            </artifact>
+            </mederi artifact>
         """.trimIndent()
 
         val result = ArtifactParser.parse(input, isStreaming = false)
@@ -96,7 +96,7 @@ class ArtifactParserTest {
         val result = ArtifactParser.parse(input, isStreaming = false)
         println("LOG_OUTPUT: artifact=${result.artifact?.title}, lineCount=${result.artifact?.lineCount}")
         println("LOG_OUTPUT: preamble_tail=${result.preamble.takeLast(30).replace("\n", "\\n")}")
-        assertNull(result.artifact, "没有 <artifact> 标签的长文本不应被提取为 Artifact，否则会切断代码块")
+        assertNull(result.artifact, "没有 <mederi artifact> 标签的长文本不应被提取为 Artifact，否则会切断代码块")
         assertEquals(input, result.preamble)
     }
 }

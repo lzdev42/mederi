@@ -7,10 +7,12 @@ import ai.koog.agents.core.dsl.builder.node
 import ai.koog.agents.core.dsl.builder.strategy
 import ai.koog.agents.core.dsl.extension.HistoryCompressionStrategy
 import ai.koog.agents.core.dsl.extension.ReceivedToolResults
+import ai.koog.agents.core.dsl.extension.ToolCalls
 import ai.koog.agents.core.dsl.extension.nodeExecuteTools
 import ai.koog.agents.core.dsl.extension.nodeLLMCompressHistory
 import ai.koog.agents.core.dsl.extension.onToolCalls
 import ai.koog.agents.core.environment.ReceivedToolResult
+import ai.koog.agents.core.environment.ToolResultKind
 import ai.koog.agents.core.tools.ToolDescriptor
 import ai.koog.agents.ext.agent.HistoryCompressionConfig
 import ai.koog.prompt.Prompt
@@ -19,6 +21,8 @@ import ai.koog.prompt.message.MessagePart
 import ai.koog.prompt.message.RequestMetaInfo
 import ai.koog.prompt.streaming.StreamFrame
 import ai.koog.prompt.streaming.toMessageResponse
+import ai.koog.serialization.JSONObject
+import ai.koog.serialization.JSONPrimitive
 import ai.koog.utils.time.KoogClock
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
@@ -102,53 +106,161 @@ internal fun List<StreamFrame>.mergeFragmentedText(): List<StreamFrame> {
     return out
 }
 
+internal const val MALFORMED_TOOL_ARGS_PLACEHOLDER = """{"_invalid_json_syntax":true}"""
+private const val MAX_CONSECUTIVE_MALFORMED_TOOL_JSON_ROUNDS = 3
+
+internal data class MalformedToolCallRecord(
+    val callId: String,
+    val toolName: String,
+    val aiFeedback: String,
+    val fatalException: JsonRecordException,
+)
+
+internal class ToolJsonRecoveryState {
+    private var consecutiveMalformedRounds = 0
+    private val pendingMalformedByCallId = linkedMapOf<String, MalformedToolCallRecord>()
+    private var lastCalls: List<MessagePart.Tool.Call> = emptyList()
+
+    fun beginTurnResponse(malformed: List<MalformedToolCallRecord>) {
+        pendingMalformedByCallId.clear()
+        if (malformed.isEmpty()) {
+            consecutiveMalformedRounds = 0
+            return
+        }
+        consecutiveMalformedRounds++
+        if (consecutiveMalformedRounds > MAX_CONSECUTIVE_MALFORMED_TOOL_JSON_ROUNDS) {
+            throw malformed.first().fatalException
+        }
+        malformed.forEach { pendingMalformedByCallId[it.callId] = it }
+    }
+
+    fun filterValidCalls(calls: ToolCalls): ToolCalls {
+        lastCalls = calls.toolCalls
+        val valid = calls.toolCalls.filter { call ->
+            val id = call.id
+            id == null || id !in pendingMalformedByCallId
+        }
+        return ToolCalls(valid)
+    }
+
+    fun mergeResults(executed: ReceivedToolResults): ReceivedToolResults {
+        if (pendingMalformedByCallId.isEmpty() || lastCalls.isEmpty()) return executed
+        val executedById = executed.toolResults.associateBy { it.id }
+        val unusedExecuted = ArrayDeque(executed.toolResults.filter { it.id == null })
+        val merged = lastCalls.mapNotNull { call ->
+            val id = call.id
+            val malformed = if (id != null) pendingMalformedByCallId[id] else null
+            if (malformed != null) {
+                ReceivedToolResult(
+                    id = malformed.callId,
+                    tool = malformed.toolName,
+                    toolArgs = JSONObject(emptyMap()),
+                    toolDescription = null,
+                    output = malformed.aiFeedback,
+                    resultKind = ToolResultKind.ValidationError(malformed.fatalException),
+                    result = JSONPrimitive.of(malformed.aiFeedback),
+                )
+            } else {
+                (if (id != null) executedById[id] else null) ?: unusedExecuted.removeFirstOrNull()
+            }
+        }
+        pendingMalformedByCallId.clear()
+        lastCalls = emptyList()
+        return ReceivedToolResults(merged)
+    }
+}
+
 internal fun List<StreamFrame>.toAssistantMessageSafe(tools: List<ToolDescriptor> = emptyList()): Message.Assistant {
+    val (assistant, malformed) = toAssistantMessagePrepared(tools)
+    if (malformed.isNotEmpty()) throw malformed.first().fatalException
+    return assistant
+}
+
+internal fun List<StreamFrame>.toAssistantMessagePrepared(
+    tools: List<ToolDescriptor> = emptyList(),
+): Pair<Message.Assistant, List<MalformedToolCallRecord>> {
     val start = System.nanoTime()
     // 未完成的推理也是真实输出；Koog 只从 Complete 帧重建消息，不能丢掉末尾 delta。
     val normalized = mutableListOf<StreamFrame>()
-    val pendingReasoning = StringBuilder()
+    val pendingReasoningText = StringBuilder()
+    val pendingReasoningSummary = StringBuilder()
+    fun flushPendingReasoning() {
+        if (pendingReasoningText.isNotEmpty() || pendingReasoningSummary.isNotEmpty()) {
+            normalized.add(
+                StreamFrame.ReasoningComplete(
+                    id = null,
+                    content = if (pendingReasoningText.isNotEmpty()) listOf(pendingReasoningText.toString()) else emptyList(),
+                    summary = if (pendingReasoningSummary.isNotEmpty()) listOf(pendingReasoningSummary.toString()) else null,
+                )
+            )
+            pendingReasoningText.clear()
+            pendingReasoningSummary.clear()
+        }
+    }
     for (frame in this) {
         when (frame) {
-            is StreamFrame.ReasoningDelta -> pendingReasoning.append(frame.text.orEmpty())
-            is StreamFrame.ReasoningComplete -> pendingReasoning.clear()
-            is StreamFrame.End -> if (pendingReasoning.isNotEmpty()) {
-                normalized.add(StreamFrame.ReasoningComplete(null, listOf(pendingReasoning.toString())))
-                pendingReasoning.clear()
+            is StreamFrame.ReasoningDelta -> {
+                pendingReasoningText.append(frame.text.orEmpty())
+                pendingReasoningSummary.append(frame.summary.orEmpty())
             }
+            is StreamFrame.ReasoningComplete -> {
+                pendingReasoningText.clear()
+                pendingReasoningSummary.clear()
+            }
+            is StreamFrame.End -> flushPendingReasoning()
             else -> Unit
         }
         normalized.add(frame)
     }
-    if (pendingReasoning.isNotEmpty()) {
-        normalized.add(StreamFrame.ReasoningComplete(null, listOf(pendingReasoning.toString())))
-    }
+    flushPendingReasoning()
     val merged = normalized.mergeFragmentedToolCalls()
         .mergeFragmentedReasoning()
         .mergeFragmentedText()
         .filterNot { it is StreamFrame.TextComplete && it.text.isBlank() }
-    merged.filterIsInstance<StreamFrame.ToolCallComplete>().forEach { call ->
-        requireToolCallArguments(call.content, tools.firstOrNull { it.name == call.name })
+
+    val malformed = mutableListOf<MalformedToolCallRecord>()
+    var syntheticIdx = 0
+    val prepared = merged.map { frame ->
+        if (frame !is StreamFrame.ToolCallComplete) return@map frame
+        val descriptor = tools.firstOrNull { it.name == frame.name }
+        when (val check = prepareInboundToolArguments(frame.name, frame.content, descriptor)) {
+            is InboundToolArgumentsResult.Valid ->
+                if (check.arguments == frame.content) frame else frame.copy(content = check.arguments)
+            is InboundToolArgumentsResult.Invalid -> {
+                val safeId = frame.id?.takeIf { it.isNotBlank() } ?: "call_malformed_${++syntheticIdx}"
+                malformed.add(MalformedToolCallRecord(safeId, frame.name, check.aiFeedback, check.fatalException))
+                frame.copy(id = safeId, content = MALFORMED_TOOL_ARGS_PLACEHOLDER)
+            }
+        }
     }
-    val rebuilt = merged.toMessageResponse()
+
+    val rebuilt = prepared.toMessageResponse()
     val toolCalls = rebuilt.parts.filterIsInstance<MessagePart.Tool.Call>()
     xyz.mederi.debug.DebugLog.event(
         "StreamRebuild",
         "rebuilt assistant: parts=${rebuilt.parts.map { it::class.simpleName }}, " +
             "finishReason=${rebuilt.finishReason}, toolCalls=${toolCalls.map { "${it.tool}(${it.args.toString().take(80)})" }}, " +
-            "tookMs=${(System.nanoTime() - start) / 1_000_000}"
+            "malformed=${malformed.size}, tookMs=${(System.nanoTime() - start) / 1_000_000}"
     )
-    return rebuilt
+    return rebuilt to malformed
 }
 
 /** 网络抛错/取消（用户中止、关闭应用）时保留已输出正文/推理落库，再向上抛原异常；绝不执行中断的工具调用。 */
 internal suspend fun Flow<StreamFrame>.collectAssistantPreservingPartial(
     persister: TurnIncrementalPersister?, responseId: String?,
     tools: List<ToolDescriptor> = emptyList(),
+    recoveryState: ToolJsonRecoveryState? = null,
 ): Message.Assistant {
     val frames = mutableListOf<StreamFrame>()
     try {
         recordRequestUsage(persister, responseId).collect { frames.add(it) }
-        return frames.toAssistantMessageSafe(tools)
+        val (assistant, malformed) = frames.toAssistantMessagePrepared(tools)
+        if (recoveryState != null) {
+            recoveryState.beginTurnResponse(malformed)
+        } else if (malformed.isNotEmpty()) {
+            throw malformed.first().fatalException
+        }
+        return assistant
     } catch (error: Throwable) {
         // 取消（用户中止/关闭应用）与流错误同构：半截正文必须先落库再 rethrow
         // （persist-then-rethrow——"手动关闭一定保存"）。persist 失败不吞原异常。
@@ -264,6 +376,25 @@ internal fun SteeringItem.toKoogSteering(includeImages: Boolean = true): Message
         ), includeImages = includeImages
     ) as Message.User
 
+private suspend fun ai.koog.agents.core.agent.session.AIAgentLLMWriteSession.collectAndPersistStreamingResponse(
+    persister: TurnIncrementalPersister?,
+    recoveryState: ToolJsonRecoveryState,
+): Message.Assistant {
+    val startNs = System.nanoTime()
+    val responseId = persister?.beginResponse()
+    val response = requestTurnStreaming()
+        .collectAssistantPreservingPartial(persister, responseId, tools, recoveryState)
+        .let { if (responseId != null) it.copy(id = responseId) else it }
+    val durationMs = (System.nanoTime() - startNs) / 1_000_000
+    // requestLLMStreaming() 不会自动追加响应。空响应只保留在历史诊断中。
+    if (response.parts.isNotEmpty()) appendPrompt { message(response) }
+    // 增量持久化：LLM 响应到达即落库。turn 中途崩溃时本轮对话不丢
+    // （ChatMemory 的 strategy 级 store 只在 turn 正常结束时执行）
+    persister?.persistAssistant(response, durationMs)
+    responseId?.let { persister?.completeResponse(it) }
+    return response
+}
+
 /**
  * Koog nodeLLMSendToolResults 的可持久化变体：tool results 落库后再请求下一轮 LLM。
  *
@@ -274,7 +405,8 @@ internal fun SteeringItem.toKoogSteering(includeImages: Boolean = true): Message
  */
 private fun nodeLLMSendToolResultsPersistable(
     persister: TurnIncrementalPersister?,
-    pollSteering: (() -> SteeringItem?)? = null
+    pollSteering: (() -> SteeringItem?)? = null,
+    recoveryState: ToolJsonRecoveryState,
 ): AIAgentNodeDelegate<ReceivedToolResults, Message.Assistant> =
     node("send_tool_results") {
         // 与 beginResponse() 同理：生成稳定 ID，让增量落库版与内存 Prompt 版共用同一 ID，
@@ -301,22 +433,7 @@ private fun nodeLLMSendToolResultsPersistable(
                 else persister?.persistSteeringUserMessage(current.text, id = steerId, timestamp = current.timestamp)
                 steer = pollSteering?.invoke()
             }
-            // 流式与 nodeCallLLM 对齐：requestLLM() 是非流式——工具轮之后的
-            // LLM 响应（含 turn 的最终文本回复）从不产生 MESSAGE_DELTA，
-            // UI 只能在 MESSAGE_COMPLETED 后靠快照刷新看到整段文字（端到端实测）。
-            // 显式计时：Koog metaInfo.timestamp 是流结束时刻，推算 durationMs≈0，
-            // 故围绕 requestLLMStreaming 前后测量真实流耗时（含推理+正文）。
-            val startNs = System.nanoTime()
-            val responseId = persister?.beginResponse()
-            val response = requestTurnStreaming().collectAssistantPreservingPartial(persister, responseId, tools).let {
-                if (responseId != null) it.copy(id = responseId) else it
-            }
-            val durationMs = (System.nanoTime() - startNs) / 1_000_000
-            // requestLLMStreaming() 不会自动追加响应。空响应只保留在历史诊断中。
-            if (response.parts.isNotEmpty()) appendPrompt { message(response) }
-            persister?.persistAssistant(response, durationMs)
-            responseId?.let { persister?.completeResponse(it) }
-            response
+            collectAndPersistStreamingResponse(persister, recoveryState)
         }
     }
 
@@ -324,54 +441,12 @@ fun mederiSingleRunStrategy(
     persister: TurnIncrementalPersister? = null,
     pollSteering: (() -> SteeringItem?)? = null
 ): AIAgentGraphStrategy<String, String> =
-    strategy<String, String>(MederiIdentity.PRODUCT_NAME + "_single_run") {
-        val nodeCallLLM by node<String, Message.Assistant>("call_llm_streaming") { message ->
-            llm.writeSession {
-                if (message != MEDERI_INPUT_PERSISTED) appendPrompt { user(message) }
-                // 显式计时：Koog metaInfo.timestamp=流结束时刻，推算 durationMs≈0，必须实测
-                val startNs = System.nanoTime()
-                val responseId = persister?.beginResponse()
-            val response = requestTurnStreaming().collectAssistantPreservingPartial(persister, responseId, tools).let {
-                if (responseId != null) it.copy(id = responseId) else it
-            }
-                val durationMs = (System.nanoTime() - startNs) / 1_000_000
-                // requestLLMStreaming() 不会自动追加响应。空响应只保留在历史诊断中。
-                if (response.parts.isNotEmpty()) appendPrompt { message(response) }
-                // 增量持久化：LLM 响应到达即落库。turn 中途崩溃时本轮对话不丢
-                // （ChatMemory 的 strategy 级 store 只在 turn 正常结束时执行）
-                persister?.persistAssistant(response, durationMs)
-            responseId?.let { persister?.completeResponse(it) }
-                response
-            }
-        }
-        val nodeExecuteTool by nodeExecuteTools(parallel = true)
-        val nodeSendToolResult by nodeLLMSendToolResultsPersistable(persister, pollSteering)
-
-        val nodeCheckSteering by node<Message.Assistant, String>("check_steering") { response ->
-            val steer = pollSteering?.invoke()
-            if (steer != null) {
-                val steerId = steer.messageId ?: "msg_${java.util.UUID.randomUUID()}"
-                llm.writeSession {
-                    appendPrompt { message(steer.copy(messageId = steerId).toKoogSteering(persister?.includeImages ?: true)) }
-                }
-                if (steer.messageId != null) persister?.consumeSteering(steer)
-                else persister?.persistSteeringUserMessage(steer.text, id = steerId, timestamp = steer.timestamp)
-                MEDERI_INPUT_PERSISTED
-            } else {
-                response.textContent()
-            }
-        }
-
-        edge(nodeStart forwardTo nodeCallLLM)
-        edge(nodeCallLLM forwardTo nodeExecuteTool onToolCalls { true })
-        edge(nodeCallLLM forwardTo nodeCheckSteering onCondition { it.parts.none { part -> part is MessagePart.Tool.Call } })
-        edge(nodeExecuteTool forwardTo nodeSendToolResult)
-        // 有工具调用时继续工具循环。空响应和纯推理响应也会进入 steering 检查。
-        edge(nodeSendToolResult forwardTo nodeExecuteTool onToolCalls { true })
-        edge(nodeSendToolResult forwardTo nodeCheckSteering onCondition { it.parts.none { part -> part is MessagePart.Tool.Call } })
-        edge(nodeCheckSteering forwardTo nodeCallLLM onCondition { it == MEDERI_INPUT_PERSISTED })
-        edge(nodeCheckSteering forwardTo nodeFinish onCondition { it != MEDERI_INPUT_PERSISTED })
-    }
+    buildMederiSingleRunStrategy(
+        name = MederiIdentity.PRODUCT_NAME + "_single_run",
+        compressionConfig = null,
+        persister = persister,
+        pollSteering = pollSteering,
+    )
 
 /**
  * Mederi 流式 + 自动压缩策略。
@@ -385,33 +460,39 @@ fun mederiSingleRunStrategyWithCompression(
     persister: TurnIncrementalPersister? = null,
     pollSteering: (() -> SteeringItem?)? = null
 ): AIAgentGraphStrategy<String, String> =
-    strategy<String, String>(MederiIdentity.PRODUCT_NAME + "_single_run_with_compression") {
-        // 流式 LLM 节点
+    buildMederiSingleRunStrategy(
+        name = MederiIdentity.PRODUCT_NAME + "_single_run_with_compression",
+        compressionConfig = config,
+        persister = persister,
+        pollSteering = pollSteering,
+    )
+
+private fun buildMederiSingleRunStrategy(
+    name: String,
+    compressionConfig: HistoryCompressionConfig?,
+    persister: TurnIncrementalPersister?,
+    pollSteering: (() -> SteeringItem?)?,
+): AIAgentGraphStrategy<String, String> =
+    strategy<String, String>(name) {
+        val recoveryState = ToolJsonRecoveryState()
+
         val nodeCallLLM by node<String, Message.Assistant>("call_llm_streaming") { message ->
             llm.writeSession {
                 if (message != MEDERI_INPUT_PERSISTED) appendPrompt { user(message) }
-                // 显式计时：Koog metaInfo.timestamp=流结束时刻，推算 durationMs≈0，必须实测
-                val startNs = System.nanoTime()
-                val responseId = persister?.beginResponse()
-            val response = requestTurnStreaming().collectAssistantPreservingPartial(persister, responseId, tools).let {
-                if (responseId != null) it.copy(id = responseId) else it
-            }
-                val durationMs = (System.nanoTime() - startNs) / 1_000_000
-                if (response.parts.isNotEmpty()) appendPrompt { message(response) }
-                // 增量持久化（同 mederiSingleRunStrategy）
-                persister?.persistAssistant(response, durationMs)
-            responseId?.let { persister?.completeResponse(it) }
-                response
+                collectAndPersistStreamingResponse(persister, recoveryState)
             }
         }
+        val nodeFilterValidTools by node<ToolCalls, ToolCalls>("filter_valid_tool_calls") { calls ->
+            recoveryState.filterValidCalls(calls)
+        }
         val nodeExecuteTool by nodeExecuteTools(parallel = true)
-        val nodeSendToolResult by nodeLLMSendToolResultsPersistable(persister, pollSteering)
-
-        // 压缩节点（Koog 原版，阻塞）
-        val nodeCompressHistory by nodeLLMCompressHistory<ReceivedToolResults>(
-            strategy = config.compressionStrategy,
-            retrievalModel = config.retrievalModel
-        )
+        val nodeEmptyToolResults by node<ToolCalls, ReceivedToolResults>("empty_tool_results") {
+            ReceivedToolResults(emptyList())
+        }
+        val nodeMergeMalformedResults by node<ReceivedToolResults, ReceivedToolResults>("merge_malformed_tool_results") { executed ->
+            recoveryState.mergeResults(executed)
+        }
+        val nodeSendToolResult by nodeLLMSendToolResultsPersistable(persister, pollSteering, recoveryState)
 
         val nodeCheckSteering by node<Message.Assistant, String>("check_steering") { response ->
             val steer = pollSteering?.invoke()
@@ -429,19 +510,32 @@ fun mederiSingleRunStrategyWithCompression(
         }
 
         edge(nodeStart forwardTo nodeCallLLM)
-        edge(nodeCallLLM forwardTo nodeExecuteTool onToolCalls { true })
+        edge(nodeCallLLM forwardTo nodeFilterValidTools onToolCalls { true })
         edge(nodeCallLLM forwardTo nodeCheckSteering onCondition { it.parts.none { part -> part is MessagePart.Tool.Call } })
 
-        edge(nodeExecuteTool forwardTo nodeCompressHistory onCondition {
-            llm.readSession { config.isHistoryTooBig(prompt) }
-        })
-        edge(nodeExecuteTool forwardTo nodeSendToolResult onCondition {
-            llm.readSession { !config.isHistoryTooBig(prompt) }
-        })
-        // 压缩完成后流向 nodeSendToolResult：正常持久化工具结果、注入 prompt 与引导消息并流式发送
-        edge(nodeCompressHistory forwardTo nodeSendToolResult)
+        edge(nodeFilterValidTools forwardTo nodeExecuteTool onCondition { it.toolCalls.isNotEmpty() })
+        edge(nodeFilterValidTools forwardTo nodeEmptyToolResults onCondition { it.toolCalls.isEmpty() })
+        edge(nodeExecuteTool forwardTo nodeMergeMalformedResults)
+        edge(nodeEmptyToolResults forwardTo nodeMergeMalformedResults)
 
-        edge(nodeSendToolResult forwardTo nodeExecuteTool onToolCalls { true })
+        if (compressionConfig != null) {
+            val nodeCompressHistory by nodeLLMCompressHistory<ReceivedToolResults>(
+                strategy = compressionConfig.compressionStrategy,
+                retrievalModel = compressionConfig.retrievalModel
+            )
+            edge(nodeMergeMalformedResults forwardTo nodeCompressHistory onCondition {
+                llm.readSession { compressionConfig.isHistoryTooBig(prompt) }
+            })
+            edge(nodeMergeMalformedResults forwardTo nodeSendToolResult onCondition {
+                llm.readSession { !compressionConfig.isHistoryTooBig(prompt) }
+            })
+            edge(nodeCompressHistory forwardTo nodeSendToolResult)
+        } else {
+            edge(nodeMergeMalformedResults forwardTo nodeSendToolResult)
+        }
+
+        // 有工具调用时继续工具循环。空响应和纯推理响应也会进入 steering 检查。
+        edge(nodeSendToolResult forwardTo nodeFilterValidTools onToolCalls { true })
         edge(nodeSendToolResult forwardTo nodeCheckSteering onCondition { it.parts.none { part -> part is MessagePart.Tool.Call } })
         edge(nodeCheckSteering forwardTo nodeCallLLM onCondition { it == MEDERI_INPUT_PERSISTED })
         edge(nodeCheckSteering forwardTo nodeFinish onCondition { it != MEDERI_INPUT_PERSISTED })

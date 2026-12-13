@@ -279,9 +279,21 @@ class HistoryStoreChatHistoryProvider(
                 is MessagePart.Text -> append("|t:").append(part.text)
                 is MessagePart.ToolCall -> append("|c:").append(part.id).append(':').append(part.tool).append(':').append(part.args)
                 is MessagePart.ToolResult -> append("|r:").append(part.id).append(':').append(part.tool).append(':').append(part.output)
-                is MessagePart.Reasoning -> append("|n:").append(part.content.joinToString("\u0001"))
+                is MessagePart.Reasoning -> {
+                    append("|n:").append(part.content.joinToString("\u0001"))
+                    part.summary?.takeIf { it.isNotEmpty() }?.let {
+                        append("|ns:").append(it.joinToString("\u0001"))
+                    }
+                    part.encrypted?.takeIf { it.isNotBlank() }?.let {
+                        append("|ne:").append(it)
+                    }
+                }
                 is MessagePart.Image -> append("|i:").append(part.url)
                 is MessagePart.File -> append("|f:").append(part.path)
+                is MessagePart.DocumentRef -> append("|d:")
+                    .append(part.docId).append(':')
+                    .append(part.title).append(':')
+                    .append(part.contentHash)
             }
         }
     }

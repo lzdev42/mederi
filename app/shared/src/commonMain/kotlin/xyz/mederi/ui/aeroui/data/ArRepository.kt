@@ -4,11 +4,16 @@ import kotlinx.coroutines.flow.Flow
 import xyz.mederi.core.contract.dto.ChatPromptInput
 import xyz.mederi.core.contract.dto.CreateProjectInput
 import xyz.mederi.core.contract.dto.UpdateConversationSettingsInput
+import xyz.mederi.core.contract.models.PlanDetail
+import xyz.mederi.core.contract.models.ProjectPlanItem
+import xyz.mederi.core.contract.models.QuestionRequest
 import xyz.mederi.ui.aeroui.ArAgentJob
-import xyz.mederi.ui.aeroui.ArDocumentItem
 import xyz.mederi.ui.aeroui.ArMessageItem
 import xyz.mederi.ui.aeroui.ArRequirementItem
+import xyz.mederi.core.contract.models.FileDiff
+import xyz.mederi.core.contract.models.SubagentState
 import xyz.mederi.ui.aeroui.ArRequirementStatus
+import xyz.mederi.ui.aeroui.ArRequirementType
 import xyz.mederi.ui.aeroui.ArSessionItem
 import xyz.mederi.ui.aeroui.ArSessionType
 import xyz.mederi.ui.aeroui.ArWorkspaceItem
@@ -18,8 +23,10 @@ import xyz.mederi.ui.aeroui.interaction.ArConversationRun
  * Aero UI 领域数据契约（Repository 接口）
  *
  * 保证 ViewModel 依赖于抽象契约，与数据源彻底解耦：
- * - 当前实现：[ArFakeRepository]（高仿真假数据仓库，模拟真实 Flow 与挂起调度）；
- * - 生产实现：直接注入对接 [xyz.mederi.core.contract.AiCore] 的真实生产仓库，View 与 ViewModel 零重构。
+ * - 唯一实现：[ArCoreRepository]，直连真实 [xyz.mederi.core.contract.AiCore] 契约；
+ * - 仅收敛已实现域：设置 / 会话 / 项目 / 审批 / 看板 / 概览（部分）/ 助理会话（部分）。
+ *   未接真域（文档中心、dock、runtime、工作目录、分支切换、助理任务/身份/密码）已从契约移除，
+ *   对应 UI 调用点在 ViewModel / Reducer 标记「实现中」，不再以假数据掩盖空态。
  *
  * 会话模型（ArSessionType，单向数据流）：
  * - [ArSessionType.WORK]：工作会话，必须挂载于工作区（workspaceId 非空）；
@@ -27,18 +34,37 @@ import xyz.mederi.ui.aeroui.interaction.ArConversationRun
  *   读取边界单向：助理可读工作会话记录，工作会话不能读助理记录（当前仅约定，落 core 时实现）；
  *   跨会话记忆由 Koog 向量插件提供，不改变本契约的会话粒度。
  *
- * 软件级工作目录（三层存储分层，启动时要求用户设定）：
+ * 软件级工作目录（三层存储分层，后续以真实现重新接入仓储契约）：
  * 1. `~/.mederi`：全局配置（设置、供应商等）；
- * 2. 软件级工作目录：对话内容、skills、会话记录——本契约通过 [observeWorkingDirectory] /
- *    [setWorkingDirectory] 暴露该能力（[Core不存在-新增]）；
+ * 2. 软件级工作目录：对话内容、skills、会话记录（[Core不存在-新增]，当前契约暂不暴露）；
  * 3. 项目级工作目录（各项目下的 `./mederi`）：项目内产物（计划、备忘等工作文件）。
+ *
+ * 助理会话（ASSISTANT_MAIN / ASSISTANT_SIDE）已切真；助理任务 / 身份 / 密码三域（[ArAssistantRepository]）
+ * 为 [Core不存在-新增] 且暂无实现，未纳入本契约；密码域的安全设计（钥匙串加密、
+ * AI 仅按 `fill_credentials(siteKey, credentialId)` 自动填入）见 [ArCredentialItem] KDoc。
  */
-interface ArRepository : ArSettingsRepository, ArDockRepository, ArOverviewRepository, ArRuntimeRepository {
+interface ArRepository : ArSettingsRepository, ArOverviewRepository {
     /** [Core已有] 对应 `AiCore.projects` */
     fun observeWorkspaces(): Flow<List<ArWorkspaceItem>>
 
     /** [Core已有] 观察指定工作区下的工作会话（ArSessionType.WORK）列表流 */
     fun observeWorkSessions(workspaceId: String): Flow<List<ArSessionItem>>
+
+    /** [Core已有] 跨项目全量工作会话流（首页「最近会话」/ 全部会话弹窗数据源），按 updatedAt 倒序，条目携带 projectName */
+    fun observeAllWorkSessions(): Flow<List<ArSessionItem>>
+
+    /**
+     * [Core不存在-新增] 观察上次打开项目（设备级偏好，与 AppState 同源；null = 无记录）。
+     * 用于 ArUI 启动「恢复上次工作区」：占位工作区匹配不到真项目时选此持久化项目。
+     */
+    fun observeLastProjectId(): Flow<String?>
+
+    /**
+     * [Core不存在-新增] 记录上次打开项目（null = 清除记录）。
+     *
+     * 偏好写入失败不阻断主流程（切项目）：调用方可忽略失败（fire-and-forget）。
+     */
+    suspend fun setLastProjectId(projectId: String?)
 
     /** [Core需改动] 观察全部助理会话（ArSessionType.ASSISTANT_MAIN 与 ASSISTANT_SIDE）；Core 目前无独立 assistant 会话类型字段 */
     fun observeAssistantSessions(): Flow<List<ArSessionItem>>
@@ -46,23 +72,44 @@ interface ArRepository : ArSettingsRepository, ArDockRepository, ArOverviewRepos
     /** [Core已有] 会话时间线流 */
     fun observeMessages(sessionId: String): Flow<List<ArMessageItem>>
 
+    /**
+     * [Core已有] 拉取会话（可选按 messageId 限定 turn）真实文件 diff。
+     * 不支持宿主默认空列表（diff 面板空态兜底）。
+     */
+    suspend fun loadTurnDiffs(sessionId: String, messageId: String? = null): Result<List<FileDiff>> =
+        Result.success(emptyList())
+
     /** [Core已有] 会话运行状态与错误反馈流 */
     fun observeConversationRun(conversationId: String): Flow<ArConversationRun>
 
     /** [Core不存在-新增] 需求看板条目流（ArUI 新功能） */
     fun observeRequirements(workspaceId: String): Flow<List<ArRequirementItem>>
 
-    /** [Core不存在-新增] 项目文档资产流（ArUI 新功能） */
-    fun observeDocuments(workspaceId: String): Flow<List<ArDocumentItem>>
+    /**
+     * [Core已有] 项目级计划列表流（对应 `AiCore.getProjectPlans`）：活跃 + 归档计划全量，
+     * status / version 原样保留；冷流，切换 projectId 或重新订阅时重新拉取。
+     */
+    fun observeProjectPlans(projectId: String): Flow<List<ProjectPlanItem>>
+
+    /** [Core已有] 对应 `AiCore.getPlanDetail`：计划详情（人话汇报数据源 + 人工确认项，只读）。 */
+    suspend fun getPlanDetail(projectId: String, planId: String): Result<PlanDetail> =
+        Result.failure(UnsupportedOperationException("Plan detail unavailable"))
 
     /** [Core已有] 会话子代理状态流（对应 `ConversationState.subagents`） */
     fun observeAgentJobs(sessionId: String): Flow<List<ArAgentJob>>
 
-    /** [Core不存在-新增] 观察当前软件级工作目录流（默认 "~"） */
-    fun observeWorkingDirectory(): Flow<String>
+    /** 会话单个子代理完整状态流（面板用；null = 无此 agent）。[Core已有] 对应 `AiCore.observeConversation` 快照 subagents。 */
+    fun observeSubagent(sessionId: String, agentId: String): Flow<SubagentState?>
 
     /** [Core已有] 对应 `AiCore.resolveQuestion` */
     suspend fun resolveQuestion(conversationId: String, questionId: String, answers: List<List<String>>): Result<Unit>
+
+    /**
+     * [Core已有] 读取会话当前挂起的提问（core 内存真相）；无挂起返回 null。
+     * 默认实现直接失败：新增仓储必须显式实现，避免静默返回 null 把卡片误判为「已失效」。
+     */
+    suspend fun getPendingQuestion(conversationId: String): QuestionRequest? =
+        error("getPendingQuestion is not supported by ${this::class.simpleName}")
 
     /** [Core已有] 对应 `AiCore.resolvePlanApproval` */
     suspend fun resolvePlanApproval(conversationId: String, planId: String, approved: Boolean): Result<Unit>
@@ -72,6 +119,13 @@ interface ArRepository : ArSettingsRepository, ArDockRepository, ArOverviewRepos
 
     /** [Core已有] 对应 `AiCore.getPlanDocument` */
     suspend fun getPlanDocument(conversationId: String, planId: String, subtaskIndex: Int? = null): Result<String>
+
+    /**
+     * [Core已有] 项目文档正文读取（对应 `AiCore.getProjectDocument`）：只按 projectId + docId，
+     * 不传消息里的本地路径。默认失败，避免新增仓储假造正文。
+     */
+    suspend fun readProjectDocument(projectId: String, docId: String): Result<String> =
+        Result.failure(UnsupportedOperationException("Project document unavailable"))
 
     /** [Core已有] 对应 `AiCore.sendMessage` */
     suspend fun sendMessage(conversationId: String, input: ChatPromptInput): Result<Unit>
@@ -100,14 +154,68 @@ interface ArRepository : ArSettingsRepository, ArDockRepository, ArOverviewRepos
     /** [Core已有] 对应 `AiCore.deleteProject` */
     suspend fun deleteProject(projectId: String): Result<Unit>
 
-    /** [Core需改动] 切换工作区当前分支（Core 目前仅有 `listWorkspaces` / `createWorkspaceBranch`，无轻量切换项目分支契约） */
-    suspend fun switchWorkspaceBranch(workspaceId: String, branch: String): Result<Unit>
-
-    /** [Core不存在-新增] 需求看板 CRUD（ArUI 新功能） */
-    suspend fun updateRequirementStatus(requirementId: String, newStatus: ArRequirementStatus): Result<Unit>
-    suspend fun addRequirement(workspaceId: String, title: String, desc: String, status: ArRequirementStatus): Result<ArRequirementItem>
-    suspend fun updateRequirement(requirement: ArRequirementItem): Result<Unit>
+    /** [Core已有] 需求看板 CRUD（D06 看板域，已切真：`AiCore.listRequirementSummaries` 等） */
+    /**
+     * 允许任意 6 状态迁移（含 DONE → IN_PROGRESS 重开）；[requirementId] 不存在时返回 failure。
+     * [revisionNote] 为修订说明（**必填**，空白被数据层门禁拒绝；状态未变返回 failure）。
+     */
+    suspend fun updateRequirementStatus(
+        requirementId: String,
+        newStatus: ArRequirementStatus,
+        revisionNote: String,
+    ): Result<Unit>
+    /**
+     * [Core不存在-新增] 新建需求条目。
+     *
+     * [title] 为空白时返回 failure；[summary] 为一行摘要（卡片 / open-items 提示词后缀），
+     * [detail] 为长文详情（需求逻辑或缺陷症状+复现步骤，不进提示词后缀）。
+     */
+    suspend fun addRequirement(
+        workspaceId: String,
+        title: String,
+        summary: String = "",
+        detail: String = "",
+        status: ArRequirementStatus = ArRequirementStatus.BACKLOG,
+        type: ArRequirementType = ArRequirementType.REQUIREMENT,
+    ): Result<ArRequirementItem>
+    /**
+     * 全量更新（标题空白返回 failure；条目不存在返回 failure）；createdAt 保持创建时不变，updatedAt 由数据层刷新。
+     * [revisionNote] 为修订说明（**必填**，空白被数据层门禁拒绝）；无实际变更（六字段全同）返回 failure。
+     */
+    suspend fun updateRequirement(requirement: ArRequirementItem, revisionNote: String): Result<Unit>
     suspend fun deleteRequirement(requirementId: String): Result<Unit>
+
+    /**
+     * [Core不存在-新增] 按 ID 取需求全量详情（含 [ArRequirementItem.detail]，对应 `kanban_tool` 详情查询）；
+     * 条目不存在返回 failure。
+     */
+    suspend fun getRequirementDetail(requirementId: String): Result<ArRequirementItem>
+
+    /** DONE 卡人工验收通过；reviewer 由调用方固定为本地用户标识 "user"。 */
+    suspend fun approveRequirement(requirementId: String, reviewer: String): Result<ArRequirementItem> =
+        Result.failure(UnsupportedOperationException("approveRequirement unavailable"))
+
+    /** DONE 卡人工验收驳回（原因必填，由 UI 守卫）；驳回后卡回 BACKLOG 并留 REJECTED 标记。 */
+    suspend fun rejectRequirement(requirementId: String, reviewer: String, reason: String): Result<ArRequirementItem> =
+        Result.failure(UnsupportedOperationException("rejectRequirement unavailable"))
+
+    /** 看板卡关联计划（活跃 + 归档 + 作废，仅该卡绑定的计划）。 */
+    suspend fun getRequirementPlans(projectId: String, cardId: String): Result<List<ProjectPlanItem>> =
+        Result.failure(UnsupportedOperationException("Requirement plans unavailable"))
+
+    /**
+     * [Core不存在-新增] 分页查询工作区 `DONE` 条目（对应 `kanban_tool` 已完成历史查询），
+     * 按 `updatedAt` 降序；`page < 1` / `pageSize < 1` 返回 failure。
+     */
+    suspend fun listDoneRequirements(workspaceId: String, page: Int = 1, pageSize: Int = 20): Result<List<ArRequirementItem>>
+
+    /**
+     * [Core不存在-新增] 格式化工作区 open items（非 `DONE`）供系统提示词动态后缀追加：
+     * 每行 `- [需求] #<id> <title> | <状态> | <摘要>`（摘要为空时省略尾部），
+     * **永不包含 [ArRequirementItem.detail]**；有 `DONE` 条目时附完成数 footer（提示经 `kanban_tool` 查询）。
+     * 无 open 且无 done 时返回空串。
+     */
+    suspend fun formatOpenKanbanPrompt(workspaceId: String): Result<String>
 
     /** [Core需改动] 对应 `AiCore.createConversation`，需支持无工作区的 `ASSISTANT_MAIN` / `ASSISTANT_SIDE` */
     suspend fun createSession(workspaceId: String?, title: String, type: ArSessionType): Result<ArSessionItem>
@@ -121,6 +229,4 @@ interface ArRepository : ArSettingsRepository, ArDockRepository, ArOverviewRepos
     /** [Core已有] 对应 `AiCore.stopSubagent` */
     suspend fun cancelAgentJob(jobId: String): Result<Unit>
 
-    /** [Core不存在-新增] 设置软件级工作目录 */
-    suspend fun setWorkingDirectory(path: String): Result<Unit>
 }

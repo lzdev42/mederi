@@ -21,7 +21,6 @@ import compose.icons.feathericons.Check
 import mederi.app.shared.generated.resources.Res
 import mederi.app.shared.generated.resources.ar_popup_sandbox_controlled
 import mederi.app.shared.generated.resources.ar_popup_sandbox_full
-import mederi.app.shared.generated.resources.ar_popup_sandbox_network
 import mederi.app.shared.generated.resources.ar_popup_sandbox_policy
 import org.jetbrains.compose.resources.stringResource
 import xyz.mederi.ui.aeroui.theme.LocalArColors
@@ -35,15 +34,14 @@ fun ArSandboxDropdownPopup(
     currentSandbox: String,
     onSelectSandbox: (String) -> Unit,
     onClose: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
 ) {
     val colors = LocalArColors.current
 
-    val options = listOf(
-        "full" to stringResource(Res.string.ar_popup_sandbox_full),
-        "controlled" to stringResource(Res.string.ar_popup_sandbox_controlled),
-        "network" to stringResource(Res.string.ar_popup_sandbox_network),
-    )
+    val options = buildList {
+        add("full" to stringResource(Res.string.ar_popup_sandbox_full))
+        add("controlled" to stringResource(Res.string.ar_popup_sandbox_controlled))
+    }
 
     DropdownMenu(
         expanded = isOpen,

@@ -2,6 +2,7 @@ package xyz.mederi.ui.aeroui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -13,6 +14,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -20,12 +22,10 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import compose.icons.FeatherIcons
-import compose.icons.feathericons.Check
 import compose.icons.feathericons.Folder
 import compose.icons.feathericons.Plus
 import mederi.app.shared.generated.resources.Res
 import mederi.app.shared.generated.resources.ar_popup_new_project
-import mederi.app.shared.generated.resources.ar_popup_selected
 import mederi.app.shared.generated.resources.ar_popup_workspace_header
 import org.jetbrains.compose.resources.stringResource
 import xyz.mederi.ui.aeroui.ArWorkspaceItem
@@ -42,6 +42,7 @@ fun ArWorkspaceDropdownPopup(
     onSelectWorkspace: (ArWorkspaceItem) -> Unit,
     onNewWorkspace: () -> Unit = {},
     onManageAll: () -> Unit = onNewWorkspace,
+    onActionRequest: (ArWorkspaceItem, ArItemActionKind) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -104,41 +105,46 @@ fun ArWorkspaceDropdownPopup(
 
         workspaces.forEach { ws ->
             val isSelected = ws.id == currentWorkspaceId
-            ArMenuItem(
-                isSelected = isSelected,
-                onClick = {
-                    onClose()
-                    onSelectWorkspace(ws)
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = FeatherIcons.Folder,
-                    contentDescription = null,
-                    tint = if (isSelected) colors.accentStrong else colors.textMuted,
-                    modifier = Modifier.size(13.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = ws.name,
-                    fontSize = 12.5.sp,
-                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (isSelected) colors.textPrimary else colors.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                ArMenuItem(
+                    isSelected = isSelected,
+                    onClick = {
+                        onClose()
+                        onSelectWorkspace(ws)
+                    },
                     modifier = Modifier.weight(1f)
-                )
-                if (isSelected) {
-                    Spacer(modifier = Modifier.width(4.dp))
+                ) {
                     Icon(
-                        imageVector = FeatherIcons.Check,
-                        contentDescription = stringResource(Res.string.ar_popup_selected),
-                        tint = colors.accentStrong,
+                        imageVector = FeatherIcons.Folder,
+                        contentDescription = null,
+                        tint = if (isSelected) colors.accentStrong else colors.textMuted,
                         modifier = Modifier.size(13.dp)
                     )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = ws.name,
+                        fontSize = 12.5.sp,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (isSelected) colors.textPrimary else colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
+                // 选中态仅靠颜色/字重区分，行尾改放更多操作入口
+                ArItemActionsMenu(
+                    onDeleteRequest = {
+                        onClose()
+                        onActionRequest(ws, ArItemActionKind.DELETE)
+                    },
+                    onRenameRequest = {
+                        onClose()
+                        onActionRequest(ws, ArItemActionKind.RENAME)
+                    },
+                )
             }
         }
     }

@@ -13,6 +13,8 @@ import xyz.mederi.plan.Notebook
 import xyz.mederi.plan.Plan
 import xyz.mederi.plan.PlanStatus
 import xyz.mederi.plan.PlanStore
+import xyz.mederi.plan.testPlanStore
+import xyz.mederi.plan.testProjectPlansRoot
 import xyz.mederi.prompt.EnvironmentInfoProvider
 import xyz.mederi.store.*
 import xyz.mederi.tools.FileSystemTools
@@ -226,16 +228,17 @@ class WorkspaceRuntimeTest {
     }
 
     @Test
-    fun keepsPlanNotebookAndReportsAtStableArtifactRoot(): Unit = fixture { tempFolder ->
+    fun keepsPlanAtProjectRootAndNotebookAtStableArtifactRoot(): Unit = fixture { tempFolder ->
         val projectDir = File(tempFolder, "proj-root").apply { mkdirs() }
         val worktreeDir = File(tempFolder, "worktree-isolated").apply { mkdirs() }
 
         val artifactRoot = File(projectDir, ".mederi").absolutePath
-        val planStore = PlanStore(listOf(worktreeDir.absolutePath), artifactRoot = artifactRoot)
+        val planStore = testPlanStore(tempFolder)
         val notebook = Notebook(listOf(worktreeDir.absolutePath), artifactRoot = artifactRoot)
 
         val plan = Plan(
             id = "plan_artifact_test",
+            projectId = "test-proj",
             title = "Artifact Test Plan",
             sessionId = "sess_artifact",
             status = PlanStatus.APPROVED,
@@ -247,16 +250,17 @@ class WorkspaceRuntimeTest {
         planStore.save(plan)
         notebook.append("Notebook entry recorded")
 
-        // 验证计划与 Notebook 落盘在稳定的宿主 projectDir/.mederi 下
-        val planFile = File(projectDir, ".mederi/plans/plan_artifact_test/plan.json")
+        // 计划只落软件工作目录的项目计划根；worktree 的 artifactRoot 不再影响计划落盘
+        val planFile = File(testProjectPlansRoot(tempFolder), "plans/plan_artifact_test/plan.json")
         val notebookFile = File(projectDir, ".mederi/notebook.md")
 
-        assertTrue(planFile.exists(), "Plan saved to stable artifactRoot")
+        assertTrue(planFile.exists(), "Plan saved to project plans root")
         assertTrue(notebookFile.exists(), "Notebook appended to stable artifactRoot")
         assertTrue(notebookFile.readText().contains("Notebook entry recorded"))
 
         // 验证隔离的工作区 checkout 目录下没有被污染创建 .mederi 运行时产物
         assertFalse(File(worktreeDir, ".mederi/plans").exists(), "工作区副本不含有计划产物")
+        assertFalse(File(artifactRoot, "plans").exists(), "artifactRoot 不再承载计划产物")
     }
 
     @Test

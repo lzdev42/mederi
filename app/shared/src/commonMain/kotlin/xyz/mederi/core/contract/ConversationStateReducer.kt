@@ -163,24 +163,33 @@ object ConversationStateReducer {
         CoreEventType.SESSION_UPDATED -> if (event.payload["inputAccepted"] == "true") {
             // 输入已被 Core 接收：仅刷新历史，不结束当前响应，也不清除等待用户的交互。
             snapshot
-        } else snapshot.copy(
-            conversation = snapshot.conversation.copy(status = ConversationStatus.Working),
-            // 新 turn 开始 = 上一轮的错误已过时（如"用户中止了对话"来自被回滚杀掉的旧 turn），
-            // 不清除会让错误横幅挂在重发的新 turn 上；同时清空上一轮未决的提问与审批，
-            // 并且强制复位上一轮遗留的 isStreaming 状态
-            messages = snapshot.messages.map { msg ->
-                if (msg.isStreaming) msg.copy(isStreaming = false) else msg
-            },
-            errorMessage = null,
-            pendingQuestion = null,
-            pendingPlanApproval = null,
-            errorId = null,
-            errorDiagnostic = null,
-            errorIsStreamInterrupted = false,
-            statusHint = null
-        )
+        } else {
+            val turnStarted = event.payload["turnStarted"] == "true"
+            snapshot.copy(
+                conversation = snapshot.conversation.copy(status = ConversationStatus.Working),
+                // 新 turn 开始 = 上一轮的错误已过时（如"用户中止了对话"来自被回滚杀掉的旧 turn），
+                // 不清除会让错误横幅挂在重发的新 turn 上；同时清空上一轮未决的提问与审批，
+                // 并且强制复位上一轮遗留的 isStreaming 状态
+                messages = snapshot.messages.map { msg ->
+                    if (msg.isStreaming) msg.copy(isStreaming = false) else msg
+                },
+                errorMessage = null,
+                pendingQuestion = null,
+                pendingPlanApproval = null,
+                errorId = null,
+                errorDiagnostic = null,
+                errorIsStreamInterrupted = false,
+                statusHint = null,
+                awaitingModelResponse = if (turnStarted) true else snapshot.awaitingModelResponse,
+                compactionRunning = if (turnStarted) false else snapshot.compactionRunning,
+            )
+        }
 
-        CoreEventType.MESSAGE_DELTA -> snapshot.withDelta(event).copy(statusHint = null, errorIsStreamInterrupted = false)
+        CoreEventType.MESSAGE_DELTA -> snapshot.withDelta(event).copy(
+            statusHint = null,
+            errorIsStreamInterrupted = false,
+            awaitingModelResponse = (event.payload["type"] ?: "text") == "response_started",
+        )
 
         CoreEventType.MESSAGE_COMPLETED -> {
             val now = currentTimeMillis()
@@ -195,10 +204,15 @@ object ConversationStateReducer {
             val finalMessageId = event.payload["finalMessageId"]?.takeIf { it.isNotBlank() }
             val turnId = event.payload["turnId"]
 
+            // 主 turn 结束但子代理仍在跑 → 会话仍在等子代理，必须保持 Working，
+            // 否则 ArUI isRunning / 侧栏项目「活动中」会误判为空闲。
+            val hasRunningSubagents = snapshot.subagents.any { it.status.equals("RUNNING", ignoreCase = true) }
             val completed = snapshot.copy(
                 pendingQuestion = null,
                 pendingPlanApproval = null,
-                conversation = snapshot.conversation.copy(status = ConversationStatus.Idle),
+                conversation = snapshot.conversation.copy(
+                    status = if (hasRunningSubagents) ConversationStatus.Working else ConversationStatus.Idle
+                ),
                 messages = snapshot.messages.map { msg ->
                     val isTarget = if (diffMessageId != null) msg.id == diffMessageId else msg.isStreaming
                     val updatedDiff = if (isTarget && diffSummary != null) diffSummary else msg.turnDiffSummary
@@ -222,7 +236,9 @@ object ConversationStateReducer {
                 errorId = event.payload["errorId"] ?: snapshot.errorId,
                 errorDiagnostic = event.payload["fullDiagnostic"] ?: snapshot.errorDiagnostic,
                 errorIsStreamInterrupted = streamInterrupted,
-                statusHint = null
+                statusHint = null,
+                awaitingModelResponse = false,
+                compactionRunning = false,
             )
             completed
         }
@@ -251,14 +267,17 @@ object ConversationStateReducer {
                 errorId = if (cancelled) null else event.payload["errorId"],
                 errorDiagnostic = if (cancelled) null else event.payload["fullDiagnostic"],
                 errorIsStreamInterrupted = !cancelled && event.payload["failureMode"] == "PREMATURE_CLOSE",
-                statusHint = null
+                statusHint = null,
+                awaitingModelResponse = false,
+                compactionRunning = false,
             )
         }
 
-        CoreEventType.STATUS -> {
+        CoreEventType.STATUS -> when {
             // 环境态状态事件：过程状态提示，不碰会话状态机。
-            // 其他 scope 的 STATUS 事件忽略（当前只有 provider 一个 scope）
-            if (event.payload["scope"] == "provider" && event.payload["code"] == "RETRYING") {
+            // provider 分支维持既有语义；compaction 分支只写两个标志，不写 statusHint，
+            // 旧 UI 的裸事件旁路不受影响。
+            event.payload["scope"] == "provider" && event.payload["code"] == "RETRYING" -> {
                 val attempt = event.payload["attempt"] ?: "?"
                 val max = event.payload["maxAttempts"] ?: "?"
                 val serverMsg = event.payload["message"]?.takeIf { it.isNotBlank() }
@@ -271,9 +290,16 @@ object ConversationStateReducer {
                         if (retryAt != null) append("|$retryAt")
                     }
                 )
-            } else if (event.payload["scope"] == "provider" && event.payload["code"] == "RETRY_FINISHED") {
+            }
+            event.payload["scope"] == "provider" && event.payload["code"] == "RETRY_FINISHED" ->
                 snapshot.copy(statusHint = null)
-            } else snapshot
+            event.payload["scope"] == "compaction" && event.payload["code"] == "RUNNING" ->
+                snapshot.copy(compactionRunning = true)
+            event.payload["scope"] == "compaction" && event.payload["code"] == "IDLE" ->
+                snapshot.copy(compactionRunning = false, awaitingModelResponse = false)
+            event.payload["scope"] == "compaction" && event.payload["code"] == "SKIPPED" ->
+                snapshot.copy(compactionRunning = false)
+            else -> snapshot
         }
 
         CoreEventType.TOOL_CALLED -> snapshot.withToolCalled(
@@ -281,7 +307,7 @@ object ConversationStateReducer {
             name = event.payload["tool"] ?: "tool",
             args = event.payload["args"] ?: "",
             event = event,
-        ).copy(statusHint = null)
+        ).copy(statusHint = null, awaitingModelResponse = false)
 
         CoreEventType.TOOL_RESULT -> snapshot.withToolResult(
             toolCallId = event.payload["toolCallId"] ?: "",
@@ -370,7 +396,7 @@ object ConversationStateReducer {
                 subtaskCount = event.payload["subtaskCount"]?.toIntOrNull() ?: subtasks.size,
                 status = "PENDING",
                 subtasks = subtasks,
-                replacesPlanId = event.payload["replacesPlanId"]
+                version = event.payload["version"]?.toIntOrNull() ?: 1,
             )
             val updatedList = (snapshot.planApprovals.filter { it.id != req.id } + req)
             snapshot.copy(
@@ -412,7 +438,7 @@ object ConversationStateReducer {
                         if (plan.id == planId) plan.copy(
                             status = newStatus ?: plan.status,
                             subtasks = newSubtasks ?: plan.subtasks,
-                            replacesPlanId = event.payload["replacesPlanId"] ?: plan.replacesPlanId
+                            version = event.payload["version"]?.toIntOrNull() ?: plan.version,
                         ) else plan
                     }
                 } else if (action == "created") {
@@ -425,7 +451,7 @@ object ConversationStateReducer {
                         subtaskCount = newSubtasks?.size ?: 0,
                         status = "APPROVED",
                         subtasks = newSubtasks.orEmpty(),
-                        replacesPlanId = event.payload["replacesPlanId"]
+                        version = event.payload["version"]?.toIntOrNull() ?: 1,
                     )
                 } else snapshot.planApprovals
             } else snapshot.planApprovals
@@ -445,7 +471,10 @@ object ConversationStateReducer {
             val approved = event.payload["approved"]?.toBooleanStrictOrNull() ?: true
             val updatedList = snapshot.planApprovals.map {
                 if (it.id == planId && it.status != "VOIDED") {
-                    it.copy(status = if (approved) "APPROVED" else "REJECTED")
+                    it.copy(
+                        status = if (approved) "APPROVED" else "REJECTED",
+                        version = event.payload["version"]?.toIntOrNull() ?: it.version,
+                    )
                 } else it
             }
             val anotherPlanIsPending = snapshot.pendingPlanApproval?.let { it.id != planId } == true
@@ -558,7 +587,21 @@ object ConversationStateReducer {
         CoreEventType.SUBAGENT_DISCARDED -> {
             val currentMap = snapshot.subagents.associateBy { it.agentId }
             val updatedMap = SubagentTracker.apply(currentMap, event)
-            snapshot.copy(subagents = updatedMap.values.sortedBy { it.startedAt })
+            val updated = snapshot.copy(subagents = updatedMap.values.sortedBy { it.startedAt })
+            val anyRunning = updated.subagents.any { it.status.equals("RUNNING", ignoreCase = true) }
+            val status = when {
+                event.type == CoreEventType.SUBAGENT_STARTED -> ConversationStatus.Working
+                // 最后一个子代理终态且主 turn 已无流式消息 → 回落 Idle；主 turn 还在跑则保持 Working。
+                event.type in setOf(
+                    CoreEventType.SUBAGENT_COMPLETED,
+                    CoreEventType.SUBAGENT_ERROR,
+                    CoreEventType.SUBAGENT_STOPPED,
+                    CoreEventType.SUBAGENT_DISCARDED,
+                ) && !anyRunning && updated.messages.none { it.isStreaming } &&
+                    updated.conversation.status == ConversationStatus.Working -> ConversationStatus.Idle
+                else -> updated.conversation.status
+            }
+            updated.copy(conversation = updated.conversation.copy(status = status))
         }
 
         // 后台任务生命周期事件（暂时保持不变）
@@ -652,6 +695,9 @@ object ConversationStateReducer {
                 conversation = snapshot.conversation.copy(pinned = pinned)
             )
         }
+
+        // D06：看板变更不影响会话状态（独立观察流消费）
+        CoreEventType.REQUIREMENTS_CHANGED -> snapshot
     }
 
     // ------------------------------------------------------------------

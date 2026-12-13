@@ -11,6 +11,16 @@ enum class SessionStatus {
 }
 
 /**
+ * 会话类型。
+ *
+ * WORK 是默认的项目工作会话；ASSISTANT_MAIN / ASSISTANT_SIDE 是挂「隐藏系统项目 assistant」的
+ * 助理会话（主聊 / 旁聊），显式字段区分，不靠 projectId 魔法值推断。
+ */
+enum class SessionType {
+    WORK, ASSISTANT_MAIN, ASSISTANT_SIDE
+}
+
+/**
  * 持久会话容器。
  *
  * Session 是对话历史的容器，记录用户最后一次选择的配置。
@@ -58,5 +68,7 @@ data class Session(
     val pinned: Boolean = false,
     /** 未覆盖的角色动态使用系统默认；空配置表示显式继承父会话。 */
     val subagentConfigs: Map<SubagentRole, SubagentModelConfig> = emptyMap(),
-    val subagentMaxConcurrent: Int? = null
+    val subagentMaxConcurrent: Int? = null,
+    /** 会话类型（默认 WORK；助理会话 = ASSISTANT_MAIN / ASSISTANT_SIDE）。放末尾保持既有构造点位置参数兼容。 */
+    val sessionType: SessionType = SessionType.WORK
 )

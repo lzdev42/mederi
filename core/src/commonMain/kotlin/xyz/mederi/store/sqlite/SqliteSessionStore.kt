@@ -10,6 +10,7 @@ import xyz.mederi.domain.model.AgentMode
 import xyz.mederi.domain.model.AIModel
 import xyz.mederi.domain.model.Session
 import xyz.mederi.domain.model.SessionStatus
+import xyz.mederi.domain.model.SessionType
 import xyz.mederi.domain.model.TodoItem
 import xyz.mederi.domain.model.decodeTodos
 import xyz.mederi.domain.model.encodeTodos
@@ -41,6 +42,7 @@ class SqliteSessionStore(private val db: DatabaseManager) : SessionStore {
             Session(
                 id = row.id,
                 projectId = row.project_id,
+                sessionType = SessionType.valueOf(row.session_type),
                 title = row.title,
                 status = SessionStatus.valueOf(row.status),
                 agentMode = AgentMode.valueOf(row.agent_mode),
@@ -68,6 +70,7 @@ class SqliteSessionStore(private val db: DatabaseManager) : SessionStore {
             Session(
                 id = row.id,
                 projectId = row.project_id,
+                sessionType = SessionType.valueOf(row.session_type),
                 title = row.title,
                 status = SessionStatus.valueOf(row.status),
                 agentMode = AgentMode.valueOf(row.agent_mode),
@@ -94,6 +97,7 @@ class SqliteSessionStore(private val db: DatabaseManager) : SessionStore {
         queries.insertSession(
             id = session.id,
             project_id = session.projectId,
+            session_type = session.sessionType.name,
             title = session.title,
             status = session.status.name,
             agent_mode = session.agentMode.name,

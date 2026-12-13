@@ -120,6 +120,7 @@ internal fun ArSettingsScreen(state: ArSettingsScreenState, onIntent: (ArWorkspa
                                             language = data.language,
                                             onCommand = command,
                                             workingDirectory = state.workingDirectory,
+                                            legacyDataDirectoryHint = state.legacyDataDirectoryHint,
                                             onSetWorkingDirectory = { onIntent(ArWorkspaceIntent.SetWorkingDirectory(it)) },
                                         )
                                         ArSettingsTab.PROVIDERS -> ArProviderSettings(

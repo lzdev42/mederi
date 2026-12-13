@@ -39,6 +39,8 @@ private fun domainPartTokens(part: MessagePart): Int = when (part) {
     // 视觉编码器一张图典型 300~1500 token，固定取高值：低估会漏压，高估无害
     is MessagePart.Image -> 2000
     is MessagePart.File -> 0
+    // 文档正文不进入模型上下文，只计引用本身
+    is MessagePart.DocumentRef -> weightedTokens(part.title + part.path)
 }
 
 // ==================== Koog Message（infrastructure.koog 层） ====================

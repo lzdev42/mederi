@@ -26,6 +26,8 @@ fun ArRequirementStatusDot(
         ArRequirementStatus.BACKLOG -> colors.dotIdle
         ArRequirementStatus.IN_PROGRESS -> colors.blue
         ArRequirementStatus.IN_REVIEW -> colors.amber
+        ArRequirementStatus.BLOCKED -> colors.purple
+        ArRequirementStatus.FAILED -> colors.dotError
         ArRequirementStatus.DONE -> colors.dotDone
     }
 

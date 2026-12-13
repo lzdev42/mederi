@@ -16,6 +16,7 @@
 CREATE TABLE IF NOT EXISTS sessions (
     id              TEXT NOT NULL,
     project_id      TEXT NOT NULL,
+    session_type    TEXT NOT NULL DEFAULT 'WORK',
     title           TEXT NOT NULL DEFAULT '',
     status          TEXT NOT NULL DEFAULT 'IDLE',
     agent_mode      TEXT NOT NULL DEFAULT 'AUTONOMOUS',
@@ -41,24 +42,24 @@ CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project_id);
 
 -- 插入会话
 insertSession:
-INSERT INTO sessions (id, project_id, title, status, agent_mode, ai_model, reasoning_level, api_key_id, env, todos, active_skills, draft_text, created_at, updated_at, workspace_id, associated_worktree_id, archived_at, pinned, subagent_configs, subagent_max_concurrent)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+INSERT INTO sessions (id, project_id, session_type, title, status, agent_mode, ai_model, reasoning_level, api_key_id, env, todos, active_skills, draft_text, created_at, updated_at, workspace_id, associated_worktree_id, archived_at, pinned, subagent_configs, subagent_max_concurrent)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- 查询所有会话（按更新时间降序）
 listSessions:
-SELECT id, project_id, title, status, agent_mode, ai_model, reasoning_level, api_key_id, env, todos, active_skills, draft_text, created_at, updated_at, workspace_id, associated_worktree_id, archived_at, pinned, subagent_configs, subagent_max_concurrent
+SELECT id, project_id, session_type, title, status, agent_mode, ai_model, reasoning_level, api_key_id, env, todos, active_skills, draft_text, created_at, updated_at, workspace_id, associated_worktree_id, archived_at, pinned, subagent_configs, subagent_max_concurrent
 FROM sessions
 ORDER BY updated_at DESC;
 
 -- 按 ID 查询会话
 getSession:
-SELECT id, project_id, title, status, agent_mode, ai_model, reasoning_level, api_key_id, env, todos, active_skills, draft_text, created_at, updated_at, workspace_id, associated_worktree_id, archived_at, pinned, subagent_configs, subagent_max_concurrent
+SELECT id, project_id, session_type, title, status, agent_mode, ai_model, reasoning_level, api_key_id, env, todos, active_skills, draft_text, created_at, updated_at, workspace_id, associated_worktree_id, archived_at, pinned, subagent_configs, subagent_max_concurrent
 FROM sessions
 WHERE id = ?;
 
 -- 按项目查询会话
 listSessionsByProject:
-SELECT id, project_id, title, status, agent_mode, ai_model, reasoning_level, api_key_id, env, todos, active_skills, draft_text, created_at, updated_at, workspace_id, associated_worktree_id, archived_at, pinned, subagent_configs, subagent_max_concurrent
+SELECT id, project_id, session_type, title, status, agent_mode, ai_model, reasoning_level, api_key_id, env, todos, active_skills, draft_text, created_at, updated_at, workspace_id, associated_worktree_id, archived_at, pinned, subagent_configs, subagent_max_concurrent
 FROM sessions
 WHERE project_id = ?
 ORDER BY updated_at DESC;
@@ -383,3 +384,169 @@ ORDER BY updated_at DESC;
 deleteWorkspaceOperation:
 DELETE FROM workspace_operations
 WHERE id = ?;
+
+
+-- ============================================================
+-- 需求看板表（requirements）与修订记录表（requirement_revisions）
+-- ============================================================
+-- 项目级（键控 project_id），非会话级。
+-- 存储即真相：payload 列存 Requirement 全量 JSON；常用查询列
+-- （type/title/status/created_at/updated_at）独立提升。
+-- 时间戳列（created_at/updated_at）TEXT 存 epoch 毫秒字符串
+-- （与既有 data.db 全 TEXT 时间列一致；等长毫秒字符串字典序 == 数值序，
+-- ORDER BY updated_at DESC 正确）。
+-- 修订记录强制门禁在 Manager 层：一切 update 必须带 revisionNote，
+-- 修订行由 Manager 自动 append，changedFields 由 Manager 比对旧/新派生。
+
+CREATE TABLE IF NOT EXISTS requirements (
+    id          TEXT NOT NULL PRIMARY KEY,
+    project_id  TEXT NOT NULL,
+    type        TEXT NOT NULL,
+    title       TEXT NOT NULL,
+    status      TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    payload     TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_requirements_project ON requirements(project_id);
+
+insertRequirement:
+INSERT OR REPLACE INTO requirements (id, project_id, type, title, status, created_at, updated_at, payload)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+
+updateRequirement:
+UPDATE requirements
+SET project_id = ?, type = ?, title = ?, status = ?, created_at = ?, updated_at = ?, payload = ?
+WHERE id = ?;
+
+getRequirement:
+SELECT id, project_id, type, title, status, created_at, updated_at, payload
+FROM requirements
+WHERE id = ?;
+
+listRequirementsByProject:
+SELECT id, project_id, type, title, status, created_at, updated_at, payload
+FROM requirements
+WHERE project_id = ?
+ORDER BY updated_at DESC;
+
+listDoneByProject:
+SELECT id, project_id, type, title, status, created_at, updated_at, payload
+FROM requirements
+WHERE project_id = ? AND status = 'DONE'
+ORDER BY updated_at DESC
+LIMIT ? OFFSET ?;
+
+deleteRequirement:
+DELETE FROM requirements
+WHERE id = ?;
+
+deleteRequirementsByProject:
+DELETE FROM requirements
+WHERE project_id = ?;
+
+CREATE TABLE IF NOT EXISTS requirement_revisions (
+    requirement_id  TEXT NOT NULL,
+    revision_note   TEXT NOT NULL,
+    created_at      TEXT NOT NULL,
+    payload         TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_requirement_revisions_req ON requirement_revisions(requirement_id);
+
+insertRevision:
+INSERT INTO requirement_revisions (requirement_id, revision_note, created_at, payload)
+VALUES (?, ?, ?, ?);
+
+listRevisions:
+SELECT requirement_id, revision_note, created_at, payload
+FROM requirement_revisions
+WHERE requirement_id = ?
+ORDER BY created_at ASC;
+
+deleteRevisionsByRequirement:
+DELETE FROM requirement_revisions
+WHERE requirement_id = ?;
+
+deleteRevisionsByProject:
+DELETE FROM requirement_revisions
+WHERE requirement_id IN (SELECT id FROM requirements WHERE project_id = ?);
+
+
+-- ============================================================
+-- 项目文档表（documents）
+-- ============================================================
+-- artifact 物化后的文档索引：消息侧只保留 DocumentRef，正文存 content_md。
+-- (message_id, block_index) 唯一 = 一条消息里每个 artifact 块最多一份文档；
+-- 不依赖外键级联，删消息/会话/项目时由 DocumentStore 显式清理并回传 path。
+
+CREATE TABLE IF NOT EXISTS documents (
+    doc_id       TEXT PRIMARY KEY,
+    project_id   TEXT,
+    session_id   TEXT NOT NULL,
+    message_id   TEXT NOT NULL,
+    block_index  INTEGER NOT NULL,
+    title        TEXT NOT NULL,
+    path         TEXT NOT NULL,
+    mime_type    TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    size_bytes   INTEGER NOT NULL,
+    line_count   INTEGER NOT NULL,
+    char_count   INTEGER NOT NULL,
+    status       TEXT NOT NULL,
+    content_md   TEXT NOT NULL,
+    created_at   TEXT NOT NULL,
+    UNIQUE (message_id, block_index)
+);
+
+CREATE INDEX IF NOT EXISTS idx_documents_project_doc ON documents(project_id, doc_id);
+CREATE INDEX IF NOT EXISTS idx_documents_session ON documents(session_id);
+CREATE INDEX IF NOT EXISTS idx_documents_message ON documents(message_id);
+
+insertDocument:
+INSERT INTO documents (doc_id, project_id, session_id, message_id, block_index, title, path, mime_type, content_hash, size_bytes, line_count, char_count, status, content_md, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+getDocumentByMessageBlock:
+SELECT doc_id, project_id, session_id, message_id, block_index, title, path, mime_type, content_hash, size_bytes, line_count, char_count, status, content_md, created_at
+FROM documents
+WHERE message_id = ? AND block_index = ?;
+
+getDocumentByProjectDoc:
+SELECT doc_id, project_id, session_id, message_id, block_index, title, path, mime_type, content_hash, size_bytes, line_count, char_count, status, content_md, created_at
+FROM documents
+WHERE project_id = ? AND doc_id = ?;
+
+-- docId 全局唯一（session|message|ordinal 哈希）：projectId 缺失/过期或不一致时按唯一键定位。
+getDocumentByDoc:
+SELECT doc_id, project_id, session_id, message_id, block_index, title, path, mime_type, content_hash, size_bytes, line_count, char_count, status, content_md, created_at
+FROM documents
+WHERE doc_id = ?;
+
+listDocumentsByProject:
+SELECT doc_id, project_id, session_id, message_id, block_index, title, path, mime_type, content_hash, size_bytes, line_count, char_count, status, content_md, created_at
+FROM documents
+WHERE project_id = ?
+ORDER BY created_at ASC, block_index ASC;
+
+documentPathsByMessage:
+SELECT path FROM documents WHERE message_id = ? ORDER BY block_index ASC;
+
+documentPathsBySession:
+SELECT path FROM documents WHERE session_id = ? ORDER BY created_at ASC;
+
+documentPathsByProject:
+SELECT path FROM documents WHERE project_id = ? ORDER BY created_at ASC;
+
+deleteDocumentsByMessage:
+DELETE FROM documents WHERE message_id = ?;
+
+deleteDocumentsBySession:
+DELETE FROM documents WHERE session_id = ?;
+
+deleteDocumentsByProject:
+DELETE FROM documents WHERE project_id = ?;
+
+updateDocumentStatus:
+UPDATE documents SET status = ? WHERE doc_id = ?;

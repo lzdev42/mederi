@@ -81,6 +81,10 @@ internal class MarkdownLayoutSession(
 /**
  * Bounded cache shared by successive layout sessions across item recycles.
  * 全局共享，需保证并发安全（主线程串行访问，加锁防御）。
+ *
+ * 宽度量化在 MarkdownDocumentRenderer 的写入点完成（状态写入前对齐
+ * 64px 网格，见其 QUANTIZED_WIDTH_STEP_PX）：进入本缓存的 viewportWidth
+ * 永远网格对齐，key 直接用精确宽度即可命中；本层无需再感知量化。
  */
 internal class MarkdownBlockLayoutCache(
     private val maxEntries: Int = 2_048,

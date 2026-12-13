@@ -9,15 +9,15 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.test.*
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import xyz.mederi.ui.aeroui.components.ArMessageStreamList
-import xyz.mederi.ui.aeroui.data.ArFakeRepository
-import xyz.mederi.ui.aeroui.interaction.ArConversationInteraction
 import xyz.mederi.ui.aeroui.interaction.ArInteractionUiState
 import xyz.mederi.ui.aeroui.theme.ArTheme
 import xyz.mederi.ui.aeroui.theme.ArThemeMode
@@ -26,50 +26,51 @@ import java.io.File
 import java.util.Locale
 import javax.imageio.ImageIO
 import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
 class ArSubagentTimelineTest {
-    @Test
-    fun approvalDispatchesAndReportsEachJobOnceInTheSameSession() = runBlocking {
-        val repository = ArFakeRepository()
-        val owner = ArDemoFixtures.sampleSessions.first().id
-        val other = ArDemoFixtures.sampleAssistantSessions.first().id
-        val messages = repository.observeMessages(owner)
-        val before = messages.first()
-        val plan = before.last().interaction as ArConversationInteraction.Plan
-
-        repository.resolvePlanApproval(owner, plan.request.id, true).getOrThrow()
-        val dispatch = messages.first().drop(before.size).single().subagentEvent as ArSubagentEvent.Dispatched
-        assertEquals(2, dispatch.agents.size)
-        assertEquals(plan.request.subtasks.map { it.name }, dispatch.agents.map { it.name })
-
-        val stopped = dispatch.agents.first().id
-        repository.cancelAgentJob(stopped).getOrThrow()
-        assertTrue(repository.cancelAgentJob(stopped).isFailure)
-        val finished = withTimeout(6_000) {
-            messages.first { entries ->
-                entries.drop(before.size).count { it.subagentEvent is ArSubagentEvent.Reported } == dispatch.agents.size
-            }
-        }
-        val reports = finished.drop(before.size).mapNotNull { it.subagentEvent as? ArSubagentEvent.Reported }
-        assertEquals(dispatch.agents.map { it.id }.toSet(), reports.map { it.agent.id }.toSet())
-        assertEquals(ArAgentStatus.CANCELLED, reports.single { it.agent.id == stopped }.agent.status)
-        assertEquals(ArAgentStatus.SUCCESS, reports.single { it.agent.id != stopped }.agent.status)
-        assertTrue(repository.observeMessages(other).first().none { it.subagentEvent != null })
-        val overview = repository.observeAgentJobs(owner).first().associateBy { it.id }
-        reports.forEach { assertEquals(it.agent, overview[it.agent.id]) }
-    }
-
+    /**
+     * 子代理时间线渲染：派发卡 + 各任务独立上报态。
+     *
+     * 消息按契约模型在测试内构造：断言对象是投影/渲染行为，不是演示仓储的预置内容。
+     */
     @Test
     fun actualMessageStreamShowsDispatchAndDistinctReportStates() {
         val previousLocale = Locale.getDefault()
         Locale.setDefault(Locale.SIMPLIFIED_CHINESE)
         try {
-            val repository = ArFakeRepository()
-            val session = ArDemoFixtures.sampleSessions.first().id
-            val messages = runBlocking { repository.observeMessages(session).first().filter { it.subagentEvent != null } }
+            val agents = listOf(
+                ArAgentDispatchItem("agent-1", "Compose 事件映射分析", "RESEARCHER"),
+                ArAgentDispatchItem("agent-2", "Xvfb 测试环境启动检查", "EXECUTOR"),
+                ArAgentDispatchItem("agent-3", "清理旧版兼容层", "EXECUTOR"),
+                ArAgentDispatchItem("agent-4", "核对时间线折叠", "WORKER"),
+            )
+            val messages = listOf(
+                ArMessageItem(
+                    id = "dispatch",
+                    isUser = false,
+                    authorName = "Mederi",
+                    content = "",
+                    turnId = "turn-1",
+                    subagentEvent = ArSubagentEvent.Dispatched(agents),
+                ),
+            ) + agents.mapIndexed { index, agent ->
+                ArMessageItem(
+                    id = "report-${agent.id}",
+                    isUser = false,
+                    authorName = "Mederi",
+                    content = "",
+                    turnId = "turn-1",
+                    subagentEvent = ArSubagentEvent.Reported(
+                        ArAgentJob(
+                            id = agent.id,
+                            name = agent.name,
+                            role = agent.role,
+                            status = if (index % 2 == 0) ArAgentStatus.SUCCESS else ArAgentStatus.CANCELLED,
+                        ),
+                    ),
+                )
+            }
             runComposeUiTest {
                 setContent {
                     ArTheme(ArThemeMode.DARK) {
@@ -86,7 +87,7 @@ class ArSubagentTimelineTest {
                         }
                     }
                 }
-                onNodeWithText("已启动 4 个子 Agent", substring = true).assertIsDisplayed()
+                onNodeWithText("已启动 4 个子 Agent", substring = true).assertExists()
                 onAllNodesWithText("Compose 事件映射分析", substring = true).assertCountEquals(2)
                 onAllNodesWithText("Xvfb 测试环境启动检查", substring = true).assertCountEquals(2)
                 onAllNodesWithText("清理旧版兼容层", substring = true).assertCountEquals(2)

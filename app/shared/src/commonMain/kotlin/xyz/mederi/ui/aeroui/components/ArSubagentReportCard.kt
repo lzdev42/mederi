@@ -46,7 +46,11 @@ import xyz.mederi.ui.components.hasSpecificRole
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun ArSubagentReportCard(agent: ArAgentJob, modifier: Modifier = Modifier) {
+internal fun ArSubagentReportCard(
+    agent: ArAgentJob,
+    modifier: Modifier = Modifier,
+    onOpenAgent: () -> Unit = {},
+) {
     val colors = LocalArColors.current
     val (statusRes, icon, statusColor) = when (agent.status) {
         ArAgentStatus.SUCCESS -> Triple(Res.string.subagentui_status_completed, FeatherIcons.CheckCircle, colors.accentStrong)
@@ -60,9 +64,10 @@ internal fun ArSubagentReportCard(agent: ArAgentJob, modifier: Modifier = Modifi
         if (agent.status == ArAgentStatus.FAILED || agent.status == ArAgentStatus.CANCELLED) agent.description.trim() else ""
     }
     val briefing = agent.description.trim().takeIf { it.isNotEmpty() && it != summary }
-    var showsBriefing by remember(agent.id) { mutableStateOf(false) }
+    // 子代理汇报正文默认收起：点「展开」才看，避免汇报直接占满对话流。
+    var showsFeedback by remember(agent.id) { mutableStateOf(false) }
 
-    ArSurface(modifier.fillMaxWidth(), color = colors.bgSurface) {
+    ArSurface(modifier.fillMaxWidth(), color = colors.bgSurface, onClick = onOpenAgent) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(ArDimens.SpacingMd),
             verticalArrangement = Arrangement.spacedBy(ArDimens.SpacingSm),
@@ -93,23 +98,23 @@ internal fun ArSubagentReportCard(agent: ArAgentJob, modifier: Modifier = Modifi
                 if (duration != null) ArSubagentMetadata(stringResource(Res.string.worktrace_duration, duration))
                 if (tokens != null) ArSubagentMetadata(stringResource(Res.string.ar_subagent_report_tokens, tokens))
             }
-            if (summary.isNotEmpty()) {
+            if (summary.isNotEmpty() && showsFeedback) {
                 Text(summary, style = MaterialTheme.typography.bodySmall, color = colors.textPrimary)
             }
-            if (briefing != null) {
+            if (summary.isNotEmpty() || briefing != null) {
                 ArButton(
-                    onClick = { showsBriefing = !showsBriefing },
+                    onClick = { showsFeedback = !showsFeedback },
                     variant = ArButtonVariant.GHOST,
-                    leadingIcon = if (showsBriefing) FeatherIcons.ChevronUp else FeatherIcons.ChevronDown,
-                    text = stringResource(if (showsBriefing) Res.string.worktrace_collapse else Res.string.worktrace_expand),
+                    leadingIcon = if (showsFeedback) FeatherIcons.ChevronUp else FeatherIcons.ChevronDown,
+                    text = stringResource(if (showsFeedback) Res.string.worktrace_collapse else Res.string.worktrace_expand),
                 )
-                if (showsBriefing) {
+            }
+            if (showsFeedback && briefing != null) {
                     Text(
                         stringResource(Res.string.subagentui_briefing, briefing),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary,
                     )
-                }
             }
         }
     }

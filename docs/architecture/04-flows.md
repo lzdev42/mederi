@@ -73,6 +73,8 @@ flowchart TD
 
 ## 1. 发送消息全链路（sendMessage 端到端时序图）
 
+> **Chat 流式 toolcall 累积时序（2026-12 ST2）**：下图流式帧循环中，Chat Completions 的多路并行 toolcall 不再走单槽累积（旧实现交错到达的续片互相切碎，产生多个残片 Complete）。`MederiOpenAILLMClient.processStreamingFlow` 改为按 `resolvedIndex` 多槽累积（`toolMetaByIndex`/`argsByIndex`）：各 index 的参数增量独立拼接，Delta 即时直发，`ToolCallComplete` 仅在流尾按 index 升序统一补发；wire 缺省续片（index 读作 0）若当前槽非 0 按续片回退到 `lastToolCallIndex`，不误归 0 号槽。text/reasoning 维持本地累积、段边界与流尾冲刷 Complete 不变。详见 01-core §9.1 sanitize 包条目。
+
 ```mermaid
 sequenceDiagram
     autonumber
@@ -92,7 +94,7 @@ sequenceDiagram
     SM->>TE: TurnExecutor.sendMessage(sessionId, request)
     TE->>TE: activeApiKeyId = request.apiKeyId（本 turn 唯一真理源）
     TE->>TE: 校验 IDLE → 读 Project → PlanStore.loadBySession<br/>组装 activePlanContent/spec指针/activeTodoContent(互斥)
-    TE->>TE: 系统提示词装配：静态骨架(build/forSubagent) → withSkills(继承角色) → withProjectRules(AGENTS.md 指令链,<br/>向上:git根→项目目录 + 向下:项目目录直接子目录一层, 浅→深) → dynamicSuffix(plan/todo) + EnvironmentInfoProvider(环境信息)<br/>（动态段永远在最后，保证静态前缀连续=OpenAI prefix cache 不变量）<br/>注: 仅主代理(subagentRole==null)注入 AGENTS.md；子代理(executor/researcher)跳过, 项目规则由主代理编入 spec
+    TE->>TE: 系统提示词装配：静态骨架(build/forSubagent) → withSkills(继承角色) → withProjectRules(AGENTS.md 指令链,<br/>向上:git根→项目目录 + 向下:项目目录直接子目录一层, 浅→深) → dynamicSuffix(planTodoSuffix) + kanbanSuffix(formatOpenKanbanPrompt: 非 DONE 一行摘要 + DONE 计数 footer, 仅主代理 subagentRole==null, 生成失败空串不阻塞, 2026-12 需求看板) + EnvironmentInfoProvider(环境信息)<br/>（动态段永远在最后，保证静态前缀连续=OpenAI prefix cache 不变量；段内次序由 SystemPrompts.composeSystemPrompt 单点定义：主代理 计划/todo→看板→环境，子代理 看板→环境→计划段——执行器的 # Active Plan/## Spec 压在最末，不再被环境段尾随）<br/>注: 仅主代理(subagentRole==null)注入 AGENTS.md；子代理(executor/researcher)跳过, 项目规则由主代理编入 spec
     TE->>TE: effectiveModel/effectiveReasoningLevel → sessionStore.updateAgentConfig
     TE->>HS: append(用户消息+durable时间戳) 【durable-first】
     TE->>EB: SESSION_UPDATED (客户端 refreshPage 即时回查, 新 turn 用户消息立即可见)
@@ -117,8 +119,10 @@ sequenceDiagram
         K->>LLM: requestLLMStreaming(系统提示+AI视图窗口+哨兵输入)
         loop 流式帧
             LLM-->>K: StreamFrame (text/reasoning/tool_call/tool result/end)
-            K-->>EB: MESSAGE_DELTA (launchStreamConsumer)
+            note over K,EB: launchStreamConsumer 事件发射统一过 `SubagentProgressBatch` 120ms 合并：<br/>text/reasoning delta 同 messageId/sessionId/type 合并为一条事件；响应边界/类型切换/工具事件为屏障（先冲刷 pending 再原样直发）；<br/>finally `flushNow` 冲刷尾部（与子代理流同语义，见 01-core launchStreamConsumer 条目）
+            K-->>EB: MESSAGE_DELTA (合并后发射)
             EB-->>UI: SSE 或进程内 → SnapshotReducer 更新快照
+            note over EB,UI: 报告流式实时解析：delta 文本出现 <mederi artifact title="..."> 即出文档卡，<br/>行数/字符数随正文增量更新；此时尚未落盘，Open 置灰（无 docId/url）
         end
         loop 工具循环 (maxAgentIterations=3000)
             K->>K: toAssistantMessageSafe（合并续片后校验完整工具参数）
@@ -141,6 +145,8 @@ sequenceDiagram
         K->>HS: ChatMemory store → HistoryStoreChatHistoryProvider.reconcile<br/>(指纹对齐/插 SUMMARY/补诊断, 失败退回 replace)
         TE->>HS: (压缩触发时) 插入 SUMMARY 标记消息
         TE->>TE: diffTracker.captureSnapshot → diffStore.save(TurnDiff)<br/>装配 turnDiffSummary (files/additions/deletions 单轮文件变更汇总)<br/>回填最后一条 assistant 消息.turnDiffSummary (UI TurnDiffCard)
+        TE->>AM: materializeTurn(sessionId, turnId, projectId)【MESSAGE_COMPLETED 前】<br/>扫描本 turn 全部 COMPLETED assistant 消息<br/>写 projects/<projectId>/documents/*.md + documents 行<br/>成功后 HistoryStore.updateMessage 文本级替换：正文块 → 紧凑 <mederi artifact .../> 标签（前后 Text 保留）<br/>替换后的消息随 turn 落库；失败保留原文，启动对账重试
+        Note over AiCore: initialize 后台先跑 ArtifactEnvelopeRestore.restoreAll<br/>存量 DocumentRef（有 documents 行+contentMd）→ 同款紧凑标签；再跑 reconcileCompleted<br/>读取 listMessages/listMessagesPage 为纯读，不再物化
         TE->>TE: sessionStore.updateStatus(IDLE)
         TE->>EB: MESSAGE_COMPLETED (可选 warning)<br/>有文件变更时携 turnDiffSummary/diffMessageId
         TE->>TE: finally 冲刷: pendingEventMessages 补发 + pendingSteerings 残留降级新 turn<br/>(sendMessageInternal 避免 ERROR 污染, 撞 RUNNING 放回队列)
@@ -225,7 +231,7 @@ flowchart TD
     STQ --> RUN
     V -- "否" --> E1["上抛异常(上游包装 MederiException)"]
     V -- "是" --> PREP["组装上下文: Project/PlanStore/Notebook<br/>activePlanContent(计划+spec指针+活跃spec)<br/>activeTodoContent(仅无活跃Plan)"]
-    PREP --> SP["系统提示词装配：静态骨架(build/forSubagent) → withSkills(继承角色) → withProjectRules(AGENTS.md 指令链:<br/>向上 git根→项目目录 + 向下 直接子目录一层, 浅→深) → dynamicSuffix(plan/todo) + EnvironmentInfoProvider(环境信息)<br/>（动态段永远在最后，保证静态前缀连续=OpenAI prefix cache 不变量）<br/>注: 仅主代理(subagentRole==null)注入 AGENTS.md；子代理(executor/researcher)跳过, 项目规则由主代理编入 spec"]
+    PREP --> SP["系统提示词装配：静态骨架(build/forSubagent) → withSkills(继承角色) → withProjectRules(AGENTS.md 指令链:<br/>向上 git根→项目目录 + 向下 直接子目录一层, 浅→深) → dynamicSuffix(planTodoSuffix) + kanbanSuffix(formatOpenKanbanPrompt: 非 DONE 一行摘要 + DONE 计数 footer, 仅主代理 subagentRole==null, 生成失败空串不阻塞, 2026-12 需求看板) + EnvironmentInfoProvider(环境信息)<br/>（动态段永远在最后，保证静态前缀连续=OpenAI prefix cache 不变量；段内次序由 SystemPrompts.composeSystemPrompt 单点定义：主代理 计划/todo→看板→环境，子代理 看板→环境→计划段——执行器的 # Active Plan/## Spec 压在最末，不再被环境段尾随）<br/>注: 仅主代理(subagentRole==null)注入 AGENTS.md；子代理(executor/researcher)跳过, 项目规则由主代理编入 spec"]
     SP --> CFG["解析 effectiveModel + effectiveReasoningLevel<br/>回写 sessionStore.updateAgentConfig"]
     CFG --> DF["durable-first: buildUserMessage()<br/>historyStore.append → SESSION_UPDATED → RUNNING"]
     DF --> BG["scope.launch runTurn"]
@@ -243,7 +249,7 @@ flowchart TD
     ABORT["abort(id): cancel job → stopAllForSession(级联收割本会话 RUNNING 子代理)<br/>+ cancelAll requester<br/>IDLE + MESSAGE_ERROR(ErrorCollector CANCELLED/WARNING)<br/>(abortAndJoin 同链路, cancelAndJoin 后收割)"] --> STOP["结束"]
 ```
 
-**事件流消费侧**：`eventBus` → 三路消费：① `MederiAiCore.events()`（进程内）/ `GET /v1/events`（SSE 遥控端）→ 客户端 `SnapshotReducer` 聚合快照；② `launchStreamConsumer` 把 StreamFrame 转 MESSAGE_DELTA；③ UI 层特性（SessionTitleService 等）订阅。
+**事件流消费侧**：`eventBus` → 三路消费：① `MederiAiCore.events()`（进程内）/ `GET /v1/events`（SSE 遥控端）→ 客户端 `SnapshotReducer` 聚合快照；② `launchStreamConsumer` 把 StreamFrame 转 MESSAGE_DELTA——事件发射统一过 `SubagentProgressBatch` 120ms 合并（text/reasoning delta 同 messageId/sessionId/type 合并，响应边界/类型切换/工具事件为屏障：先冲刷 pending 再原样直发，事件顺序保证不变；finally 冲刷尾部——与子代理流同语义，防每帧直发打满下游观察管道，详见 01-core launchStreamConsumer 条目）；③ UI 层特性（SessionTitleService 等）订阅。
 
 ### 2.1 统一用户输入与安全边界消费（2026-10）
 
@@ -340,10 +346,16 @@ flowchart TD
     CHOOSE -- "可选委派" --> SPAWN["独立 specs 先保存，再并行 SPAWN<br/>下一响应为无工具阶段交付，等待自动唤醒"]
     SPAWN --> SUB["Executor 核对引用源码，按存储 spec 执行<br/>事实冲突或无法解决原问题则上报，禁止照错执行<br/>报告落盘，摘要+路径回传"]
     SUB --> WAKE["终态 eventBus 事件，全部完成后批量唤醒"]
-    DIRECT --> VER["verify_subtask 无条件执行验证契约"]
+    DIRECT --> VER["verify_subtask：无条件执行 checkCommand<br/>stdout JSON 按 caseId 给标量，逐 case 比对机器 case<br/>存量全 MANUAL 直接收口 COMPLETED（人工验收归看板）；legacy 无 cases 拒验"]
     WAKE --> VER
-    VER --> RESULT{"先核实现，再核计划"}
-    RESULT -- "IMPLEMENTATION" --> REMEDY["修实现并按批准用例重试"]
+    VER --> MACHINE{"机器放行机器 case?"}
+    MACHINE -- "否：声明 PASS 被拒" --> FAILNODE["落 FAIL + 逐 case 预期/实测摆桌重判"]
+    FAILNODE --> RESULT
+    MACHINE -- "是但模型坚持非 PASS" --> MIS["记非 PASS + machineMismatch（异常态须告知用户）"]
+    MIS --> RESULT
+    MACHINE -- "PASS / legacy 收口" --> RESULT
+    RESULT{"先核实现，再核计划"}
+    RESULT -- "IMPLEMENTATION" --> REMEDY["修实现后按原 cases 重试<br/>converge_plan 追加补救子任务（契约/legacy 均开放）"]
     RESULT -- "PLAN" --> AMEND["提交新版计划并重新批准"]
     REMEDY --> SPEC
     AMEND --> PLAN
@@ -357,7 +369,7 @@ flowchart TD
 
 证据与因果推理是三个 turn 角色共享的提示词引导，同样适用于无 Plan 路径；不规定调查次数/工作量阈值或固定替代解释数量。Spec 派发前自检由父代理完成，基于真实来源和前序实际交付，不把猜测下发成事实。这些提示词不新增审批或执行门禁。主代理静态提示词不按浏览器可用性分支，能力由工具注册声明。
 
-**并行执行（2026-09，2026-09-14 异步化，2026-09 并发上限硬门禁）**：工具执行节点 `nodeExecuteTools(parallel=true)`——同一条消息的多个工具调用并行执行；**子代理单会话并发受限**（设置页可配，默认 2，见下述并发门禁），同父会话内 EXECUTOR 与 RESEARCHER 同池计数，达到上限时 spawn 工具返回指导文案让模型结束 turn 等待唤醒；浏览器任务不经 SubagentManager，天然排除在外。约束：`write_plan` 单独发；`write_plan` 支持 update 路径：planId 非空时更新已有 PENDING_APPROVAL 计划（不新建，空字段保留原值）；**禁止同消息混发 generate_spec 与 subagent(SPAWN)**（并行无序，spawn 可能读到未写入的 spec）；同文件并发写已由 `FileWriteRegistry` 代码级硬拒绝（write_file/edit_file try-lock，占用即 Error，AI 下轮重试），不得重复执行同一命令仍靠 AI 自律。plan 状态写入一律走 `PlanStore.updatePlan`（原子读改写），防止并行 subagent(SPAWN)/generate_spec/verify 互相覆盖。**子代理异步化（2026-09-14）+ 主动上报（2026-09-25）**：子代理统一为单一 `subagent` 工具 action 分流（SPAWN/SPAWN_RESEARCHER/STATUS/STOP，原 6 个独立工具封装合并；`agent_status`/`stop_agent` 工具类保留但不向 AI 注册）。`subagent(SPAWN)` 支持 planId 可选：有 planId 走计划流程（spec 硬校验+IN_PROGRESS），无 planId 走 ad-hoc 路径（task+briefing 直接派 executor，跳过 spec/IN_PROGRESS）。派工异步（立即返回 agentId，后台协程跑子代理），父代理 turn 不再被阻塞，可继续对话；子代理终态经主 eventBus 发 `SUBAGENT_COMPLETED/ERROR/STOPPED` 事件（NonCancellable emit），父 TurnExecutor 订阅后 `handleSubagentTerminalEvent` 合成 `<event_message>` 入 `pendingEventMessages` 队列，父 turn 空闲时 `dispatchPendingEventMessages` 批量合并成一条内部消息自动唤起新 turn（同会话多个完成合并成一次 turn；竞态（父会话正忙）时放回队列等 turn 收尾 finally 冲刷；abortAndJoin 清空该会话队列）。agent 丢失/归档（不在内存表）时 `subagent(STATUS)` 返回 NOT_FOUND + `AgentRecoveryInfo`（retired 记录：末次状态/result/报告路径/touchedFiles 部分认知），父代理据此判断已改动文件（与 targetFiles 比对查越界）再决定重跑或接受部分成果。`wait_agent` 枚举值已删，父代理不再阻塞拉取。**轮询拦截 + 返回值增强 + 冲刷延后（2026-10）**：`subagent(STATUS)` 先查 `SubagentManager.runningCountForSession(parentSessionId)`——本会话仍有 RUNNING 子代理时返回合成引导文案（"Subagents are still running. Do NOT poll — end your turn now..."）而非实际状态，杜绝父代理 STATUS 轮询；`SPAWN/SPAWN_RESEARCHER` 成功返回在 JSON 后追加 `\nSubagent dispatched. N subagent(s) running. End your turn... Do NOT call subagent(STATUS) to poll.`（N = 派工后的 runningCount，含刚派出的这个；Error 原样透传）；`dispatchPendingEventMessages` 冲刷前查 runningCount>0 则延后派发（不加定时器/轮询——最后一个子代理终态事件触发再次冲刷，此时 runningCount=0 才真正唤醒），使同会话多个并发子代理完成只唤醒父代理一次、父代理拿到的是一次性聚合结果。**diff 合并子代理改动（2026-09-23）**：主 turn runTurn 开头 `ParentDiffRegistry.register`，子代理 turn 结束时把文件改动经 `onTurnDiff` 回调 + `ParentDiffRegistry.mergeInto` 合并进父 turn 的 `TurnDiffTracker`（`mergeChanges`），finally 里 `unregister`——修复"turn 改动摘要不含子代理改动"的 bug。子代理自身 diff 仍独立落库（其临时 InMemory store），合并只影响父 turn 的 TurnDiff 聚合。**walkthrough 自动生成（2026-09-23）**：计划全部子任务 COMPLETED 时，`PlanStore.writeWalkthrough(plan)` 自动装配 walkthrough 文档写至 `plans/{planId}/walkthrough.md`（archive 时随整个计划目录移到 `plans-done/{planId}/walkthrough.md`，内容由 `buildWalkthrough` 聚合 plan/subtask/spec/verification/changes；`verify_subtask` 全 PASS 文案亦指向该路径）。
+**并行执行（2026-09，2026-09-14 异步化，2026-09 并发上限硬门禁）**：工具执行节点 `nodeExecuteTools(parallel=true)`——同一条消息的多个工具调用并行执行；**子代理单会话并发受限**（设置页可配，默认 2，见下述并发门禁），同父会话内 EXECUTOR 与 RESEARCHER 同池计数，达到上限时 spawn 工具返回指导文案让模型结束 turn 等待唤醒；浏览器任务不经 SubagentManager，天然排除在外。约束：`write_plan` 单独发；`write_plan` 支持同 ID 修订路径：planId 非空时修订已有非终态计划（不新建，必填 revisionSummary，空字段保留原值；正文实质变化 version+1 → PENDING_APPROVAL 并落时间戳修订档）；**禁止同消息混发 generate_spec 与 subagent(SPAWN)**（并行无序，spawn 可能读到未写入的 spec）；同文件并发写已由 `FileWriteRegistry` 代码级硬拒绝（write_file/edit_file try-lock，占用即 Error，AI 下轮重试），不得重复执行同一命令仍靠 AI 自律。plan 状态写入一律走 `PlanStore.updatePlan`（原子读改写），防止并行 subagent(SPAWN)/generate_spec/verify 互相覆盖。**子代理异步化（2026-09-14）+ 主动上报（2026-09-25）**：子代理统一为单一 `subagent` 工具 action 分流（SPAWN/SPAWN_RESEARCHER/STATUS/STOP，原 6 个独立工具封装合并；`agent_status`/`stop_agent` 工具类保留但不向 AI 注册）。`subagent(SPAWN)` 支持 planId 可选：有 planId 走计划流程（spec 硬校验+IN_PROGRESS），无 planId 走 ad-hoc 路径（task+briefing 直接派 executor，跳过 spec/IN_PROGRESS）。派工异步（立即返回 agentId，后台协程跑子代理），父代理 turn 不再被阻塞，可继续对话；子代理终态经主 eventBus 发 `SUBAGENT_COMPLETED/ERROR/STOPPED` 事件（NonCancellable emit），父 TurnExecutor 订阅后 `handleSubagentTerminalEvent` 合成 `<event_message>` 入 `pendingEventMessages` 队列，父 turn 空闲时 `dispatchPendingEventMessages` 批量合并成一条内部消息自动唤起新 turn（同会话多个完成合并成一次 turn；竞态（父会话正忙）时放回队列等 turn 收尾 finally 冲刷；abortAndJoin 清空该会话队列）。agent 丢失/归档（不在内存表）时 `subagent(STATUS)` 返回 NOT_FOUND + `AgentRecoveryInfo`（retired 记录：末次状态/result/报告路径/touchedFiles 部分认知），父代理据此判断已改动文件（与 targetFiles 比对查越界）再决定重跑或接受部分成果。`wait_agent` 枚举值已删，父代理不再阻塞拉取。**轮询拦截 + 返回值增强 + 冲刷延后（2026-10）**：`subagent(STATUS)` 先查 `SubagentManager.runningCountForSession(parentSessionId)`——本会话仍有 RUNNING 子代理时返回合成引导文案（"Subagents are still running. Do NOT poll — end your turn now..."）而非实际状态，杜绝父代理 STATUS 轮询；`SPAWN/SPAWN_RESEARCHER` 成功返回在 JSON 后追加 `\nSubagent dispatched. N subagent(s) running. End your turn... Do NOT call subagent(STATUS) to poll.`（N = 派工后的 runningCount，含刚派出的这个；Error 原样透传）；`dispatchPendingEventMessages` 冲刷前查 runningCount>0 则延后派发（不加定时器/轮询——最后一个子代理终态事件触发再次冲刷，此时 runningCount=0 才真正唤醒），使同会话多个并发子代理完成只唤醒父代理一次、父代理拿到的是一次性聚合结果。**diff 合并子代理改动（2026-09-23）**：主 turn runTurn 开头 `ParentDiffRegistry.register`，子代理 turn 结束时把文件改动经 `onTurnDiff` 回调 + `ParentDiffRegistry.mergeInto` 合并进父 turn 的 `TurnDiffTracker`（`mergeChanges`），finally 里 `unregister`——修复"turn 改动摘要不含子代理改动"的 bug。子代理自身 diff 仍独立落库（其临时 InMemory store），合并只影响父 turn 的 TurnDiff 聚合。**walkthrough 自动生成（2026-09-23）**：计划全部子任务 COMPLETED 时，`PlanStore.writeWalkthrough(plan)` 自动装配 walkthrough 文档写至 `plans/{planId}/walkthrough.md`（archive 时随整个计划目录移到 `plans-done/{planId}/walkthrough.md`，内容由 `buildWalkthrough` 聚合 plan/subtask/spec/cases 逐 case 判定（预期/实测/判定/参照来源）/baselines/changes，legacy 子任务保留原 verification 段；`verify_subtask` 全 PASS 文案亦指向该路径）。
 
 **Plan 审批时序（APPROVAL 模式）**：
 
@@ -369,20 +381,20 @@ sequenceDiagram
     participant EB as eventBus
     participant UI as WorkspaceViewModel(SnapshotReducer)
     participant TE as TurnExecutor
-    participant PS as PlanStore(.mederi/plans/)
+    participant PS as PlanStore(projects/<projectId>/plans/)
 
-    M->>PS: 保存草案与固定方案快照，修订关联当前已批准计划
-    M->>PAR: request(planId, planPath, title, summary, subtaskCount, subtasksJson=encodeSubtasksWire(...))
+    M->>PS: submitDraft 同 ID 保存草案/修订档（version+1 → PENDING_APPROVAL）
+    M->>PAR: request(planId, planPath, title, summary, subtaskCount, subtasksJson=encodeSubtasksWire(...), version=plan.version)
     PAR->>PAR: 取消当前 pending(superseded)
-    PAR->>EB: PLAN_APPROVAL_REQUESTED(payload 不携 planContent；spec/planDetail 全文在盘上，UI 按需 getPlanDocument)
+    PAR->>EB: PLAN_APPROVAL_REQUESTED(payload 携 version；不携 planContent，UI 按需 getPlanDocument)
     EB-->>UI: SnapshotReducer → pendingPlanApproval + planApprovals
     UI->>TE: resolvePlanApproval(convId, planId, approved)
     TE->>PAR: resolve(planId, approved)
     opt 用户批准
-        PAR->>PS: 校验草案、修订基线与取证文件，批准新版，再作废旧版
+        PAR->>PS: 按 planId approveDraft（校验草案状态与 plan.json 一致），同 ID 原地激活
         PS-->>PAR: 返回已持久化的批准结果
     end
-    PAR->>EB: PLAN_APPROVAL_RESOLVED
+    PAR->>EB: PLAN_APPROVAL_RESOLVED(payload 携 version)
     EB-->>UI: 清 pendingPlanApproval, 对应项 status=APPROVED/REJECTED
     PAR-->>M: PlanApprovalResult(approved, superseded=false)
     alt approved=true
@@ -392,18 +404,23 @@ sequenceDiagram
     end
 ```
 
+**等待解除的终态闭环（2026-12-12 ST0）**：`resolve` 中批准提交失败（草案在请求后被并发改写）也发 `PLAN_APPROVAL_RESOLVED(approved=false, version=请求版本)`，并以 `PlanApprovalResult(failed=true)` 唤醒工具重读当前版本；提问与审批的 `cancelAll`（abort/回滚/turn 结束）同样先发 `QUESTION_RESOLVED` / `PLAN_APPROVAL_RESOLVED` 再完成等待 Deferred（rejected/superseded），不留悬空 UI 卡片。
+
 **跨 turn / 重启后批准（"批准与 turn 解耦"）**（2026-09）：
 上面是同 turn 批准——requester（内存 CompletableDeferred）存活，`resolvePlanApproval` 直接唤醒挂起的 write_plan，AI 同 turn 执行。
+**批准请求只在 PENDING_APPROVAL 时发出（2026-12-12）**：write_plan（create/update）与 converge_plan 均先判计划状态再 `requestApproval`。AUTONOMOUS 修订由 `submitDraft` 直批 APPROVED，工具立即返回自动批准提示、不发 `PLAN_APPROVAL_REQUESTED`——此前后者无条件请求批准，而 `approveDraft` 只接受 PENDING_APPROVAL 草案，请求永远无法 resolve，工具协程永久挂起、会话卡「等待执行」（事故 sess_c30c9591）。
 翻历史 / 进程重启后 requester 已消亡，无法唤醒任何挂起协程，走**跨 turn 分支**（`TurnExecutor.resolvePlanApproval`）：
-1. 审批仅批准技术方案，不修改会话模型与配置；拒绝（approved=false）无存活 turn 可唤醒、无状态变更，直接返回 false（计划保持 PENDING_APPROVAL）；
+1. 审批仅批准技术方案，不修改会话模型与配置；2026-12-12 用户拍板：跨 turn 拒绝（approved=false）也闭环——待批计划置 VOIDED（原地写 plan.json，版本与修订档语义不变）、发 `PLAN_PROGRESS(action=voided)` 与 `PLAN_APPROVAL_RESOLVED(approved=false, version=...)` 终态事件、不启动新 turn；VOIDED 后水合不再映射 PENDING_APPROVAL，审批卡不重建，重复拒绝返回 false；
 2. 从 PlanStore 按 planId `load` 并校验：会话匹配、非终态、PENDING_APPROVAL——不满足则跳过（作废/已完成/他会话计划不可批）；
-3. 持有与普通输入共用的会话输入锁，确认该会话可启动新轮次，再校验草案和取证文件、批准落盘、作废旧版并发出对应事件；
+3. 持有与普通输入共用的会话输入锁，确认该会话可启动新轮次，再按 planId `approveDraft`（校验草案状态与 plan.json 一致）原地批准落盘并发出 `PLAN_APPROVAL_RESOLVED(version=...)`；
 4. 以一条 **UI 隐藏内部消息**（`hiddenFromUi=true`，`MederiModelMapper` 清空渲染块且 `ChatItemsBuilder` 不渲染气泡 → 用户不可见、AI 可见）经 `sendMessageInternal` 启动新执行 turn。该 job 捕获同一输入锁，用于正常及失败收尾。AI 读到 Active Plan 已是 APPROVED 后自行走 generate_spec → spawn → verify。
 
-**重启/翻历史恢复待批准卡片**：`MederiAiCore.initialPlanHydration()`（buildInitialSnapshot 单一实现，getSnapshot 与 observe 共用；计划目录单次扫描同时产出 pending 与全量列表）将该会话最新 PENDING_APPROVAL 草案映射为 `"PENDING"` 并填入 `pendingPlanApproval`。已批准的活跃旧版可以与待批准的新草案同时展示。自动批准的新版以 APPROVED 落盘并进入全量计划列表。
+**重启/翻历史恢复待批准卡片**：`MederiAiCore.initialPlanHydration()`（buildInitialSnapshot 单一实现，getSnapshot 与 observe 共用；计划目录单次扫描同时产出 pending 与全量列表）将该会话最新 PENDING_APPROVAL 草案（同 ID 修订后的版本）映射为 `"PENDING"` 并填入 `pendingPlanApproval`，`version` 来自 plan.json。修订沿用同一 planId 原地覆盖（`version` 来自 plan.json，每次实质修订 +1，修订档按 `YYYY-MM-DD-HHmm.md` 落同目录）；APPROVAL 模式仍需用户重批，AUTONOMOUS 自动批准后以 APPROVED 落盘并进入全量计划列表。
 职能边界：core **只把计划状态作为数据给 UI**，不判定卡片必须在对话内/外——UI 层自决渲染位置。
 
-修订预览只在用户打开计划时读取两个方案快照并生成普通 Markdown 页尾。AI 每轮从会话生效版获得状态与 `plan.md` 路径。同轮批准时工具结果返回新版路径，跨轮批准时新轮次重新选取生效版。
+**项目级计划面板读取链（ST4）**：`ArWorkspaceViewModel` 以有效项目 ID（本地选择 > 上次项目 > 列表首项）驱动 `ArCoreRepository.observeProjectPlans(projectId)`，仓库直通 `AiCore.observeProjectPlans`（首帧 + PLAN_PROGRESS / PLAN_APPROVAL_REQUESTED / PLAN_APPROVAL_RESOLVED 事件整表重拉）；桌面桥经 `MederiPaths.projectPlansRoot(projectId)` + `PlanStore.listBySession` 聚合该项目各会话的活跃 / `plans-done` / `plans-voided` 计划，状态取 `PlanStatus.name` 原值、版本取 `Plan.version`、时间取 plan.json 最后修改；遥控端走 `GET /v1/projects/{projectId}/plans/stream` 的 SSE。VM 侧该读取流统一经 `guardedRead`（上游异常 → Toast + 退避重订阅），切项目即按新 projectId 重拉；`ArProjectPane`「执行中的计划」只列 `PENDING_APPROVAL` / `APPROVED` / `IN_PROGRESS`，卡片展示标题 / `vN` / 诚实状态 / 摘要，可展开显示「已完成 X/Y」与按子任务状态着色的行，随事件重拉实时刷新，终态 / 作废计划与空态均明示。会话概览不再渲染计划手风琴（对话内审批卡与 `planApprovals` 投影不变）。
+
+修订预览只在用户打开计划时从同一 planId 目录读取 `YYYY-MM-DD-HHmm.md` 修订档，拼成只读「修订历史」Markdown 页尾（磁盘 `plan.md` 仍为唯一正文）。AI 每轮从会话生效版获得状态与 `plan.md` 路径。同轮批准时工具结果返回同一计划的新版本路径，跨轮批准时新轮次重新选取生效版。
 
 **问与计划挂起时用户直接回复**（三条硬规则之一）：`sendMessageInternal` 检测到 pending 时先 `injectNeutralPlanToolResult`（补写中性 ToolResult 落库，非批准/非拒绝）再 abort 旧 turn——计划保持 PENDING_APPROVAL，AI 响应新消息，绝不反问"为什么"。计划无"拒绝"态，只有批准/作废/被无视三态。
 
@@ -507,11 +524,11 @@ flowchart TD
 - **命中空转**（`low_tokens` / `too_few`）：只发一条机器码事实 `STATUS{scope=compaction, code=SKIPPED, reason}` 后直接 `return`——**不翻 RUNNING、不发 SESSION_UPDATED / MESSAGE_COMPLETED**，UI 完全不闪屏（老行为会 Working→Idle 闪一下再说明失败）；
 - **未命中**：照旧 `compressOnce` 全流程（session RUNNING → compressOnce → IDLE）——`MederiCompressionStrategy.compress` 进入发 `STATUS{scope=compaction, code=RUNNING}`、try-finally 结束（含异常/早退）发 `code=IDLE`（三种触发的手动/自动构造均注入 eventBus+sessionId）；结尾 `MESSAGE_COMPLETED` 触发的 `refreshPage` 取到的 `contextUsedTokens` 即为压缩后窗口口径（`aiViewContextUsedTokens`），概览「上下文占用」当场下降，不用等下一轮回复。
 
-UI 侧走**裸事件旁路**（core 只发事实，不认识模态）：`WorkspaceViewModel.init` 里仿 `BROWSER_TASK_STARTED` 的收集器直接订阅 `aiCore.events()`，按 `type==STATUS && payload["scope"]=="compaction" && sessionId==当前会话` 过滤（按会话过滤防串台）——**`code=RUNNING` → 置本地 `isCompacting=true`（压缩中 StatusBar 覆盖为"压缩中"，见下）、`code=IDLE` → `isCompacting=false`（压缩结束复位，不清 turnStart 锚点）**；命中 `SKIPPED` 时先清 `sessionCache.turnStartByConv` 里 `requestCompaction` 事先设的锚点（否则 StatusBar 计时挂着一个"已耗时 0"），再 `trySend(UiEffect.ShowCompactionNotice(code, reason))`；`MainScreen` 的 `effects.collect` 收该 effect 落成本地 `compactionNotice` 状态渲染**本地化模态**（`compaction_skipped_title` + 按 `reason` 选 `compaction_skipped_low_tokens` / `compaction_skipped_too_few`，values/ 与 values-en/ 双份），"确定"关闭是纯本地 UI 动作不走效果通道。
+**快照直读 + 裸事件旁路并存**：`ConversationStateReducer` 现在对 `STATUS{scope=compaction, code=RUNNING/IDLE/SKIPPED}` 只写 `ConversationState.compactionRunning`（`RUNNING→true`、`IDLE→false` 且同时清 `awaitingModelResponse`、`SKIPPED→false`），不碰会话状态机与 statusHint —— ArUI 与遥控端经快照直接消费；旧 UI 的裸事件旁路（`WorkspaceViewModel` 本地 `isCompacting` / SKIPPED 模态）仍保留，两套消费互不影响。UI 侧走**裸事件旁路**（core 只发事实，不认识模态）：`WorkspaceViewModel.init` 里仿 `BROWSER_TASK_STARTED` 的收集器直接订阅 `aiCore.events()`，按 `type==STATUS && payload["scope"]=="compaction" && sessionId==当前会话` 过滤（按会话过滤防串台）——**`code=RUNNING` → 置本地 `isCompacting=true`（压缩中 StatusBar 覆盖为"压缩中"，见下）、`code=IDLE` → `isCompacting=false`（压缩结束复位，不清 turnStart 锚点）**；命中 `SKIPPED` 时先清 `sessionCache.turnStartByConv` 里 `requestCompaction` 事先设的锚点（否则 StatusBar 计时挂着一个"已耗时 0"），再 `trySend(UiEffect.ShowCompactionNotice(code, reason))`；`MainScreen` 的 `effects.collect` 收该 effect 落成本地 `compactionNotice` 状态渲染**本地化模态**（`compaction_skipped_title` + 按 `reason` 选 `compaction_skipped_low_tokens` / `compaction_skipped_too_few`，values/ 与 values-en/ 双份），"确定"关闭是纯本地 UI 动作不走效果通道。
 
-**快照零污染**：`SnapshotReducer` 对非 provider scope 的 STATUS 一律返回快照不变（该分支只认 `scope=provider && code=RETRYING`），故 compaction STATUS（SKIPPED 与 RUNNING/IDLE 同）既不写 `statusHint` 也不碰状态机——"core 发机器码事实 / UI 渲染"的解耦是这条链路的设计要点（core 不需要知道 UI 有没有模态；UI 不靠快照而靠裸事件旁路接事实）。
+**快照不污染 turn 状态与 statusHint**：`ConversationStateReducer` 的 STATUS 分支对 provider scope 仍只写 statusHint（RETRYING 写 / RETRY_FINISHED 清），对 compaction scope 只写 `compactionRunning`（IDLE 顺带清 `awaitingModelResponse`），既不翻会话状态机也不改 statusHint —— 不能再说「reducer 完全不写状态」（ArUI 与遥控端正是靠这份快照字段直接消费压缩态）；"core 发机器码事实 / UI 渲染"的解耦仍是这条链路的设计要点（core 不需要知道 UI 有没有模态；旧 UI 的裸事件旁路只负责本地状态栏与模态，与新快照字段互不影响）。
 
-**压缩中状态栏（2026-10）**：压缩进行中（`STATUS{scope=compaction, code=RUNNING}` → `WorkspaceViewModel.isCompacting=true`）UI StatusBar 经**裸事件旁路**显示"压缩中"（`TurnStatus.Compacting`）：`WorkspaceFloatingOverlay` 渲染期 `if (viewModel.isCompacting) TurnStatus.Compacting else turnStatus` 优先覆盖派生状态，`shouldDisplayInStatusBar=true` 持续显示压缩耗时，文案 `status_compacting`（"压缩中"/"Compacting"）+ 图标 FeatherIcons.Archive——**零快照污染**（SnapshotReducer 不认 compaction STATUS，快照只随 SESSION_UPDATED 走 Working，不额外闪烁）。`isCompacting` 三重复位：IDLE 事件 / 切会话（`attach` 复位，防别的会话压缩事件串台）/ snapshot 已 Idle/Error（IDLE 事件丢失时按快照状态兜底复位）。
+**压缩中状态栏（2026-10）**：压缩进行中（`STATUS{scope=compaction, code=RUNNING}` → `WorkspaceViewModel.isCompacting=true`）UI StatusBar 经**裸事件旁路**显示"压缩中"（`TurnStatus.Compacting`）：`WorkspaceFloatingOverlay` 渲染期 `if (viewModel.isCompacting) TurnStatus.Compacting else turnStatus` 优先覆盖派生状态，`shouldDisplayInStatusBar=true` 持续显示压缩耗时，文案 `status_compacting`（"压缩中"/"Compacting"）+ 图标 FeatherIcons.Archive——**不污染 turn 状态与 statusHint**（compaction STATUS 经 Reducer 只写 `compactionRunning`，会话状态仍由 turn 事件驱动）。`isCompacting` 三重复位：IDLE 事件 / 切会话（`attach` 复位，防别的会话压缩事件串台）/ snapshot 已 Idle/Error（IDLE 事件丢失时按快照状态兜底复位）。
 
 **SUMMARY 不渲染 + 压缩完成提示条（2026-10）**：
 - **SUMMARY 不在聊天流渲染**：`computeChatItems` 遇 `ChatRole.Summary` 只切断 Assistant 轮次边界、不再生成聊天项——SUMMARY 留库（存储位置不变：压缩点之前）、AI 视图正常取用（`aiViewWindow` 不变），仅 UI 隐藏其内容；
@@ -548,14 +565,14 @@ sequenceDiagram
     end
 ```
 
-**ask_user 状态恢复与 ToolResult 补写（2026-10）**：
-- **store 重建快照 hydrate pendingQuestion**：`MederiAiCore.buildInitialSnapshot`（getSnapshot / observe 共用）初始快照构建时，若 session 为 RUNNING 且最后 assistant 轮次有 ask_user 工具调用处于 `Pending`（无 ToolResult），则从工具入参解析 questions 构造 `QuestionRequest`（`MederiEventAggregator.hydratePendingQuestion`），并设会话状态为 `WaitingUser`。重启后 session 被 `cleanupStaleRunningSessions` 复位为 IDLE → 不触发（工具行走"未回答"显示）；用户绕过提问发消息后 session 被 `abortAndJoin` 复位 → 不触发；仅在"切走再切回"（app 仍运行、QuestionRequester 仍在内存）时恢复可交互卡片。
+**ask_user 状态恢复与 ToolResult 补写（2026-10，真相源 2026-12 修订）**：
+- **切回会话重建快照 → 注入 core 当前挂起提问（真 id `q_xxxxxxxx`）→ 卡片可直接 resolve**：`MederiAiCore.buildInitialSnapshot`（getSnapshot / observe 共用）把 core 内存 `QuestionRequester.pendingQuestion()`（经 `SessionApi.getPendingQuestion`）映射为 `QuestionRequest` 注入 `buildInitialSnapshot`，id/questions 原样透传，有挂起时会话状态为 `WaitingUser`。重启后内存提问随进程消失 → core 返回 null（工具行走"未回答"显示）；用户绕过提问发消息后 core 清除挂起 → 同样不恢复。桥层不再从消息/DB 反推 ask_user Pending：`MederiEventAggregator.hydratePendingQuestion` 与伪造 `pending_<callId>` id 已删除（伪 id 必然 resolve 失败）。
 - **ChatItemsBuilder 对 Pending 状态渲染 QuestionCard**：ask_user 内联 `QuestionCard` 条件从 `is Running` 扩展为 `is Running || is Pending`，使 store 重建（Pending）时也能渲染卡片。
 - **applySnapshot 缓存清除排除 WaitingUser**：`WaitingUser`（ask_user 挂起 / 计划待批准）是交互挂起态 ≠ turn 结束，缓存保留。
 - **isStreaming 排除 pendingQuestion**：`ChatInputCard.isStreaming` 加 `&& viewModel.pendingQuestion == null`（与 `!isWaitingPlanApproval` 对称），防御性确保挂起提问时不阻塞输入。
 - **用户绕过提问时补写 declined ToolResult**：`TurnExecutor.sendMessageInternal` 中 `hasPendingQuestion` 时，在 `abortAndJoin` 前调 `injectAskUserDeclinedToolResult`（与 `injectNeutralPlanToolResult` 对称），主动落库 "User declined to answer the questions." 结果，确保工具调用不留 Pending、下一轮 AI 视图有完整工具循环、UI 工具行正确显示"已拒绝回答"。
 - **ToolCallsBlock 对 Pending 状态显示"未回答"**：ASK kind 加 `isAskPending` 判断（calls 有 `ToolCallState.Pending`），Pending 时显示 `tool_action_ask_unanswered`（"未回答"/"Unanswered"），覆盖重启后 session 复位 IDLE、工具调用残留 Pending 但无 pendingQuestion 的边界场景。
-- **per-event 异常隔离（2026-11）**：`MederiEventAggregator` observe 的 collect 循环对 `applyWithRefresh` 包 `try/catch`（`CancellationException` 照常上抛）——单个坏事件打 log 后跳过、保留上一好快照，不再杀掉整条 UI 订阅。注意：live 期间**不做** pendingQuestion 水合（水合只发生在 observe 启动重建快照时，保持原始设计）——live 水合会在问题已回答、ToolResult 尚未落库的窗口期重建出幽灵 pendingQuestion（强制 WaitingUser、挡住发送→停止转换），弊大于利。
+- **per-event 异常隔离（2026-11）**：`MederiEventAggregator` observe 的 collect 循环对 `applyWithRefresh` 包 `try/catch`（`CancellationException` 照常上抛）——单个坏事件打 log 后跳过、保留上一好快照，不再杀掉整条 UI 订阅。注意：live 期间**不重读快照补提问**：唯一真相是 observe 启动时注入的 core 内存挂起提问（事件流负责写/清 pendingQuestion）——重读会在问题已回答、ToolResult 尚未落库的窗口期重建出幽灵 pendingQuestion（强制 WaitingUser、挡住发送→停止转换），弊大于利。
 - **WaitingUser 不在 StatusBar 显示（原始设计保持）**：ask_user 挂起的指示就是答题卡片本身（QuestionCard），状态条只承载重试过程；不在输入框上方另加"等待回答"提示。
 
 ## 7. 子代理（subagent 工具 action 分流 / 异步管理 / 主动上报）时序
@@ -615,7 +632,7 @@ sequenceDiagram
     M-->>M: 主代理 END TURN, 期间继续对话/派发其他任务
     Note over SM,ITE: 后台执行(与父 turn 并行)
     SR->>SR: 内存建临时 Session(sub_xxxxxxxx, AUTONOMOUS)
-    SR->>ITE: sendMessage(inputText=buildExecutorInput组装, subagentRole=EXECUTOR)<br/>plan路径: 只spec+planDetail(task/args.briefing不进输入)<br/>ad-hoc路径: task+briefing<br/>SPEC_FEEDBACK 5类: missing/ambiguous/vs-reality/unsatisfiable/compile-blocked
+    SR->>ITE: sendMessage(inputText=buildExecutorInput触发句, subagentRole=EXECUTOR, subagentActivePlan=Task/Briefing/Spec挂载)<br/>plan路径与ad-hoc路径统一: task+briefing(如有)+spec挂系统提示词# Active Plan<br/>SPEC_FEEDBACK 5类: missing/ambiguous/vs-reality/unsatisfiable/compile-blocked
     Note over ITE: RESEARCHER 则 inputText=只读调研任务<br/>工具裁剪=read_file+list_directory
     Note over ITE: 继承策略=中心化 AgentCapabilities 表<br/>MCP: 主/执行/研究都继承(每子代理 turn 独立现连现断)<br/>Skills: 主/执行注入提示词, 研究不注入
     loop 子 turn 内
@@ -637,7 +654,7 @@ sequenceDiagram
     Note over ITE: 子代理一次任务即死, 无会话残留
 ```
 
-**briefing 隔离 + 报告落盘（2026-10 更新）**：SpawnAgentTool plan 路径 `briefing = null`——不传调用方 `args.briefing`，也不传 `planDetail`（planDetail 可能含处理逻辑，与 spec 产生两套要求）；spec 是唯一实现指令来源。ad-hoc 路径仍传 `task`+`briefing`。`SubagentRunnerImpl.buildExecutorInput` 纯函数组装执行器输入：plan 路径 = 只 spec（task/briefing 都不进输入）；ad-hoc 路径 = task + briefing。纪律指令（5 类 SPEC_FEEDBACK、不猜边界、编译命令由 spec 指定）全部在执行器系统提示词 `forSubagentExecutor()` 中，`buildExecutorInput` 不重复——避免两处漂移。不再注入 `researchNotes` 全文、不再注入 `appendix` 摘录（appendix 字段已删）。executor 需要调研结论时自己 `read_file .mederi/plans/{planId}/research.md`，需要原文件认知时直接 `read_file` 该路径。executor 完成时报告落盘到 `{planId}/reports/NN-executor.md`，父上下文只收尾部 1500 字符 + 路径（尾部捕获 SPEC_FEEDBACK）；researcher 报告**始终落盘**——有活跃 plan 时写 `{planId}/research.md`，无活跃 plan 时经 `PlanStore.writeStandaloneResearchReport` 写 `.mederi/research/{timestamp}.md`，两种情况父上下文都只收头部 800 字符 + 路径（全量报告不再有回灌通道；详情一律 read_file 取盘）。EXECUTOR 无 planId/planStore 或写盘失败时才回退全文回灌。子代理 TurnExecutor 透传 `onTurnDiff` 回调，结束时把文件改动经 `ParentDiffRegistry` 合并进父 turn 的 diffTracker（见 §4 diff 合并说明）。
+**子代理统一 # Active Plan 注入通道 + 报告落盘（2026-12 更新）**：SpawnAgentTool plan 路径透传显式 `args.briefing.takeIf { it.isNotBlank() }`（`planDetail` 仍绝不自动注入——planDetail 可能含处理逻辑，与 spec 产生两套要求）；spec 仍是唯一实现指令来源。`SubagentRunnerImpl.buildSubagentActivePlan(role, task, briefing, spec)` 纯分发函数统一组装：仅 `EXECUTOR` 填充 `## Task` / `## Briefing`（如有）/ `## Spec`（如有）三段，其余角色（RESEARCHER/WORKER/BROWSER_*）返回 `null`（走同一通道、零注入，后续扩展只需补对应角色分支）。`buildExecutorInput` 改为简洁执行触发句（LLM API 要求非空 User 消息）——Task/Briefing/Spec 不再进首条 User 消息，统一经 `turnExecutor.sendMessage(subagentActivePlan = ...)` 挂载到**系统提示词尾部 `# Active Plan`**（`TurnExecutor` L743-746：主代理取 PlanStore/Todo，子代理取 `subagentActivePlan`，共用 `SystemPrompts.dynamicSuffix` 同一入口）——天然免疫 `MederiCompressionStrategy` 自动压缩（System 消息原样保留，spec 多轮工具调用不丢失），且保持前缀缓存顺序不变量（静态骨架 → skills → AGENTS.md(仅主代理) → 执行器：# Runtime Environment → # Active Plan，Spec 为末段；主代理：# Active Plan → 看板 → # Runtime Environment）。纪律指令（5 类 SPEC_FEEDBACK、不猜边界、编译命令由 spec 指定）全部在执行器系统提示词 `forSubagentExecutor()` 中，`buildExecutorInput` 不重复——避免两处漂移。不再注入 `researchNotes` 全文、不再注入 `appendix` 摘录（appendix 字段已删）。executor 需要调研结论时自己 `read_file .mederi/plans/{planId}/research.md`，需要原文件认知时直接 `read_file` 该路径。executor 完成时报告落盘到 `{planId}/reports/NN-executor.md`，父上下文只收尾部 1500 字符 + 路径（尾部捕获 SPEC_FEEDBACK）；researcher 报告**始终落盘**——有活跃 plan 时写 `{planId}/research.md`，无活跃 plan 时经 `PlanStore.writeStandaloneResearchReport` 写 `.mederi/research/{timestamp}.md`，两种情况父上下文都只收头部 800 字符 + 路径（全量报告不再有回灌通道；详情一律 read_file 取盘）。EXECUTOR 无 planId/planStore 或写盘失败时才回退全文回灌。子代理 TurnExecutor 透传 `onTurnDiff` 回调，结束时把文件改动经 `ParentDiffRegistry` 合并进父 turn 的 diffTracker（见 §4 diff 合并说明）。端到端验收见 `SubagentActivePlanInjectionTest`（jvmTest：挂载/顺序/其他角色空注入/压缩免疫）。
 
 **per-role 模型解析（2026-09）**：`SpawnAgentTool` / `SpawnResearcherTool` 派发时经 `SubagentConfigManager.resolve(role=EXECUTOR/RESEARCHER, fallbackModel=会话模型, fallbackReasoning=会话推理档)` 覆盖父会话模型——配置了独立模型/推理档则覆盖，否则继承。**apiKeyId 同策略（2026-10）**：派发时读 `SubagentConfigManager.get(role)?.apiKeyId`，非 null 则 `effectiveApiKeyId = config.apiKeyId` 覆盖父会话 apiKeyId（null=继承父），轮询哨兵 `API_KEY_ROTATION_ID`（`"__rotate__"`）原样透传；`SubagentManager.spawn(apiKeyId=effectiveApiKeyId)` → 子代理 TurnExecutor（构造传 `rotationSessionId = parentSessionId`，与父共享轮询计数器）在 resolve 后检测哨兵建 `RotatingLLMClient`（见 §1 runTurn 与 01-core §9.1）。
 
@@ -753,6 +770,8 @@ sequenceDiagram
 > （BrowserLLMHelper 或注入的 llmCallerProvider），Operator 按操作者模型执行、Brain 按大脑模型执行。
 > 浏览器实现由 browser(RUN) 的 browser 参数选择，与角色配置无关。
 
+> **坏 JSON 工具参数降级（2026-12 ST3）**：`BrowserLLMHelper.callWithTools`/`callWithToolsStreaming` 收到参数非法 JSON 的工具调用时不再抛 fatal 中断任务——流式路径经 `toAssistantMessagePrepared` 把坏调用替换为占位参数（`MALFORMED_TOOL_ARGS_PLACEHOLDER`）并把精简反馈文本（工具名 + 位置 + 修复指令）拼进 text；非流式路径 catch `JsonRecordException` 降级为反馈文本。操作员在同一轮即可自纠重发，任务不中断。详见 01-core「JSON 失败反馈」Browser 降级条目。
+
 > `BrowserTaskManager` 把父会话 ID 和任务 ID 传给注册的浏览器工厂，终态关闭控制器。
 
 ## 9. 会话自动改名（SessionTitleService）
@@ -786,6 +805,8 @@ sequenceDiagram
     end
     Note over ST: 全程静默不重试; 每会话只处理一次
 ```
+
+**ArUI 创建路径（2026-12）**：`ArWorkspaceViewModel.submitHomePrompt` 的 WORK 分支传空标题，`ArCoreSessionRepository.createSession` 只调用 `AiCore.createConversation` 且不再 `renameConversation`——与老 UI 的创建路径一致地保留 core 默认标题 `"New Session"`，确保首条用户消息落库后 `SessionTitleService` 的上图触发条件成立；AI 改名经 projects 流回传 UI，改名完成前由 `ar_session_untitled` 占位展示。助理主聊 / 旁聊仍走 `ensureMainAssistantConversation` / `createAssistantConversation(title)` 且传非空标题，不参与该触发链。
 
 ## 10. 遥控链路启动（desktop 内嵌 / 独立 server / wasm 密码门）
 
@@ -837,8 +858,9 @@ sequenceDiagram
     APP->>ST: 创建 AppState(AiCoreProvider.default(), preferences)
     APP->>MAC: initialize()
     MAC->>MED: Mederi.local(configDir)
-    MED->>MED: MederiPaths.ensureDirectories + handleLegacyFiles(旧文件须批准)
-    MED->>MED: 双库 driver + Schema.create + 7 Store 装配
+    MED->>MED: config.db 先开 → 读/落 app.workingDirectory（显式覆盖 > settings > <user.home>/Mederi）
+    MED->>MED: MederiPaths(configRoot, workingRoot).ensureDirectories + handleLegacyFiles(旧文件须批准)
+    MED->>MED: data.db driver + Schema.create/迁移 + 7 Store 装配
     MED->>MED: Manager 层 + API 层装配
     MAC->>MAC: cleanupLegacyBuiltinProviders / cleanupStaleRunningSessions
     MAC->>MED: syncBuiltinProviders → 写回已有内置供应商的预设协议和推理参数
@@ -852,6 +874,8 @@ sequenceDiagram
     M->>M: 等待 isReady → KBrowserRuntime.ensureInitialized() → 成功后注入 InkCompose Mermaid/PDF 渲染
     M->>M: 观察 remoteControlEnabled → 自动启停内嵌 Server
 ```
+
+**工作目录与双根启动不变量（2026-12 ST3/ST5）**：上图 `config.db 先开 → 读/落 app.workingDirectory → data.db 挂 workingRoot` 即 `MederiPaths` 双根顺序——configRoot（`~/.mederi`）放 config.db + 设备级 preferences.json；workingRoot 放 data.db / skills / auth / debug / plan-evidence / worktrees / workspace-snapshots；`browser/` / `mermaid/` 为应用层槽位，core 只分配路径、永不创建，宿主自建自理（两权分离，AGENTS.md §5.7）。`ArWelcomeModal` 启动引导的工作目录阶段预填当前真值（经 `repository.observeWorkingDirectory()` 回流）：用户「确认」走 `SetWorkingDirectory` → 仓储 `AiCore.setWorkingDirectory`（校验 + 落 settings 键 + 建 core 骨架 + 助理隐藏项目改绑，失败经 Result 上抛 / UI Toast），「跳过」不写盘，随后进入既有 `ArInstallStage` 运行时检测/安装流程；C 盘警示与旧数据残留提示见 `02-app-shared.md` §7.3「工作目录警示与残留提示」。**改路径重启生效**：当前进程的 DB 句柄与已装配目录不迁移、存量数据不搬移，新写入待重启后按新工作目录生效，UI 须明示该提示。
 
 ## 12. apply_patch 工具（主代理与 EXECUTOR）
 
@@ -908,7 +932,7 @@ flowchart LR
 
 **Session 状态机**：`IDLE → (sendMessage) RUNNING → (正常) IDLE`；`RUNNING → (可重试错误) IDLE(限流提示)`；`RUNNING → (致命错误) ERROR → (下次 sendMessage 前校验失败)`；`RUNNING → (abort) IDLE`。
 
-**契约层会话状态（ConversationStatus，SnapshotReducer）**：4 值 `Idle / Working / Error / WaitingUser`——`QUESTION_REQUESTED`/`PLAN_APPROVAL_REQUESTED` → **WaitingUser**（同时把流式占位消息 isStreaming 置 false，交互挂起），对应 `QUESTION_RESOLVED`/`PLAN_APPROVAL_RESOLVED` → Working；双侧（进程内与 SSE 遥控端）经 `startSessionStatusSync` 同步驱动侧边栏状态点。**子代理延长 Working（jvm 桥 + SSE 遥控端，2026-10）**：`SUBAGENT_STARTED` → Working（agentId 记入 `runningSubagentIds`，MederiAiCore 用 core `EventType`、ServerAiCore 用契约 `CoreEventType`，逻辑一致）；子代理终态（COMPLETED/ERROR/STOPPED/DISCARDED）移出集合，集合清空且主 turn 不活跃（`mainTurnActive=false`，MESSAGE_COMPLETED/ERROR 置 false、SESSION_UPDATED 置 true）才回 Idle；**MESSAGE_COMPLETED 时子代理集合非空 → 保持 Working**（主 turn 结束但子代理仍在后台跑，侧边栏不误闪 Idle）。
+**契约层会话状态（ConversationStatus，SnapshotReducer）**：4 值 `Idle / Working / Error / WaitingUser`——`QUESTION_REQUESTED`/`PLAN_APPROVAL_REQUESTED` → **WaitingUser**（同时把流式占位消息 isStreaming 置 false，交互挂起），对应 `QUESTION_RESOLVED`/`PLAN_APPROVAL_RESOLVED` → Working；双侧（进程内与 SSE 遥控端）经 `startSessionStatusSync` 同步驱动侧边栏状态点。**子代理延长 Working（jvm 桥 + SSE 遥控端，2026-10）**：`SUBAGENT_STARTED` → Working（agentId 记入 `runningSubagentIds`，MederiAiCore 用 core `EventType`、ServerAiCore 用契约 `CoreEventType`，逻辑一致）；子代理终态（COMPLETED/ERROR/STOPPED/DISCARDED）移出集合，集合清空且主 turn 不活跃（`mainTurnActive=false`，MESSAGE_COMPLETED/ERROR 置 false、SESSION_UPDATED 置 true）才回 Idle；**MESSAGE_COMPLETED 时子代理集合非空 → 保持 Working**（主 turn 结束但子代理仍在后台跑，侧边栏不误闪 Idle）。**快照层同源（2026-12）**：`ConversationStateReducer` 同步此口径——`MESSAGE_COMPLETED` 读 `snapshot.subagents` 有 RUNNING 则保持 Working 而非置 Idle；`SUBAGENT_STARTED` 置 Working；子代理终态且无流式消息（主 turn 已结束）才回落 Idle。这样 ArUI `projectArConversationRun.isRunning` 与侧栏状态点一致，等待子代理期间会话算「活动中」。ArUI 流尾扫光两态另用 `ArConversationRun.isAwaitingResponse`（= Working && 快照 `awaitingModelResponse`，模型首个输出到达即灭）与 `isCompacting`（= 快照 `compactionRunning`，压缩优先并禁用概览压缩按钮），与 isRunning 口径分离（2026-12）。**整表重读活跃叠加（2026-12）**：两桥 `refreshProjects()`（SESSION_UPDATED/MESSAGE_COMPLETED/MESSAGE_ERROR 触发整表重读 DB/远端真值）经 `Conversation.withRuntimeLiveness` 叠加子代理存续（真值 Idle + 本会话子代理 RUNNING → Working；WaitingUser 优先、Error 不被掩盖），防阶段交付后 DB Idle 把子代理期 Working 冲回 Idle；`runningSubagentIds` 由可变容器改为 @Volatile copy-on-write 快照（collect 协程写、整表重读跨协程读，`RuntimeConversationLivenessTest` 钉矩阵）。
 
 **统一输入（见 §2.1）**：所有发送走 Core 单入口；执行期间输入先落库为 pending，在工具边界/文本输出后的安全点消费。收尾串行检查 pending，存在则继续；只有确认结束才提交最终消息。UI 无待发队列。
 
@@ -916,7 +940,7 @@ flowchart LR
 
 **Plan 状态机**：`PENDING_APPROVAL → (批准) APPROVED → (spawn 首子任务) IN_PROGRESS → (全子任务 COMPLETED) COMPLETED → archive(plans-done/)`。APPROVAL 先持久化待批准草案，旧版保持活跃。新版批准落盘后旧版进入 VOIDED 并移入 plans-voided/。AUTONOMOUS 的初版与替换版均直接批准落盘。被新草案取代的旧待批准草案进入 VOIDED。
 
-**Subtask 状态机**：`PENDING → (spawn) IN_PROGRESS → (verify PASS) COMPLETED`；`IN_PROGRESS → (verify FAIL/PARTIAL) FAILED → (converge_plan 追加补救 或 regenerate spec) 重执行`。
+**Subtask 状态机**：`PENDING → (spawn) IN_PROGRESS → (机器 case 比对 PASS / 存量全 MANUAL 直接收口) COMPLETED`；`IN_PROGRESS → (机器 FAIL / 声明 PASS 被拒落 FAIL / PARTIAL) FAILED → (按原 cases 修实现重试 或 write_plan 新版 I/O 契约 / generate_spec 改 spec) 重执行`。`converge_plan` 当前仅对无 cases 的 legacy 计划追加补救子任务，契约计划会拒绝。2026-12-12 终裁：计划层签认退役，存量全 MANUAL 子任务 verify 直接置 COMPLETED 并标注人工验收归看板；legacy 子任务（cases 空 + verification 非空）拒验、不迁移状态。
 
 **ToolCallState（契约层）**：`Pending → Running → Completed / Failed`。
 
@@ -1551,16 +1575,17 @@ Core 历史与事件仍保留一次 batch 调用及聚合 JSON 结果。客户�
 
 ```mermaid
 flowchart LR
-    Draft["计划草案<br/>任务用例、整体用例、固定取证文件"] --> Approval["批准计划版本"]
+    Draft["计划草案<br/>子任务 cases（输入→观测点→预期）+ checkCommand + baselines"] --> Approval["批准计划版本"]
     Approval --> Spec["生成 Spec 并执行"]
-    Spec --> Verify["取证命令与 Core 逐项比较"]
-    Verify --> Log["追加运行与观测记录"]
+    Spec --> Verify["无条件执行 checkCommand，stdout JSON 逐 case 比对机器 case<br/>声明 PASS 而机器 FAIL 则拒存 PASS 落 FAIL<br/>存量全 MANUAL 直接收口 COMPLETED，legacy 拒验"]
+    Verify --> Log["追加逐 case 运行与观测记录；机器全过而模型非 PASS 标 machineMismatch"]
     Log --> Report["独立验收证据报告"]
-    Log -- "实现偏差" --> Spec
-    Log -- "方案或验收契约需要改变" --> Draft
+    Log -- "实现偏差" --> Remedy["修实现后按原 cases 重试<br/>converge_plan 追加补救子任务（契约/legacy 均开放）"]
+    Remedy --> Spec
+    Log -- "方案或 I/O 契约需要改变" --> Draft
 ```
 
-任务完成以批准用例的逐条实测为依据，整体用例等待前序任务完成。失败后可按原契约重试，替换已批准版本会创建带独立验收契约的新版本，由当前 AgentMode 决定审批方式。报告可在进行中读取，输出按任务、用例及运行记录关联。Desktop 与 Server 共用 Core 逻辑。
+任务完成以批准 case 的逐条实测为依据：Exact 严格相等、Range 闭区间可单边；2026-12-12 终裁计划层签认退役，存量全 MANUAL 子任务直接收口为 COMPLETED，人工验收归看板。失败后可对同一计划按原 cases 重试；要改预期或取证命令则提交 write_plan 同 ID 新版（revisionSummary、version+1），由当前 AgentMode 决定审批方式。报告可在进行中读取，按任务、case、运行记录关联并标注参照来源（DERIVED·BASELINE·CLARIFIED·MANUAL）。Desktop 与 Server 共用 Core 逻辑。
 
 ## 16. 关闭时序（手动关闭 + SIGTERM 兜底，2026-11 存储层重构）
 
@@ -1599,14 +1624,14 @@ sequenceDiagram
 flowchart LR
     V["顶栏 / 设置 / 供应商详情"] --> I["ArWorkspaceIntent"]
     I --> R["ArWorkspaceReducer"]
-    I -->|设置写入或通知关闭| F["ArSettingsRepository / ArFakeSettingsRepository"]
+    I -->|设置写入或通知关闭| F["ArSettingsRepository / ArCoreSettingsRepository"]
     F --> S["observeSettings"]
     S -->|SettingsReceived| R
     R --> U["ArWorkspaceUiState"]
     U --> V
 ```
 
-供应商列表和详情以供应商 ID 隔离，密钥增删和设默认只作用于该端点。模型刷新可产生演示通知，通知为空时顶栏隐藏入口。项目权限按设置内选中的项目 ID 写入独立模拟快照，应用时保持当前工作台项目，遥控和系统资源也由同一假仓储提供。
+供应商列表和详情以供应商 ID 隔离，密钥增删和设默认只作用于该端点。模型刷新通知为空时顶栏隐藏入口。项目权限按设置内选中的项目 ID 经 `ArCoreSettingsRepository` 写入真 core，应用时保持当前工作台项目；遥控与系统资源展示经真仓储 / 静态文案提供（Fake 假仓储已退役）。
 
 ### ArUI 内联提问与计划审批
 
@@ -1628,14 +1653,18 @@ flowchart LR
 
 本轮未确认交付时，按事件出现顺序平铺文本、交互卡、子代理事件和工具。相邻工具调用合成一个默认收起的工具组。收到同轮次的正式交付标记且交付行结束流式输出后，交付前各段连续的本轮内容在原位收进工作过程，正式交付整条保留在主流。用户插话、其他轮次和已交付后的独立子代理回报切开过程段。等待回答或审批、取消和中断均不产生正式交付标记。迟到回报追加至主流，旧记录缺少标记时保留原有顺序。
 
-假仓储发送消息后分阶段追加用户输入、阶段说明、连续工具和流式回复。工具状态更新原行，确认交付时使用同一回复行 ID 写回正式标记。实际接入时，仓储为流式正文、工具、卡片和异步事件提供稳定行 ID，按出现顺序发快照，并保留交付标记与轮次归属。
+（Fake 时代历史：假仓储发送消息后分阶段追加用户输入、阶段说明、连续工具和流式回复；Fake 已退役，现由真 core 快照/事件驱动。）工具状态更新原行，确认交付时使用同一回复行 ID 写回正式标记。实际接入时，仓储为流式正文、工具、卡片和异步事件提供稳定行 ID，按出现顺序发快照，并保留交付标记与轮次归属。
 
 ### ArUI 工作台底栏试版
 
-工作模式底栏显示文件、终端和浏览器。终端沿对话列宽向上展开。文件按钮只开关左侧目录树；选中文件后，右侧容器才显示文件或 Diff。对话的本轮变更摘要携文件路径列表进入同一 Diff 面板。关闭右侧工具后，左侧目录树可继续使用。右侧容器可拖动左边界调整宽度，中央对话持续挂载。窄幅时目录树和工具从各自侧边滑出。`ArWorkspaceReducer` 分别保存资源管理器、工具及文件状态；浏览器导航、文件快照和终端记录由假仓储提供。
+工作模式底栏显示文件、终端和浏览器。终端沿对话列宽向上展开。文件按钮只开关左侧目录树；选中文件后，右侧容器才显示文件或 Diff。对话的本轮变更摘要携文件路径列表进入同一 Diff 面板。关闭右侧工具后，左侧目录树可继续使用。右侧容器可拖动左边界调整宽度，中央对话持续挂载。窄幅时目录树和工具从各自侧边滑出。`ArWorkspaceReducer` 分别保存资源管理器、工具及文件状态；浏览器导航、文件快照和终端记录的 Fake 假仓储实现已退役（dock 子域接口除名 + VM「实现中」空态）。
 
 ### ArUI 单次执行审批、停止及断流续写
 
-执行申请按出现顺序渲染在消息流。仍在等待批准的申请保持可操作，折叠本轮过程时不移入折叠层。批准和拒绝以原会话及请求 ID 提交，提交中禁用相同申请的按钮，假仓储只接受一次决定。
+执行申请按出现顺序渲染在消息流。仍在等待批准的申请保持可操作，折叠本轮过程时不移入折叠层。批准和拒绝以原会话及请求 ID 提交，提交中禁用相同申请的按钮（Fake 时代「假仓储只接受一次决定」已退役，现走真 core 契约）。
 
 会话运行时空输入框显示停止；有内容则走统一发送，作为当前轮次插话。停止结束模拟播放，保留已收到的消息且不确认交付。示例输入 `/demo interrupt` 在部分回复后发布断流反馈。详情与关闭按反馈 ID 处理，「继续」发出 `Continue`，在原轮次继续并更新最终交付。更换会话后，诊断和运行状态以新会话快照为准。
+
+### ArUI 消息一键复制（2026-12）
+
+`ArMessageStreamList` 的用户气泡与助手气泡在正文非空时常显复制按钮 → 点击 `ArMessageCopyButton` 经 `rememberCopyFeedback` 把该条 `ArMessageItem.content` 原文写入 `LocalClipboard`（跨平台，wasm 保持用户手势上下文）→ 图标切 Check / 无障碍描述变「已复制」，1.5s 自动复位。助手工具条目无正文时不渲染按钮；用户粘贴大文本卡片与图片不并入复制内容。数据流不经过 ViewModel/core，不改变消息投影、交付标记与运行状态。

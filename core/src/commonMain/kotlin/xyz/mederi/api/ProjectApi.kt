@@ -16,6 +16,12 @@ interface ProjectApi {
     suspend fun delete(id: String)
 
     suspend fun rename(id: String, request: RenameProjectRequest): Project
+
+    /**
+     * 惰性获取/创建「隐藏系统项目 assistant」（助理会话宿主，ID 固定 = "assistant"）。
+     * 工作目录未设置时返回 null（不抛、不创建）。
+     */
+    suspend fun getOrCreateAssistantProject(): Project?
 }
 
 /**

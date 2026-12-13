@@ -75,7 +75,9 @@ class ChatGptResponsesTest {
         assertEquals("apply_patch", namespace.getValue("tools").jsonArray.single().jsonObject.getValue("name").jsonPrimitive.content)
         assertTrue(setOf("temperature", "max_output_tokens", "previous_response_id", "conversation").none { it in request })
         val keyRequest = request(client(oauth = false))
-        assertFalse("store" in keyRequest)
+        // ST5 端点默认：api-key 模式指向官方端点（api.openai.com）时经 detectSupportsStore
+        // 显式拒绝存储，与 OAuth 强制路径一致收敛为 store=false。
+        assertFalse(keyRequest.getValue("store").jsonPrimitive.boolean)
         assertFalse(keyRequest.getValue("stream").jsonPrimitive.boolean)
         assertEquals("custom", keyRequest.getValue("tools").jsonArray.single().jsonObject.getValue("type").jsonPrimitive.content)
     }

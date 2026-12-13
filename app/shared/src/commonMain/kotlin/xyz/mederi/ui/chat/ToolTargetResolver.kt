@@ -27,6 +27,12 @@ internal fun probeToolTarget(name: String, input: Map<String, String>, snapshot:
     val lowerName = name.lowercase()
     // todo 工具不显示参数内容（用户要求仅显示“更新待办清单”）
     if (lowerName.contains("todo")) return null
+    // 查询计划列表没有单一目标；看板工具只认真实标题，绝不把 requirementId / 计划 ID 塞进标题。
+    if (lowerName == "query_plans") return null
+    if (lowerName == "kanban_tool") {
+        return listOf("title", "boardTitle", "board_title", "itemTitle", "item_title")
+            .firstNotNullOfOrNull { key -> input[key]?.trim()?.takeIf { it.isNotBlank() && !it.startsWith("[") && !it.startsWith("{") } }
+    }
 
     val baseDir = snapshot?.conversation?.directory?.takeIf { it.isNotBlank() }
     val fileOrDirKeys = listOf(

@@ -72,9 +72,10 @@ class SubagentReportContractTest {
     @Test
     fun roleAndStatusNamesAreStable() {
         // 锁定枚举 .name 值——如果 core 改了枚举名，这里会失败提醒同步 DTO
+        // WORKER（2026-12 助理模式任务级主 agent 角色）插在 RESEARCHER 后、BROWSER_* 前
         val roleNames = SubagentRole.values().map { it.name }
         assertNotNull(roleNames)
-        assertEquals(listOf("EXECUTOR", "RESEARCHER", "BROWSER_OPERATOR", "BROWSER_BRAIN"), roleNames)
+        assertEquals(listOf("EXECUTOR", "RESEARCHER", "WORKER", "BROWSER_OPERATOR", "BROWSER_BRAIN"), roleNames)
 
         val statusNames = SubagentManager.SubagentStatus.values().map { it.name }
         assertEquals(listOf("RUNNING", "COMPLETED", "ERROR", "STOPPED"), statusNames)

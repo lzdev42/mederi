@@ -2,6 +2,7 @@ package xyz.mederi.core.contract
 
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.flowOf
 import xyz.mederi.core.contract.dto.*
 import xyz.mederi.core.contract.models.*
 
@@ -19,6 +20,25 @@ interface AiCore {
 
     /** 宿主配置/缓存基路径（如 "~/.mederi"）；纯 Web/无持久存储的客户端返回 null。 */
     val configDir: String? get() = null
+
+    /**
+     * 软件工作目录观察流：首帧给出当前值（core settings 键为唯一真理源），null = 未设置。
+     * 默认空值流 = 宿主不支持工作目录设置。
+     */
+    fun observeWorkingDirectory(): Flow<String?> = flowOf(null)
+
+    /**
+     * 设置软件工作目录：校验可写 + 落 settings 键 + 建骨架 + 重绑助理项目；
+     * 不搬移存量数据，新路径在下次重启后完全生效。默认失败 = 宿主不支持。
+     */
+    suspend fun setWorkingDirectory(path: String): Result<Unit> =
+        Result.failure(UnsupportedOperationException("Working directory unavailable"))
+
+    /**
+     * 旧版单根布局残留提示（桌面宿主配置根下仍有 data/ 等旧目录）：需提示用户手动搬移。
+     * 遥控端不暴露宿主文件路径，默认 false（与工作目录契约默认一致）。
+     */
+    suspend fun legacyDataDirectoryHint(): Boolean = false
 
     /** 权限配置按项目保存于执行宿主；遥控端必须显式提供项目 ID。 */
     suspend fun getSandboxSettings(projectId: String): Result<SandboxSettings> = Result.failure(UnsupportedOperationException("Sandbox settings unavailable"))
@@ -44,6 +64,24 @@ interface AiCore {
     fun observeConversation(conversationId: String): Flow<ConversationSnapshot>
     /** 构建会话当前完整快照（不订阅事件流）。客户端建立快照流时的初始状态来源。 */
     suspend fun getSnapshot(conversationId: String): Result<ConversationSnapshot>
+
+    /**
+     * 助理会话列表流（隐藏系统项目 assistant 的全部会话：主聊置顶 + updatedAt 倒序）。
+     * MederiAiCore 进程内直读 core；ServerAiCore 拉 GET /v1/assistant/sessions 并随事件重拉。
+     * 默认空流 = 宿主不支持助理会话（UI 不显示该分区）。
+     */
+    fun observeAssistantConversations(): Flow<List<Conversation>> = flowOf(emptyList())
+
+    /**
+     * 确保「助理主聊」会话存在（幂等：已存在直接返回现有会话，不新建）。
+     * 工作目录未设置时以错误返回（隐藏助理项目挂在 `<工作目录>/assistant/`）。
+     */
+    suspend fun ensureMainAssistantConversation(): Result<Conversation> =
+        Result.failure(UnsupportedOperationException("Assistant conversation not available"))
+
+    /** 创建「助理旁聊」会话（挂隐藏系统项目 assistant）。 */
+    suspend fun createAssistantConversation(title: String): Result<Conversation> =
+        Result.failure(UnsupportedOperationException("Assistant conversation not available"))
 
     /** ChatGPT 授权登录仅由运行 core 的桌面宿主提供（loopback 回调在该机器，浏览器亦在该机器打开）；遥控端不支持，不渲染授权入口。 */
     val supportsChatGptLogin: Boolean get() = false
@@ -125,13 +163,49 @@ interface AiCore {
     /** 当前或归档计划的验收报告，按所属会话和计划定位。 */
     suspend fun getPlanAcceptanceReport(conversationId: String, planId: String): Result<String>
 
+    /**
+     * 项目级计划列表：活跃 + 已归档/已作废计划的全量投影，按 [ProjectPlanItem.updatedAt] 降序。
+     * 状态用 core PlanStatus.name 原值、版本号原样带出，不在数据层压成二态；
+     * 纯遥控端契约默认失败，由 [xyz.mederi.core.bridge.ServerAiCore] 走 REST 实现。
+     */
+    suspend fun getProjectPlans(projectId: String): Result<List<ProjectPlanItem>> =
+        Result.failure(UnsupportedOperationException("Project plans unavailable"))
+
+    /**
+      * 看板卡关联计划：按项目的会话枚举路径（活跃 + 归档 + 作废）取全部计划，
+      * 仅保留 [kanbanCardId] == [cardId] 的计划（空卡 ID 不返回任何计划）。
+      * 与 [getProjectPlans] 共用聚合口径——不做目录扫描，会话被删的计划同样不出现。
+      * 默认失败实现：纯遥控端由 [xyz.mederi.core.bridge.ServerAiCore] 走 REST 实现。
+      */
+    suspend fun getRequirementPlans(projectId: String, cardId: String): Result<List<ProjectPlanItem>> =
+        Result.failure(UnsupportedOperationException("Requirement plans unavailable"))
+
+    /**
+     * 项目级计划观察流：首帧全量列表，此后 PLAN_PROGRESS / PLAN_APPROVAL_REQUESTED /
+     * PLAN_APPROVAL_RESOLVED 事件到达即整表重拉（不按项目精确过滤，聚合本身按 projectId 收集）。
+     * MederiAiCore 进程内订阅会话事件总线；ServerAiCore 经 `GET /v1/projects/{id}/plans/stream`
+     * 接收全量快照帧。默认空流 = 宿主不支持计划观察。
+     */
+    fun observeProjectPlans(projectId: String): Flow<List<ProjectPlanItem>> = flowOf(emptyList())
+
+    /**
+     * 项目级计划详情：按项目 + 计划 ID 只读读取计划及子任务的存量人工确认项（2026-12-12 签认退役，
+     * 仅供存量数据展示，不再提交签认）。`PlanDetail.sessionId` 来自计划自身；纯遥控端契约默认失败，
+     * 由 [xyz.mederi.core.bridge.ServerAiCore] 走 `GET /v1/projects/{id}/plans/{planId}/detail` 实现。
+     */
+    suspend fun getPlanDetail(projectId: String, planId: String): Result<PlanDetail> =
+        Result.failure(UnsupportedOperationException("Plan detail unavailable"))
+
     /** 按需读取计划正文及预览用修订记录，或指定子任务的 Spec 原文。 */
     suspend fun getPlanDocument(conversationId: String, planId: String, subtaskIndex: Int? = null): Result<String> =
         Result.failure(UnsupportedOperationException("Plan document unavailable"))
 
-    suspend fun recordPlanManualAcceptance(
-        conversationId: String, planId: String, input: ManualPlanAcceptanceInput
-    ): Result<Unit>
+    /**
+     * 项目级文档正文读取：消息里只有 DocumentRef，正文按 (projectId, docId) 取回。
+     * 返回 Markdown 文本；纯遥控端/不支持宿主默认失败，由 [xyz.mederi.core.bridge.ServerAiCore] 走 REST 实现。
+     */
+    suspend fun getProjectDocument(projectId: String, docId: String): Result<String> =
+        Result.failure(UnsupportedOperationException("Project document unavailable"))
 
     suspend fun compressHistory(conversationId: String): Result<Unit>
     /** 自动压缩触发阈值百分比（1-100，默认 70）。UI 拖拽设置，core TurnExecutor 压缩判定读取此值。 */
@@ -169,6 +243,58 @@ interface AiCore {
      * path 解析与会话所属项目目录同源。返回完整 HTML 文档字符串。
      */
     suspend fun previewOffice(conversationId: String, path: String): Result<String>
+
+    // ==========================================
+    // 需求看板（D06 看板域）
+    // ==========================================
+
+    /**
+     * 项目看板观察流：冷流首帧拉一次概要列表（[RequirementSummaryDto]），之后任一
+     * [CoreEventType.REQUIREMENTS_CHANGED] 事件到达整表重拉（首版事件驱动重拉，无 server 推送）。
+     * 默认空列表（旧客户端 / 未支持宿主降级空看板）。
+     */
+    fun observeProjectRequirements(projectId: String): Flow<List<RequirementSummaryDto>> = flowOf(emptyList())
+
+    /**
+     * 项目下条目概要列表（updated_at 降序）：[onlyDone]=true 仅 DONE（分页），否则仅非 DONE（open，分页被忽略）。
+     */
+    suspend fun listRequirementSummaries(
+        projectId: String,
+        onlyDone: Boolean = false,
+        page: Int = 1,
+        pageSize: Int = 20,
+    ): Result<List<RequirementSummaryDto>> =
+        Result.failure(UnsupportedOperationException("listRequirementSummaries not supported"))
+
+    /** 按 id 取条目全量详情（含 summary/detail/修订记录）。 */
+    suspend fun getRequirementDetail(requirementId: String): Result<RequirementItemDto> =
+        Result.failure(UnsupportedOperationException("getRequirementDetail not supported"))
+
+    /** 新建条目（[input] 见 [AddRequirementInput]）；标题空白由 core 门禁拒绝。 */
+    suspend fun addRequirement(projectId: String, input: AddRequirementInput): Result<RequirementItemDto> =
+        Result.failure(UnsupportedOperationException("addRequirement not supported"))
+
+    /** 全量更新条目（[input] 见 [UpdateRequirementInput]）；修订说明空白由 core 门禁拒绝。 */
+    suspend fun updateRequirement(requirementId: String, input: UpdateRequirementInput): Result<Unit> =
+        Result.failure(UnsupportedOperationException("updateRequirement not supported"))
+
+    /** 仅更新状态：[newStatus] 为枚举名；修订说明空白由 core 门禁拒绝。 */
+    suspend fun updateRequirementStatus(requirementId: String, newStatus: String, revisionNote: String): Result<Unit> =
+        Result.failure(UnsupportedOperationException("updateRequirementStatus not supported"))
+
+    /** 删除条目并连带删其修订行（原子）。 */
+    suspend fun deleteRequirement(requirementId: String): Result<Unit> =
+        Result.failure(UnsupportedOperationException("deleteRequirement not supported"))
+
+    /**
+     * DONE 卡人工验收：验收=用户裁决，不进 AI 工具面（UI/桌面桥专用，KanbanTools 只读）。
+     * 通过仅 DONE 可用；驳回原因空白由 core 门禁拒绝，驳回后卡回 BACKLOG 并留 review=REJECTED。
+     */
+    suspend fun approveRequirement(requirementId: String, reviewer: String): Result<RequirementItemDto> =
+        Result.failure(UnsupportedOperationException("approveRequirement not supported"))
+
+    suspend fun rejectRequirement(requirementId: String, reviewer: String, reason: String): Result<RequirementItemDto> =
+        Result.failure(UnsupportedOperationException("rejectRequirement not supported"))
 
     // ==========================================
     // MCP Server 管理契约

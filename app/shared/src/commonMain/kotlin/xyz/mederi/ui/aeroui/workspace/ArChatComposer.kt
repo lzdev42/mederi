@@ -10,7 +10,6 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,6 +20,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -28,9 +28,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,6 +38,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,23 +46,27 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import kotlinx.coroutines.launch
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import compose.icons.FeatherIcons
@@ -71,6 +76,7 @@ import compose.icons.feathericons.File
 import compose.icons.feathericons.Folder
 import compose.icons.feathericons.GitBranch
 import compose.icons.feathericons.Image
+import compose.icons.feathericons.Settings
 import compose.icons.feathericons.Key
 import compose.icons.feathericons.Maximize2
 import compose.icons.feathericons.Minimize2
@@ -84,9 +90,7 @@ import mederi.app.shared.generated.resources.ar_common_expand
 import mederi.app.shared.generated.resources.ar_composer_approval_auto
 import mederi.app.shared.generated.resources.ar_composer_approval_custom
 import mederi.app.shared.generated.resources.ar_composer_approval_manual
-import mederi.app.shared.generated.resources.ar_composer_attach_file
 import mederi.app.shared.generated.resources.ar_composer_attach_image
-import mederi.app.shared.generated.resources.ar_composer_attach_sample_file
 import mederi.app.shared.generated.resources.ar_composer_placeholder_assistant
 import mederi.app.shared.generated.resources.ar_composer_placeholder_work
 import mederi.app.shared.generated.resources.ar_composer_reasoning
@@ -94,18 +98,30 @@ import mederi.app.shared.generated.resources.ar_composer_remove_attachment
 import mederi.app.shared.generated.resources.ar_composer_sandbox_controlled
 import mederi.app.shared.generated.resources.ar_composer_sandbox_custom
 import mederi.app.shared.generated.resources.ar_composer_sandbox_full
-import mederi.app.shared.generated.resources.ar_composer_sandbox_network
 import mederi.app.shared.generated.resources.ar_composer_skill_trigger
+import mederi.app.shared.generated.resources.ar_popup_api_key_default
 import mederi.app.shared.generated.resources.ar_rollback_cancel
 import mederi.app.shared.generated.resources.ar_rollback_editing
 import mederi.app.shared.generated.resources.ar_rollback_failed
 import mederi.app.shared.generated.resources.ar_rollback_hint
 import mederi.app.shared.generated.resources.ar_rollback_submit
 import mederi.app.shared.generated.resources.ar_rollback_submitting
+import mederi.app.shared.generated.resources.image_stripped_notice
+import mederi.app.shared.generated.resources.input_attach_text
+import mederi.app.shared.generated.resources.input_image_unsupported
+import mederi.app.shared.generated.resources.input_pending_image_thumbnail
+import mederi.app.shared.generated.resources.input_pasted_text_n
+import mederi.app.shared.generated.resources.input_remove_image
+import mederi.app.shared.generated.resources.input_remove_text
+import mederi.app.shared.generated.resources.input_text_meta
+import mederi.app.shared.generated.resources.input_text_n
 import org.jetbrains.compose.resources.stringResource
+import xyz.emuci.inkcompose.InkImage
 import xyz.mederi.core.contract.dto.FileAttachment
 import xyz.mederi.core.contract.models.ApiKeyOption
+import xyz.mederi.core.contract.models.ImageAttachment
 import xyz.mederi.core.contract.models.ModelOption
+import xyz.mederi.core.contract.models.PastedTextAttachment
 import xyz.mederi.ui.aeroui.ArSkillItem
 import xyz.mederi.ui.aeroui.ArWorkspaceItem
 import xyz.mederi.ui.aeroui.components.ArApiKeyDropdownPopup
@@ -125,6 +141,9 @@ import xyz.mederi.ui.aeroui.components.arReasoningDisplayLabel
 import xyz.mederi.ui.aeroui.interaction.ArRollbackDraft
 import xyz.mederi.ui.aeroui.theme.ArDimens
 import xyz.mederi.ui.aeroui.theme.LocalArColors
+import xyz.mederi.util.ClipboardImage
+import xyz.mederi.util.PlatformClipboard
+import xyz.mederi.util.PromptComposer
 
 /**
  * Aero UI 对话底部输入框
@@ -147,6 +166,9 @@ fun ArChatComposer(
     onWorkspaceChipClick: () -> Unit,
     onSelectBranch: (String) -> Unit,
     onSelectSandbox: (String) -> Unit,
+    /** 助理模式沙盒档（per-project "assistant"，与工作模式 currentSandbox 分离） */
+    assistantSandbox: String = "controlled",
+    onSelectAssistantSandbox: (String) -> Unit = {},
     onSelectApproval: (String) -> Unit,
     onSelectModel: (String) -> Unit,
     onSelectReasoning: (String) -> Unit,
@@ -159,6 +181,8 @@ fun ArChatComposer(
     rollbackDraft: ArRollbackDraft? = null,
     onCancelRollback: () -> Unit = {},
     models: List<ModelOption> = emptyList(),
+    /** 供应商 ID → 显示名映射（模型下拉分组头用；空 = 回落分组键本身）。 */
+    providerNames: Map<String, String> = emptyMap(),
     reasoningOptions: List<String> = ArReasoningOptionKeys,
     apiKeys: List<ApiKeyOption> = emptyList(),
     currentApiKeyId: String? = null,
@@ -171,6 +195,22 @@ fun ArChatComposer(
     onRemoveAttachment: (Int) -> Unit = {},
     onInsertSkill: (String) -> Unit = {},
     reducedMotion: Boolean = false,
+    // ── 真实剪贴板粘贴 / 结构化附件（图片 + 粘贴大文本）──
+    pendingImages: List<ImageAttachment> = emptyList(),
+    pendingPastedTexts: List<PastedTextAttachment> = emptyList(),
+    /** 当前模型图片输入能力（唯一派生真理源）；false 时隐藏图片按钮 + 门禁提示。 */
+    modelSupportsImages: Boolean = true,
+    /** 「模型不支持图片已剔除」一次性提示（非 null 时展示提示条）。 */
+    imageStrippedNotice: String? = null,
+    /** 图片按钮 / Ctrl·Cmd+V 读到剪贴板图片后上抛（UI 分发 AttachImage 意图）。 */
+    onAttachImage: (ClipboardImage) -> Unit = {},
+    onRemoveImage: (String) -> Unit = {},
+    /** 粘贴大文本按钮 / Ctrl·Cmd+V 读到长文本后上抛（UI 分发 AttachPastedText 意图）。 */
+    onAttachPastedText: (String) -> Unit = {},
+    onRemovePastedText: (String) -> Unit = {},
+    onDismissImageStrippedNotice: () -> Unit = {},
+    /** 可注入剪贴板读取器（默认 [DefaultArComposerClipboard] 委托 [PlatformClipboard]；测试注入固定值）。 */
+    clipboard: ArComposerClipboard = DefaultArComposerClipboard,
 ) {
     val colors = LocalArColors.current
     var isExpanded by remember { mutableStateOf(false) }
@@ -183,12 +223,23 @@ fun ArChatComposer(
     var isApiKeyOpen by remember { mutableStateOf(false) }
     var isModelOpen by remember { mutableStateOf(false) }
     var isReasoningOpen by remember { mutableStateOf(false) }
-    var isFileAttachOpen by remember { mutableStateOf(false) }
+    var isAssistantSandboxOpen by remember { mutableStateOf(false) }
 
+    // 剪贴板异步读取（按钮点击）协程作用域
+    val clipboardScope = rememberCoroutineScope()
     val shape = RoundedCornerShape(ArDimens.RadiusLg)
     val isSubmittingRollback = rollbackDraft?.submitting == true
-    val isSendEnabled = (value.isNotBlank() || attachments.isNotEmpty()) &&
+    val hasStructuredAttachments = pendingImages.isNotEmpty() || pendingPastedTexts.isNotEmpty()
+    val isSendEnabled = (value.isNotBlank() || attachments.isNotEmpty() || hasStructuredAttachments) &&
         !isSubmittingRollback && (rollbackDraft == null || !isRunning)
+    // 内部维护与外部 value 同步的 TextFieldValue（保留光标/选区）：
+    // Shift+Enter 需要在当前光标位置插入换行，且避免 BasicTextField 在 Desktop 平台
+    // 对 Shift+Enter 直接插 \n 的行为差异；外部 value 变化且不等于内部文本时重置到末尾（与
+    // Compose 官方 String 重载 BasicTextField 的内部同步策略一致），对外签名保持 String 不变
+    var textFieldValue by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
+    if (value != textFieldValue.text) {
+        textFieldValue = TextFieldValue(value, TextRange(value.length))
+    }
     val rollbackFocus = remember { FocusRequester() }
     LaunchedEffect(rollbackDraft?.targetMessageId) {
         if (rollbackDraft != null && !rollbackDraft.submitting) rollbackFocus.requestFocus()
@@ -200,12 +251,38 @@ fun ArChatComposer(
         }?.name ?: currentModel
     }
 
+    // 助理模式沙盒档位标签（复用工作模式 i18n key：full → 完全访问 / controlled → 权限受控）
+    val assistantSandboxLabel = when (assistantSandbox) {
+        "full" -> stringResource(Res.string.ar_composer_sandbox_full)
+        "controlled" -> stringResource(Res.string.ar_composer_sandbox_controlled)
+        else -> stringResource(Res.string.ar_composer_sandbox_custom, assistantSandbox)
+    }
+
     // 退出动画期间保留最后一份数据，防止缩回时内容瞬间消失
     var lastRollbackDraft by remember { mutableStateOf(rollbackDraft) }
     if (rollbackDraft != null) lastRollbackDraft = rollbackDraft
 
     var lastAttachments by remember { mutableStateOf(attachments) }
     if (attachments.isNotEmpty()) lastAttachments = attachments
+
+    // Ctrl/Cmd+V 真实剪贴板粘贴：图片优先入列（模型不支持图片时仍入列、发送剔除放行），
+    // 长文本卡片化（AttachPastedText）；短文本不拦截（返回 false，交给平台原生粘贴）
+    fun handlePaste(): Boolean {
+        if (isSubmittingRollback) return false
+        val image = clipboard.getImage()
+        if (image != null) {
+            onAttachImage(image)
+            return true
+        }
+        val pasted = clipboard.getText() ?: return false
+        if (pasted.isEmpty()) return false
+        if (PromptComposer.isLargeText(pasted)) {
+            onAttachPastedText(pasted)
+            return true
+        }
+        // 短文本：不消费事件，BasicTextField 走平台原生粘贴（保留各平台粘贴行为一致性）
+        return false
+    }
 
     val showSkillSuggestions = rollbackDraft == null &&
         skills.isNotEmpty() &&
@@ -248,14 +325,39 @@ fun ArChatComposer(
                 Spacer(modifier = Modifier.height(10.dp))
             }
 
-            // 3. 待发送附件插槽（独立垂直展开/收起）
+            // 3. 待发送附件插槽（剪贴板图片缩略图 + 粘贴大文本卡片 + 文件附件，独立垂直展开/收起）
+            val hasStructuredAttachments = pendingImages.isNotEmpty() || pendingPastedTexts.isNotEmpty()
             ArComposerSectionVisibility(
-                visible = attachments.isNotEmpty() && rollbackDraft == null,
+                visible = (attachments.isNotEmpty() || hasStructuredAttachments) && rollbackDraft == null,
                 reducedMotion = reducedMotion,
             ) {
-                ArComposerAttachmentsRow(
-                    attachments = if (attachments.isNotEmpty()) attachments else lastAttachments,
-                    onRemoveAttachment = onRemoveAttachment,
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    if (pendingImages.isNotEmpty() || pendingPastedTexts.isNotEmpty()) {
+                        ArComposerStructuredAttachments(
+                            pendingImages = pendingImages,
+                            pendingPastedTexts = pendingPastedTexts,
+                            modelSupportsImages = modelSupportsImages,
+                            onRemoveImage = onRemoveImage,
+                            onRemovePastedText = onRemovePastedText,
+                        )
+                    }
+                    if (lastAttachments.isNotEmpty()) {
+                        ArComposerAttachmentsRow(
+                            attachments = lastAttachments,
+                            onRemoveAttachment = onRemoveAttachment,
+                        )
+                    }
+                }
+            }
+
+            // 3b. 「模型不支持图片，图片已从发送内容中剔除」一次性提示条
+            ArComposerSectionVisibility(
+                visible = imageStrippedNotice != null,
+                reducedMotion = reducedMotion,
+            ) {
+                ArImageStrippedNotice(
+                    modelName = imageStrippedNotice.orEmpty(),
+                    onDismiss = onDismissImageStrippedNotice,
                 )
             }
 
@@ -272,8 +374,11 @@ fun ArChatComposer(
 
             // 5. 多行自适应输入区（minHeight 动画与布局高度逐帧同步）
             BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
+                value = textFieldValue,
+                onValueChange = { newValue ->
+                    textFieldValue = newValue
+                    onValueChange(newValue.text)
+                },
                 enabled = !isSubmittingRollback,
                 textStyle = TextStyle(
                     color = colors.textPrimary,
@@ -285,33 +390,41 @@ fun ArChatComposer(
                     .fillMaxWidth()
                     .heightIn(min = animatedMinHeight, max = 240.dp)
                     .then(
-                        if (rollbackDraft != null) {
-                            Modifier.focusRequester(rollbackFocus).onPreviewKeyEvent { keyEvent ->
-                                when {
-                                    keyEvent.key == Key.Escape -> {
-                                        if (keyEvent.type == KeyEventType.KeyDown && !isSubmittingRollback) {
-                                            onCancelRollback()
-                                        }
-                                        true
-                                    }
-                                    keyEvent.key == Key.Enter && (keyEvent.isMetaPressed || keyEvent.isCtrlPressed) -> {
-                                        if (keyEvent.type == KeyEventType.KeyDown && isSendEnabled) onSend()
-                                        true
-                                    }
-                                    else -> false
-                                }
+                        if (rollbackDraft != null) Modifier.focusRequester(rollbackFocus) else Modifier
+                    )
+                    // 捕获阶段（onPreviewKeyEvent）在 BasicTextField 消费回车之前统一拦截：
+                    // 裸回车发送并消费事件（阻止 BasicTextField 插入 \n），
+                    // Shift/Alt+回车在当前光标选区精准插入换行（避免不同 Desktop 平台行为差异）
+                    .onPreviewKeyEvent { keyEvent ->
+                        if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        val isEnter = keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter
+                        when {
+                            rollbackDraft != null && keyEvent.key == Key.Escape -> {
+                                if (!isSubmittingRollback) onCancelRollback()
+                                true
                             }
-                        } else {
-                            Modifier.onKeyEvent { keyEvent ->
-                                if (keyEvent.key == Key.Enter && !keyEvent.isShiftPressed &&
-                                    keyEvent.type == KeyEventType.KeyDown && isSendEnabled
-                                ) {
-                                    onSend()
-                                    true
-                                } else false
+                            isEnter && (keyEvent.isShiftPressed || keyEvent.isAltPressed) -> {
+                                val sel = textFieldValue.selection
+                                val newText = textFieldValue.text.substring(0, sel.min) +
+                                    "\n" + textFieldValue.text.substring(sel.max)
+                                textFieldValue = TextFieldValue(newText, TextRange(sel.min + 1))
+                                onValueChange(newText)
+                                true
                             }
+                            // 纯回车发送（回滚态额外保留 Ctrl/Meta+Enter 提交兼容）；无论可否发送均消费，
+                            // 空输入按回车也不插入换行
+                            isEnter && (rollbackDraft != null ||
+                                (!keyEvent.isCtrlPressed && !keyEvent.isMetaPressed)) -> {
+                                if (isSendEnabled) onSend()
+                                true
+                            }
+                            // Ctrl/Cmd+V 真实剪贴板粘贴（图片/长文本卡片化、短文本入框）
+                            keyEvent.key == Key.V && (keyEvent.isCtrlPressed || keyEvent.isMetaPressed) -> {
+                                handlePaste()
+                            }
+                            else -> false
                         }
-                    ),
+                    },
                 decorationBox = { innerTextField ->
                     Box(modifier = Modifier.fillMaxWidth()) {
                         if (value.isEmpty() && rollbackDraft == null) {
@@ -338,7 +451,8 @@ fun ArChatComposer(
                     Box {
                         ArChip(
                             leadingIcon = FeatherIcons.Key,
-                            text = currentApiKeyLabel,
+                            // 空串 = 无显式 key（切模型联动回落 / 供应商无 key）：显示层回落「默认密钥」文案
+                            text = currentApiKeyLabel.ifBlank { stringResource(Res.string.ar_popup_api_key_default) },
                             hasDropdown = apiKeys.isNotEmpty(),
                             onClick = { if (!isSubmittingRollback) isApiKeyOpen = !isApiKeyOpen }
                         )
@@ -348,6 +462,24 @@ fun ArChatComposer(
                             currentApiKeyId = currentApiKeyId,
                             onSelectApiKey = onSelectApiKey,
                             onClose = { isApiKeyOpen = false },
+                        )
+                    }
+                }
+
+                // 助理模式沙盒选择器（复用工作模式 ArSandboxDropdownPopup；仅「权限受控 / 完全访问」两档，无网络访问）
+                if (isAssistantMode) {
+                    Box {
+                        ArChip(
+                            leadingIcon = FeatherIcons.Shield,
+                            text = assistantSandboxLabel,
+                            hasDropdown = true,
+                            onClick = { if (!isSubmittingRollback) isAssistantSandboxOpen = !isAssistantSandboxOpen },
+                        )
+                        ArSandboxDropdownPopup(
+                            isOpen = isAssistantSandboxOpen && !isSubmittingRollback,
+                            currentSandbox = assistantSandbox,
+                            onSelectSandbox = onSelectAssistantSandbox,
+                            onClose = { isAssistantSandboxOpen = false },
                         )
                     }
                 }
@@ -363,6 +495,7 @@ fun ArChatComposer(
                         isOpen = isModelOpen && !isSubmittingRollback,
                         currentModel = currentModel,
                         models = models,
+                        providerNames = providerNames,
                         onSelectModel = onSelectModel,
                         onClose = { isModelOpen = false }
                     )
@@ -390,6 +523,7 @@ fun ArChatComposer(
                     hasDropdown = false,
                     onClick = { if (!isSubmittingRollback) isExpanded = !isExpanded }
                 )
+
             }
 
             if (rollbackDraft != null) {
@@ -415,69 +549,37 @@ fun ArChatComposer(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Box {
-                            ArIconButton(
-                                icon = FeatherIcons.Paperclip,
-                                onClick = { isFileAttachOpen = !isFileAttachOpen },
-                                contentDescription = stringResource(Res.string.ar_composer_attach_file),
-                                size = 28.dp,
-                            )
-                            DropdownMenu(
-                                expanded = isFileAttachOpen,
-                                onDismissRequest = { isFileAttachOpen = false },
-                                offset = DpOffset(0.dp, 6.dp),
-                                modifier = Modifier
-                                    .widthIn(min = 180.dp, max = 260.dp)
-                                    .background(colors.bgSurfaceStrong),
-                                shape = RoundedCornerShape(12.dp),
-                                containerColor = colors.bgSurfaceStrong,
-                                border = BorderStroke(1.dp, colors.borderStrong),
-                            ) {
-                                Text(
-                                    text = stringResource(Res.string.ar_composer_attach_sample_file),
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = colors.textMuted,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                                )
-                                val candidateFiles = availableFiles.ifEmpty { listOf("README.md", "docs/resources.md") }
-                                candidateFiles.forEach { filePath ->
-                                    ArMenuItem(
-                                        isSelected = false,
-                                        onClick = {
-                                            isFileAttachOpen = false
-                                            onAddAttachment(
-                                                FileAttachment(
-                                                    name = filePath,
-                                                    mimeType = "text/plain",
-                                                    bytes = filePath.encodeToByteArray(),
-                                                )
-                                            )
-                                        },
-                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                                    ) {
-                                        Icon(FeatherIcons.File, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(12.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(filePath, fontSize = 11.5.sp, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        // 粘贴文本按钮（回形针）：读剪贴板文本卡片化（AttachPastedText；
+                        // 短文本同样卡片化，与 Ctrl/Cmd+V 仅长文本卡片化形成互补入口）
+                        ArIconButton(
+                            icon = FeatherIcons.Paperclip,
+                            onClick = {
+                                if (!isSubmittingRollback) {
+                                    clipboardScope.launch {
+                                        val pasted = clipboard.getTextAsync()
+                                        if (!pasted.isNullOrBlank()) onAttachPastedText(pasted)
                                     }
                                 }
-                            }
-                        }
-                        ArIconButton(
-                            icon = FeatherIcons.Image,
-                            onClick = {
-                                val nextIndex = attachments.count { it.mimeType.startsWith("image/") } + 1
-                                onAddAttachment(
-                                    FileAttachment(
-                                        name = "screenshot-$nextIndex.png",
-                                        mimeType = "image/png",
-                                        bytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47),
-                                    )
-                                )
                             },
-                            contentDescription = stringResource(Res.string.ar_composer_attach_image),
+                            contentDescription = stringResource(Res.string.input_attach_text),
                             size = 28.dp,
                         )
+                        // 图片按钮：读真实剪贴板图片上抛（模型不支持图片时隐藏；入列后发送剔除放行）
+                        if (modelSupportsImages) {
+                            ArIconButton(
+                                icon = FeatherIcons.Image,
+                                onClick = {
+                                    if (!isSubmittingRollback) {
+                                        clipboardScope.launch {
+                                            val image = clipboard.getImageAsync()
+                                            if (image != null) onAttachImage(image)
+                                        }
+                                    }
+                                },
+                                contentDescription = stringResource(Res.string.ar_composer_attach_image),
+                                size = 28.dp,
+                            )
+                        }
                     }
 
                     Row(
@@ -532,7 +634,6 @@ private fun ArComposerTopChipsRow(
     val sandboxLabel = when (currentSandbox) {
         "full" -> stringResource(Res.string.ar_composer_sandbox_full)
         "controlled" -> stringResource(Res.string.ar_composer_sandbox_controlled)
-        "network" -> stringResource(Res.string.ar_composer_sandbox_network)
         else -> stringResource(Res.string.ar_composer_sandbox_custom, currentSandbox)
     }
 
@@ -648,6 +749,200 @@ private fun ArComposerAttachmentsRow(
                 )
             }
         }
+    }
+}
+
+/**
+ * 剪贴板可读器：图片 + 文本。默认 [DefaultArComposerClipboard] 委托 [PlatformClipboard]（真实系统剪贴板）；
+ * 测试注入固定值（如 `ArComposerClipboard(getImage = { fixed }, getText = { fixedText }, ...)`）。
+ */
+open class ArComposerClipboard(
+    val getImage: () -> ClipboardImage? = { null },
+    val getText: () -> String? = { null },
+    val getImageAsync: suspend () -> ClipboardImage? = { null },
+    val getTextAsync: suspend () -> String? = { null },
+)
+
+/** 真实系统剪贴板读取器（[PlatformClipboard] 直通；测试场景以 [ArComposerClipboard] 注入固定值替换）。 */
+object DefaultArComposerClipboard : ArComposerClipboard(
+    getImage = PlatformClipboard::getImage,
+    getText = PlatformClipboard::getText,
+    getImageAsync = PlatformClipboard::getImageAsync,
+    getTextAsync = PlatformClipboard::getTextAsync,
+)
+
+/**
+ * 结构化待发送附件行：剪贴板图片缩略图（InkImage 直传 base64 data URI）+ 粘贴大文本卡片，
+ * 右上角浮动微型删除按钮；末尾附图片门禁内联提示（挂了图片但当前模型不支持时）。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ArComposerStructuredAttachments(
+    pendingImages: List<ImageAttachment>,
+    pendingPastedTexts: List<PastedTextAttachment>,
+    modelSupportsImages: Boolean,
+    onRemoveImage: (String) -> Unit,
+    onRemovePastedText: (String) -> Unit,
+) {
+    val colors = LocalArColors.current
+    // 语义描述文本须在 composable 上下文预取（semantics 非 composable lambda）
+    val imageThumbDesc = stringResource(Res.string.input_pending_image_thumbnail)
+    val removeImageDesc = stringResource(Res.string.input_remove_image)
+    val removeTextDesc = stringResource(Res.string.input_remove_text)
+    Column(modifier = Modifier.fillMaxWidth()) {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            pendingImages.forEach { img ->
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(colors.bgSubtle)
+                        .border(ArDimens.BorderThin, colors.borderSubtle, RoundedCornerShape(8.dp)),
+                ) {
+                    InkImage(
+                        model = img.base64DataUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .semantics { contentDescription = imageThumbDesc },
+                    )
+                    // 右上角浮动微型删除按钮
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(2.dp)
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .background(colors.bgSurfaceStrong.copy(alpha = 0.94f))
+                            .clickable { onRemoveImage(img.id) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = FeatherIcons.X,
+                            contentDescription = removeImageDesc,
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(10.dp),
+                        )
+                    }
+                }
+            }
+
+            pendingPastedTexts.forEach { item ->
+                Box(
+                    modifier = Modifier
+                        .height(56.dp)
+                        .widthIn(min = 150.dp, max = 220.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(colors.bgSubtle)
+                        .border(ArDimens.BorderThin, colors.borderSubtle, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(end = 16.dp),
+                        verticalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = FeatherIcons.File,
+                                contentDescription = null,
+                                tint = colors.amber,
+                                modifier = Modifier.size(11.dp),
+                            )
+                            Text(
+                                text = stringResource(Res.string.input_text_n, item.index),
+                                color = colors.textPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Text(
+                            text = stringResource(Res.string.input_text_meta, item.lineCount, item.charCount),
+                            color = colors.textMuted,
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                        )
+                    }
+                    // 右上角浮动微型删除按钮
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(2.dp)
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .background(colors.bgSurfaceStrong.copy(alpha = 0.94f))
+                            .clickable { onRemovePastedText(item.id) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = FeatherIcons.X,
+                            contentDescription = stringResource(Res.string.input_remove_text),
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(10.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        // 图片门禁内联提示：挂了图片但当前模型不支持（如切换模型后），发送将剔除图片
+        if (pendingImages.isNotEmpty() && !modelSupportsImages) {
+            Text(
+                text = stringResource(Res.string.input_image_unsupported),
+                color = colors.amber,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(bottom = 6.dp),
+            )
+        }
+    }
+}
+
+/** 「模型「%s」不支持图片，图片已从发送内容中剔除」一次性提示条（可关闭）。 */
+@Composable
+private fun ArImageStrippedNotice(
+    modelName: String,
+    onDismiss: () -> Unit,
+) {
+    val colors = LocalArColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(6.dp))
+            .background(colors.amberTint)
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(
+            imageVector = FeatherIcons.Image,
+            contentDescription = null,
+            tint = colors.amber,
+            modifier = Modifier.size(13.dp),
+        )
+        Text(
+            text = stringResource(Res.string.image_stripped_notice, modelName),
+            color = colors.textPrimary,
+            fontSize = 11.sp,
+            modifier = Modifier.weight(1f),
+        )
+        Icon(
+            imageVector = FeatherIcons.X,
+            contentDescription = stringResource(Res.string.ar_rollback_cancel),
+            tint = colors.textMuted,
+            modifier = Modifier.size(12.dp).clickable(onClick = onDismiss),
+        )
     }
 }
 

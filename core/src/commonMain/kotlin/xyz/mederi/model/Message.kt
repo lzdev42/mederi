@@ -89,6 +89,21 @@ sealed class MessagePart {
         val encrypted: String? = null,
         val id: String? = null
     ) : MessagePart()
+
+    /**
+     * 已物化为项目文档的 artifact 引用：消息只保留引用，正文存 documents 表。
+     * 新增子类型不影响旧历史 JSON 的解码（sealed 类型按类名区分）。
+     */
+    @Serializable
+    data class DocumentRef(
+        val docId: String,
+        val title: String,
+        val path: String,
+        val mimeType: String = "text/markdown",
+        val contentHash: String,
+        val lineCount: Int,
+        val charCount: Int,
+    ) : MessagePart()
 }
 
 /**

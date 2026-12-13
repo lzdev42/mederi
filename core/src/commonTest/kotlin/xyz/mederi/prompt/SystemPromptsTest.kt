@@ -5,6 +5,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import xyz.mederi.domain.model.AgentMode
+import xyz.mederi.domain.model.SubagentRole
 
 /**
  * SystemPrompts.build / dynamicSuffix 行为测试：
@@ -61,4 +62,36 @@ class SystemPromptsTest {
     fun dynamicSuffix_blankTodo_returnsEmpty() {
         assertEquals("", SystemPrompts.dynamicSuffix(null, "  "))
     }
+
+    @Test
+    fun dispatchEndTurnGuidance_isSharedVerbatimAcrossTurnPrompts() {
+        val guidance = xyz.mederi.prompt.SystemPrompts.DISPATCH_END_TURN_GUIDANCE
+        val prompts = listOf(
+            SystemPrompts.build(AgentMode.APPROVAL),
+            SystemPrompts.forAssistantMain(),
+            SystemPrompts.forSubagent(SubagentRole.WORKER)
+        )
+        prompts.forEach { prompt ->
+            assertTrue(prompt.contains(guidance), "五处措辞必须共用同一句原文")
+            assertEquals(1, prompt.countOccurrences(guidance), "同一提示词内不应重复派发纪律")
+        }
+    }
+
+    @Test
+    fun allTurnPromptsAreEnglishOnly() {
+        val cjk = Regex("[\\u3400-\\u9fff\\u3000-\\u303f]")
+        val prompts = AgentMode.entries.map { SystemPrompts.build(it) } +
+            listOf(
+                SystemPrompts.forAssistantMain(),
+                SystemPrompts.forSubagent(SubagentRole.EXECUTOR),
+                SystemPrompts.forSubagent(SubagentRole.RESEARCHER),
+                SystemPrompts.forSubagent(SubagentRole.WORKER)
+            )
+        prompts.forEach { prompt ->
+            assertFalse(cjk.containsMatchIn(prompt), "进入模型上下文的提示词不应含中文渲染段名")
+        }
+    }
+
+    private fun String.countOccurrences(needle: String): Int =
+        if (needle.isEmpty()) 0 else (0..length - needle.length).count { substring(it, it + needle.length) == needle }
 }

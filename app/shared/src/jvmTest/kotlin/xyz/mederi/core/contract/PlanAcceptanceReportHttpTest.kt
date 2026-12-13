@@ -17,7 +17,6 @@ import xyz.mederi.core.contract.dto.CreateProjectInput
 import xyz.mederi.core.contract.dto.ConversationState
 import xyz.mederi.core.contract.dto.ReadyInfo
 import xyz.mederi.core.contract.models.Conversation
-import xyz.mederi.core.contract.models.ManualPlanAcceptanceInput
 import xyz.mederi.core.contract.models.ConversationStatus
 import xyz.mederi.core.contract.models.CoreEvent
 import xyz.mederi.core.contract.models.CoreEventType
@@ -29,12 +28,16 @@ import java.net.InetSocketAddress
 import java.io.File
 import kotlin.io.path.createTempDirectory
 import xyz.mederi.domain.model.AgentMode
-import xyz.mederi.plan.AcceptanceCase
+import xyz.mederi.plan.AcceptanceObservation
+import xyz.mederi.plan.AcceptanceRun
+import xyz.mederi.plan.AcceptanceVerdict
+import xyz.mederi.plan.CheckSpec
+import xyz.mederi.plan.ContractCase
+import xyz.mederi.plan.Expected
 import xyz.mederi.plan.Plan
 import xyz.mederi.plan.PlanStatus
 import xyz.mederi.plan.PlanStore
 import xyz.mederi.plan.Subtask
-import xyz.mederi.plan.VerificationSpec
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -63,24 +66,13 @@ class PlanAcceptanceReportHttpTest {
     }
 
     @Test
-    fun manualAcceptanceRouteForwardsObservedValueAndReviewer() = testApplication {
-        var received: Triple<String, String, ManualPlanAcceptanceInput>? = null
-        val core = object : AiCore by MockAiCore() {
-            override suspend fun recordPlanManualAcceptance(
-                conversationId: String, planId: String, input: ManualPlanAcceptanceInput
-            ): Result<Unit> {
-                received = Triple(conversationId, planId, input)
-                return Result.success(Unit)
-            }
-        }
-        application { serverModule(aiCore = core, ready = ReadyInfo(ready = true, configDir = "test")) }
+    fun manualAcceptanceRouteIsRetired() = testApplication {
+        application { serverModule(aiCore = MockAiCore(), ready = ReadyInfo(ready = true, configDir = "test")) }
         val response = client.post("/v1/sessions/conversation-a/plans/plan-a/manual-acceptance") {
             contentType(ContentType.Application.Json)
             setBody("""{"caseId":"V-01","observed":"1","evidence":"database row count","confirmedBy":"Reviewer"}""")
         }
-        assertTrue(response.status.value in 200..299, response.bodyAsText())
-        assertEquals(Triple("conversation-a", "plan-a",
-            ManualPlanAcceptanceInput("V-01", "1", "database row count", "Reviewer")), received)
+        assertEquals(HttpStatusCode.NotFound, response.status)
     }
 
     @Test
@@ -93,28 +85,31 @@ class PlanAcceptanceReportHttpTest {
             core.initialize().getOrThrow()
             val project = core.createProject(CreateProjectInput("Acceptance", projectDir.path)).getOrThrow()
             val conversation = core.createConversation(project.id).getOrThrow()
-            val store = PlanStore(listOf(projectDir.path), authorityRoot = config.path)
-            val manual = AcceptanceCase("V-01", "One row after retry", "Empty database",
-                "messageId=m-001", "Submit twice and query the row count", "Database", "1", "Duplicate row", manual = true)
-            store.save(Plan(id = "plan_a", sessionId = conversation.id, title = "Acceptance", summary = "",
+            val paths = requireNotNull(core.runtimePaths)
+            val store = PlanStore(project.id, paths.projectPlansRoot(project.id))
+            val machine = ContractCase(
+                "V-01", xyz.mederi.plan.CaseKind.DERIVED, "messageId=m-001", "Database",
+                Expected.Exact("1"), detects = "Duplicate row",
+            )
+            val run = AcceptanceRun(
+                id = "run-1", timestamp = "2026-12-10T00:00:00Z", exitCode = 0,
+                detail = "Core compared each observed scalar with its approved I/O contract expectation.",
+                observations = listOf(AcceptanceObservation("V-01", "1", "1", AcceptanceVerdict.PASS)),
+            )
+            store.save(Plan(id = "plan_a", projectId = "test-proj", sessionId = conversation.id, title = "Acceptance", summary = "",
                 subtasks = listOf(Subtask(0, "Overall", planDetail = "Inspect stored data",
-                    verification = VerificationSpec(""), acceptanceCases = listOf(manual), overallAcceptance = true)),
+                    cases = listOf(machine), check = CheckSpec("printf '{\"V-01\":\"1\"}'"),
+                    acceptanceRuns = listOf(run))),
                 status = PlanStatus.APPROVED, createdAt = "2026-11-06T00:00:00Z", agentMode = AgentMode.APPROVAL))
             application { serverModule(aiCore = core, ready = ReadyInfo(ready = true, configDir = config.path)) }
 
             val base = "/v1/sessions/${conversation.id}/plans/plan_a"
-            val submitted = client.post("$base/manual-acceptance") {
-                contentType(ContentType.Application.Json)
-                setBody("""{"caseId":"V-01","observed":"1","evidence":"query returned one row","confirmedBy":"Reviewer"}""")
-            }
-            assertTrue(submitted.status.value in 200..299, submitted.bodyAsText())
             val response = client.get("$base/acceptance-report")
             assertEquals(HttpStatusCode.OK, response.status)
             val report = response.bodyAsText()
             assertEquals(core.getPlanAcceptanceReport(conversation.id, "plan_a").getOrThrow(), report)
-            assertTrue(report.contains("实测值与批准的预期值相等"))
-            assertTrue(report.contains("query returned one row"))
-            assertTrue(report.contains("Reviewer"))
+            assertTrue(report.contains("实测值满足批准的 I/O 契约预期"))
+            assertTrue(report.contains("V-01"))
         } finally {
             root.deleteRecursively()
         }

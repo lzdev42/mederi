@@ -56,6 +56,7 @@ import xyz.mederi.theme.MederiSpacing
 import xyz.mederi.theme.WorkspaceStyle
 import xyz.mederi.ui.components.formatTokenShort
 import xyz.mederi.ui.WorkspaceViewModel
+import xyz.mederi.ui.appstate.LocalAppState
 import xyz.mederi.ui.components.atoms.MederiCompactStrokeButton
 import xyz.mederi.ui.components.atoms.MederiDialog
 import xyz.mederi.ui.components.atoms.MederiGhostButton
@@ -70,6 +71,12 @@ fun OverviewUsageRow(
 ) {
     val colors = LocalMederiColors.current
     val selectedModel by viewModel.usageSelectedModel.collectAsState()
+    // 供应商显示名：ModelOption.provider 真路径为供应商 ID，经 providers 映射（与 ModelPickerList 同口径）
+    val providers by LocalAppState.current.providers.collectAsState()
+    val providerDisplayName = remember(providers, selectedModel?.provider) {
+        val pid = selectedModel?.provider
+        providers.firstOrNull { it.id == pid }?.name ?: pid
+    }
     val request = viewModel.usageForModel(selectedModel?.id)
     val session = viewModel.tokenUsage
     val cost = viewModel.cost
@@ -180,7 +187,7 @@ fun OverviewUsageRow(
             )
             UsageTableRow(
                 label = stringResource(Res.string.overview_usage_provider_actual) +
-                    selectedModel?.provider?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: "",
+                    providerDisplayName?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: "",
                 request = usageCost(viewModel.providerCostForModel(selectedModel?.id)),
                 session = usageCost(cost.providerEstimatedTotal),
             )

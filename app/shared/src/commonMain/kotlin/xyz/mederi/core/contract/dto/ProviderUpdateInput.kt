@@ -56,6 +56,10 @@ data class CreateConversationInput(
 @Serializable
 data class RenameConversationInput(val title: String)
 
+/** createAssistantConversation：POST /v1/assistant/sessions */
+@Serializable
+data class CreateAssistantConversationInput(val title: String)
+
 /** renameProject：PATCH /v1/projects/{id} */
 @Serializable
 data class RenameProjectInput(val name: String)

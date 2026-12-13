@@ -3,7 +3,6 @@ package xyz.mederi.provider.infrastructure.koog.google
 import ai.koog.agents.core.tools.ToolDescriptor
 import ai.koog.http.client.KoogHttpClient
 import ai.koog.http.client.KoogHttpClientException
-import ai.koog.http.client.ktor.KtorKoogHttpClient
 import ai.koog.prompt.Prompt
 import ai.koog.prompt.executor.clients.LLMClientException
 import ai.koog.prompt.executor.clients.google.GoogleClientSettings
@@ -14,6 +13,7 @@ import ai.koog.prompt.message.Message
 import ai.koog.prompt.message.ResponseMetaInfo
 import ai.koog.prompt.streaming.IncompleteStreamException
 import ai.koog.prompt.streaming.StreamFrame
+import io.ktor.client.HttpClient
 import io.ktor.client.plugins.sse.SSEClientException
 import io.ktor.client.plugins.sse.sse
 import io.ktor.client.request.parameter
@@ -44,6 +44,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.serializer
 import xyz.mederi.http.MederiHttpClientFactory
+import xyz.mederi.http.MederiKoogHttpClient
 import xyz.mederi.http.SSE_IDLE_TIMEOUT
 import xyz.mederi.http.SseIdleTimeoutException
 import kotlin.coroutines.AbstractCoroutineContextElement
@@ -116,12 +117,13 @@ private class GoogleHttpClientFactory(private val sseIdleTimeout: Duration) : Ko
         val delegate = MederiHttpClientFactory.create(
             clientName, baseUrl, headers, queryParameters, requestTimeoutMillis, connectTimeoutMillis, socketTimeoutMillis, json,
         )
-        return GoogleHttpClient(delegate, json, sseIdleTimeout)
+        return GoogleHttpClient(delegate, (delegate as MederiKoogHttpClient).ktorClient, json, sseIdleTimeout)
     }
 }
 
 private class GoogleHttpClient(
-    private val delegate: KtorKoogHttpClient,
+    private val delegate: KoogHttpClient,
+    private val ktorClient: HttpClient,
     private val json: Json,
     private val sseIdleTimeout: Duration,
 ) : KoogHttpClient by delegate {
@@ -178,7 +180,7 @@ private class GoogleHttpClient(
     ): Flow<ServerSentEvent> = flow {
         var requestJob: Job? = null
         try {
-            delegate.ktorClient.sse(
+            ktorClient.sse(
                 urlString = path,
                 showCommentEvents = true,
                 showRetryEvents = true,

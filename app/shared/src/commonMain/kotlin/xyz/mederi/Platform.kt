@@ -18,6 +18,11 @@ expect val isDesktopPlatform: Boolean
 expect val isMacPlatform: Boolean
 
 /**
+ * 是否为 Windows 平台（工作目录 C 盘警示等平台相关提示；判定逻辑本身是注入布尔的纯函数）。
+ */
+expect val isWindowsPlatform: Boolean
+
+/**
  * wasmJs 使用 DOM textarea 接管文本渲染，需要把 Compose TextField 文字设透明、placeholder 设 null。
  */
 expect val isDomTextInput: Boolean

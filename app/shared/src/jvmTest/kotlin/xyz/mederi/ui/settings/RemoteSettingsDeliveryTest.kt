@@ -153,7 +153,7 @@ class RemoteSettingsDeliveryTest {
         val app = AppState(MockAiCore(), prefs, scope)
         val ports = ArrayDeque(listOf(49321, 50713))
         val tunnelPorts = mutableListOf<Int>()
-        app.remoteControl = object : RemoteControlHooks {
+        app.installRemoteControl(object : RemoteControlHooks {
             override suspend fun start(port: Int, password: String?) = RemoteStartResult.Started(ports.removeFirst(), true)
             override fun stop() = Unit
             override val isRunning = true
@@ -166,7 +166,7 @@ class RemoteSettingsDeliveryTest {
                 return TunnelStartResult.Started("https://m.example.com")
             }
             override fun stopTunnel() = Unit
-        }
+        })
 
         try {
             app.setTunnelApiToken("api-token")
@@ -187,11 +187,72 @@ class RemoteSettingsDeliveryTest {
     }
 
     @Test
+    fun remotePortAndPasswordChangesHotRestartRunningServer() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val app = AppState(MockAiCore(), InMemoryPreferencesStore(), scope)
+        val ports = mutableListOf<Int>()
+        val passwords = mutableListOf<String?>()
+        var starts = 0
+        var stops = 0
+        app.installRemoteControl(object : RemoteControlHooks {
+            override suspend fun start(port: Int, password: String?): RemoteStartResult {
+                starts++
+                ports += port
+                passwords += password
+                return RemoteStartResult.Started(port)
+            }
+            override fun stop() { stops++ }
+            override val isRunning = true
+            override val localAddress = "192.168.1.9"
+            override fun isCloudflaredInstalled() = false
+            override suspend fun startTunnel(port: Int, token: String, domain: String?, apiToken: String?) =
+                TunnelStartResult.NotInstalled
+            override fun stopTunnel() = Unit
+        })
+        suspend fun waitRunning() = withTimeout(3_000) {
+            app.remoteServerState.first { it is RemoteServerUiState.Running }
+        }
+
+        try {
+            app.setRemoteControl(true, "old")
+            waitRunning()
+            assertEquals(1, starts)
+            assertEquals(listOf(8081), ports)
+
+            // 运行中改端口：先 stop 再 start，新端口立刻生效
+            app.setRemotePort(9000)
+            waitRunning()
+            assertEquals(1, stops)
+            assertEquals(listOf(8081, 9000), ports)
+            assertEquals(9000, app.remotePort.value)
+
+            // 非法端口不落盘、不重启（不静默钳制成合法值）
+            app.setRemotePort(0)
+            app.setRemotePort(70000)
+            delay(50)
+            assertEquals(1, stops)
+            assertEquals(9000, app.remotePort.value)
+            assertEquals(listOf(8081, 9000), ports)
+
+            // 运行中改密码：同样先 stop 再 start，新密码即时生效
+            app.setRemoteControl(true, "newpw")
+            waitRunning()
+            assertEquals(2, stops)
+            assertEquals(listOf(8081, 9000, 9000), ports)
+            // 改端口热重启沿用旧密码；改密码热重启才用新密码
+            assertEquals(listOf<String?>("old", "old", "newpw"), passwords)
+            println("port hot OK")
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun routeCanBeHiddenAndReopenedWithoutStoppingOrRestartingItsHost() = runComposeUiTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         var starts = 0; var stops = 0; val visible = mutableStateOf(true); var title = ""
         val app = AppState(MockAiCore(), InMemoryPreferencesStore(), scope)
-        app.remoteControl = object : RemoteControlHooks {
+        app.installRemoteControl(object : RemoteControlHooks {
             override suspend fun start(port: Int, password: String?): RemoteStartResult { starts++; return RemoteStartResult.Started(8182) }
             override fun stop() { stops++ }
             override val isRunning = true
@@ -199,7 +260,7 @@ class RemoteSettingsDeliveryTest {
             override fun isCloudflaredInstalled() = false
             override suspend fun startTunnel(port: Int, token: String, domain: String?, apiToken: String?) = TunnelStartResult.NotInstalled
             override fun stopTunnel() = Unit
-        }
+        })
         try {
             setContent { AppTheme {
                 title = stringResource(Res.string.settings_remote_title)

@@ -8,11 +8,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -29,6 +35,7 @@ import xyz.mederi.api.RenameSessionRequest
 import xyz.mederi.api.SendMessageRequest
 import xyz.mederi.api.SessionApi
 import xyz.mederi.config.MederiIdentity
+import xyz.mederi.config.MederiPaths
 import xyz.mederi.core.autotitle.SessionTitleService
 import xyz.mederi.core.contract.models.ChatGptAuthState
 import xyz.mederi.core.contract.models.ChatGptUsage
@@ -62,6 +69,12 @@ import xyz.mederi.core.contract.models.SkillItem
 import xyz.mederi.core.contract.models.FileDiff
 import xyz.mederi.core.contract.models.ModelOption
 import xyz.mederi.core.contract.models.Project
+import xyz.mederi.core.contract.models.QuestionRequest
+import xyz.mederi.core.contract.models.AddRequirementInput
+import xyz.mederi.core.contract.models.RequirementItemDto
+import xyz.mederi.core.contract.models.RequirementRevisionDto
+import xyz.mederi.core.contract.models.RequirementSummaryDto
+import xyz.mederi.core.contract.models.UpdateRequirementInput
 import xyz.mederi.core.contract.models.ProviderConfig
 import xyz.mederi.core.contract.models.ProtocolType
 import xyz.mederi.core.contract.models.AgentOption
@@ -80,8 +93,10 @@ import xyz.mederi.browser.obscura.ObscuraBinaryLocator
 import xyz.mederi.browser.obscura.ObscuraCdpClient
 import xyz.mederi.browser.obscura.ObscuraCdpControl
 import xyz.mederi.domain.model.AgentMode
+import xyz.mederi.domain.model.EventType
 import xyz.mederi.domain.model.Session
 import xyz.mederi.debug.DebugLog
+import xyz.mederi.project.ProjectManager
 import xyz.mederi.provider.domain.model.Provider
 import xyz.mederi.provider.domain.model.ProviderAuthentication
 import xyz.mederi.provider.domain.model.ReasoningParameter
@@ -134,6 +149,35 @@ internal fun mapMessageErrorToStatusByName(statusName: String): ConversationStat
         else -> ConversationStatus.Error
     }
 
+/**
+ * 助理会话列表重查门禁：只放行「会话列表数据可能变化」的生命周期事件。
+ * 显式排除 MESSAGE_DELTA / STATUS / SUBAGENT_PROGRESS / BROWSER_* / TOOL_* 等高频事件——
+ * 流式期间每个 delta 都触发 sessions.list() 全量 SQL + 分区映射是纯浪费（ac4）。
+ */
+internal fun isAssistantListRelevantEvent(type: EventType): Boolean = when (type) {
+    EventType.SESSION_CREATED,
+    EventType.SESSION_UPDATED,
+    EventType.MESSAGE_COMPLETED,
+    EventType.MESSAGE_ERROR,
+    EventType.SUBAGENT_COMPLETED,
+    EventType.SUBAGENT_ERROR,
+    EventType.SUBAGENT_STOPPED,
+    EventType.SUBAGENT_DISCARDED -> true
+    else -> false
+}
+
+/** 需求看板重查门禁：只有 REQUIREMENTS_CHANGED 才会变更 data.db requirements 表。 */
+internal fun isRequirementsRelevantEvent(type: EventType): Boolean =
+    type == EventType.REQUIREMENTS_CHANGED
+
+/** 项目计划重查门禁：计划状态/子任务进度变化的三类事件，高频流式事件不触发整表重拉。 */
+internal fun isProjectPlansRelevantEvent(type: EventType): Boolean = when (type) {
+    EventType.PLAN_PROGRESS,
+    EventType.PLAN_APPROVAL_REQUESTED,
+    EventType.PLAN_APPROVAL_RESOLVED -> true
+    else -> false
+}
+
 /** 水合：error 为 null 时原样返回，否则把错误字段写进快照。 */
 internal fun hydrateLastError(snapshot: ConversationSnapshot, error: LastSessionError?): ConversationSnapshot {
     if (error == null) return snapshot
@@ -182,8 +226,62 @@ class MederiAiCore(
 
     private val _compactionThresholdPercent = MutableStateFlow(70)
     override val compactionThresholdPercent: StateFlow<Int> = _compactionThresholdPercent.asStateFlow()
+
+    /**
+     * 自动压缩阈值持久化 key（config.db settings 表；纯内存模式为 [xyz.mederi.store.InMemorySettingsStore]，
+     * 同语义不落盘）。key 惯例：owner 持常量（对齐 `skills.root` / `app.workingDirectory`）。
+     */
+    internal companion object {
+        const val COMPACTION_THRESHOLD_KEY = "aiCore.compactionThresholdPercent"
+    }
     override suspend fun setCompactionThresholdPercent(percent: Int) {
         _compactionThresholdPercent.value = percent.coerceIn(1, 100)
+        // 持久化到 config.db settings（重启回填见 initialize）；失败不回滚内存值——
+        // 本进程阈值已生效，写库失败只影响下次重启回到旧值，不构成把本次设置判失败的理由
+        runCatching { mederi.settingsStore.set(COMPACTION_THRESHOLD_KEY, percent.coerceIn(1, 100).toString()) }
+            .onFailure { DebugLog.error("AiCore", "Persist compaction threshold failed: ${it.message}", it) }
+    }
+
+    /** 工作目录写入通知：只触发重读 settings 键，不缓存路径副本（真理源唯一）。 */
+    private val workingDirectoryChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+    /**
+     * 冷流首帧读 core settings 键，此后本桥每次成功设置后重读（core 的 SettingsStore 无变更流）。
+     * 解引用 mederi 推迟到收集期，initialize 前订阅也不会撞 lateinit；IO 全在 flowOn 侧。
+     */
+    override fun observeWorkingDirectory(): Flow<String?> = flow {
+        _isReady.first { it }
+        emit(mederi.getWorkingDirectory())
+        workingDirectoryChanges.collect {
+            emit(mederi.getWorkingDirectory())
+        }
+    }.flowOn(Dispatchers.IO)
+
+    override suspend fun setWorkingDirectory(path: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            mederi.setWorkingDirectory(path)
+            workingDirectoryChanges.tryEmit(Unit)
+            Unit
+        }
+    }
+
+    /** 桌面宿主专用（不进契约）：双根注册表，读应用层槽位如 browserDir，两权分离。 */
+    val runtimePaths: MederiPaths? get() = if (::mederi.isInitialized) mederi.paths else null
+
+    /**
+     * 桌面宿主专用旧版单根布局残留提示的桥实现（原同名同步方法改名让位给契约 suspend override，
+     * 判定逻辑与语义不变；本类之外无调用点）。
+     * configRoot 下存在 data/、auth/、debug/、plan-evidence/ 任一目录即 true，ST5 据此提示手动搬移。
+     */
+    private fun legacyDataDirectoryHintOnBridge(): Boolean {
+        val configRoot = runtimePaths?.configRoot ?: return false
+        return listOf("data", "auth", MederiPaths.DEBUG_DIR_NAME, MederiPaths.PLAN_EVIDENCE_DIR_NAME)
+            .any { File(configRoot, it).isDirectory }
+    }
+
+    /** AiCore 契约转调既有桥实现：路径探测走 IO，不进 UI 线程。 */
+    override suspend fun legacyDataDirectoryHint(): Boolean = withContext(Dispatchers.IO) {
+        legacyDataDirectoryHintOnBridge()
     }
 
     /** 会话终态错误内存注册表：MESSAGE_ERROR 写入，MESSAGE_COMPLETED/新 turn 清除。跨 re-attach 水合用。 */
@@ -192,9 +290,33 @@ class MederiAiCore(
     /**
      * 子代理运行中集合（sessionId -> agentId 集合）：SUBAGENT_STARTED 记入、终态移出。
      * MESSAGE_COMPLETED 时若集合非空则保持 Working（主 turn 结束但子代理仍在跑）。
-     * 仅 startSessionStatusSync 的 collect 协程内读写（单协程串行，无需并发容器）。
+     * copy-on-write 不可变快照：写入在 startSessionStatusSync 的 collect 协程内，读取跨协程
+     * （refreshProjects 整表重读时叠加活跃态，见 [withRuntimeLiveness]），故用 @Volatile 快照。
      */
-    private val runningSubagentIds = mutableMapOf<String, MutableSet<String>>()
+    @Volatile
+    private var runningSubagentsBySession: Map<String, Set<String>> = emptyMap()
+
+    /** 记入运行中子代理（仅 collect 协程内调用）。 */
+    private fun markSubagentRunning(sessionId: String, agentId: String) {
+        runningSubagentsBySession = runningSubagentsBySession +
+            (sessionId to (runningSubagentsBySession[sessionId].orEmpty() + agentId))
+    }
+
+    /** 移出子代理；返回该会话是否已无运行中子代理（未知会话 / agent 返回 false，不触发状态回落）。 */
+    private fun markSubagentFinished(sessionId: String, agentId: String): Boolean {
+        val current = runningSubagentsBySession[sessionId] ?: return false
+        val remaining = current - agentId
+        runningSubagentsBySession = if (remaining.isEmpty()) {
+            runningSubagentsBySession - sessionId
+        } else {
+            runningSubagentsBySession + (sessionId to remaining)
+        }
+        return remaining.isEmpty()
+    }
+
+    /** 该会话是否有运行中子代理（跨协程读取，走 @Volatile 快照）。 */
+    private fun hasRunningSubagents(sessionId: String): Boolean =
+        runningSubagentsBySession[sessionId]?.isNotEmpty() == true
 
     /**
      * 主 turn 是否活跃（sessionId -> Boolean）：SESSION_UPDATED 置 true，MESSAGE_COMPLETED/ERROR 置 false。
@@ -313,6 +435,15 @@ class MederiAiCore(
                 // 自动压缩阈值：UI 拖拽写入 MutableStateFlow，core 压缩判定读此 lambda
                 compactionThresholdPercent = { _compactionThresholdPercent.value }
             }
+            // 崩溃窗口对账（文件/索引已写但消息正文未替换）：后台执行，失败只记日志，
+            // 绝不阻塞 readiness 或用户新消息。先迁移存量 DocumentRef 为紧凑标签，再补做物化；
+            // 纯内存模式 materializer / restore 为 null，直接跳过。
+            scope.launch(Dispatchers.IO) {
+                runCatching { mederi.artifactEnvelopeRestore?.restoreAll() }
+                    .onFailure { DebugLog.error("Artifact", "DocumentRef restore failed: ${it.message}", it) }
+                runCatching { mederi.artifactMaterializer?.reconcileCompleted() }
+                    .onFailure { DebugLog.error("AiCore", "Artifact reconcile failed: ${it.message}", it) }
+            }
             cleanupLegacyBuiltinProviders()
             cleanupStaleRunningSessions()
             // R09: 生产初始化门禁——重启后扫描并恢复上次崩溃残留的未完成工作区操作
@@ -323,6 +454,10 @@ class MederiAiCore(
                 .onFailure { DebugLog.event("AiCore", "Workspace crash recovery scan failed: ${it.message}") }
             syncBuiltinProviders()
             refreshGlobalState()
+            // 自动压缩阈值回填：config.db settings 里存过的值优先于内存默认 70
+            // （读取/解析失败静默用默认值——首开行为不变，不因坏数据挡启动）
+            runCatching { mederi.settingsStore.get(COMPACTION_THRESHOLD_KEY)?.toIntOrNull() }
+                .getOrNull()?.let { _compactionThresholdPercent.value = it.coerceIn(1, 100) }
             _isReady.value = true
             // models.dev 元数据目录：启动立即拉取 + 每小时静默刷新（纯内存，不阻塞启动）
             mederi.modelCatalog.start()
@@ -374,7 +509,7 @@ class MederiAiCore(
                     xyz.mederi.domain.model.EventType.SUBAGENT_STARTED -> {
                         val agentId = event.payload["agentId"]
                         if (agentId != null) {
-                            runningSubagentIds.getOrPut(event.sessionId) { mutableSetOf() }.add(agentId)
+                            markSubagentRunning(event.sessionId, agentId)
                             updateConversationStatus(event.sessionId, ConversationStatus.Working)
                         }
                     }
@@ -384,15 +519,10 @@ class MederiAiCore(
                     xyz.mederi.domain.model.EventType.SUBAGENT_DISCARDED -> {
                         val agentId = event.payload["agentId"]
                         if (agentId != null) {
-                            val set = runningSubagentIds[event.sessionId]
-                            if (set != null) {
-                                set.remove(agentId)
-                                if (set.isEmpty()) {
-                                    runningSubagentIds.remove(event.sessionId)
-                                    if (mainTurnActive[event.sessionId] != true) {
-                                        updateConversationStatus(event.sessionId, ConversationStatus.Idle)
-                                    }
-                                }
+                            if (markSubagentFinished(event.sessionId, agentId) &&
+                                mainTurnActive[event.sessionId] != true
+                            ) {
+                                updateConversationStatus(event.sessionId, ConversationStatus.Idle)
                             }
                         }
                     }
@@ -409,7 +539,7 @@ class MederiAiCore(
                     xyz.mederi.domain.model.EventType.MESSAGE_COMPLETED -> {
                         // 主 turn 结束：子代理集合非空时保持 Working（子代理仍在跑），否则回 Idle
                         mainTurnActive[event.sessionId] = false
-                        if (runningSubagentIds[event.sessionId]?.isNotEmpty() == true) null else ConversationStatus.Idle
+                        if (hasRunningSubagents(event.sessionId)) null else ConversationStatus.Idle
                     }
                     xyz.mederi.domain.model.EventType.MESSAGE_ERROR -> {
                         mainTurnActive[event.sessionId] = false
@@ -430,7 +560,7 @@ class MederiAiCore(
                     xyz.mederi.domain.model.EventType.PLAN_APPROVAL_RESOLVED -> ConversationStatus.Working
                     xyz.mederi.domain.model.EventType.EXECUTION_APPROVAL_REQUESTED -> ConversationStatus.WaitingUser
                     xyz.mederi.domain.model.EventType.EXECUTION_APPROVAL_RESOLVED ->
-                        if (mainTurnActive[event.sessionId] == true || runningSubagentIds[event.sessionId]?.isNotEmpty() == true)
+                        if (mainTurnActive[event.sessionId] == true || hasRunningSubagents(event.sessionId))
                             ConversationStatus.Working else ConversationStatus.Idle
                     else -> null
                 }
@@ -486,7 +616,7 @@ class MederiAiCore(
      * 后台刷新内置 Google 供应商的模型列表。
      *
      * Google 不内置模型（原生 models.list 可拉取），添加后每次启动自动同步远端
-     * （只新增模型进列表，不碰已有模型元数据——机制翻转见 autoSetupProviderModels），
+     * （按远端增删 FETCHED 模型，MANUAL 模型保留，不碰已有模型元数据——机制翻转见 autoSetupProviderModels），
      * 失败静默记录，不打扰启动流程。
      */
     private fun autoRefreshBuiltinGoogleModels() {
@@ -737,6 +867,53 @@ class MederiAiCore(
         refreshProjects()
     }
 
+    // ------------------------------------------------------------------
+    // 助理会话（隐藏系统项目 assistant：UI 项目流不含它，只经此流与两 API 暴露）
+    // ------------------------------------------------------------------
+
+    override fun observeAssistantConversations(): Flow<List<Conversation>> = flow {
+        // 冷流门禁：mederi 是 lateinit，本流在 initialize() 完成前就会被 ViewModel 构造期
+        // combine 实参求值同步触达（ArWorkspaceViewModel.<init>），必须把解引用挪进收集期。
+        _isReady.first { it }
+        mederi.sessions.events()
+            .filter { isAssistantListRelevantEvent(it.type) }
+            .map { Unit }
+            .onStart { emit(Unit) }
+            .map { loadAssistantConversations() }
+            .collect { emit(it) }
+    }.flowOn(Dispatchers.IO)
+
+    /** 助理会话列表：主聊置顶，其余旁聊按 updatedAt（ISO 时间戳字符串）倒序。 */
+    private suspend fun loadAssistantConversations(): List<Conversation> {
+        val sessions = mederi.sessions.list()
+            .filter { it.projectId == ProjectManager.ASSISTANT_PROJECT_ID }
+        val (main, sides) = sessions.partition { it.sessionType == xyz.mederi.domain.model.SessionType.ASSISTANT_MAIN }
+        return (main + sides.sortedByDescending { it.updatedAt }).map { session ->
+            // 与工作会话列表同口径：子代理存续期间叠加 Working（DB 真值在阶段交付后为 Idle）
+            MederiModelMapper.toConversation(session, providerId = modelToProvider[session.aiModel?.id])
+                .withRuntimeLiveness(
+                    isWaitingUser = false, // 助理列表既有语义不改（等待用户态不在本列表表达）
+                    hasRunningSubagents = hasRunningSubagents(session.id),
+                )
+        }
+    }
+
+    override suspend fun ensureMainAssistantConversation(): Result<Conversation> = runCatching {
+        if (!::mederi.isInitialized) {
+            _isReady.first { it }
+        }
+        val session = mederi.sessions.ensureMainAssistantConversation()
+        MederiModelMapper.toConversation(session, providerId = modelToProvider[session.aiModel?.id])
+    }
+
+    override suspend fun createAssistantConversation(title: String): Result<Conversation> = runCatching {
+        if (!::mederi.isInitialized) {
+            _isReady.first { it }
+        }
+        val session = mederi.sessions.createAssistantConversation(title)
+        MederiModelMapper.toConversation(session, providerId = modelToProvider[session.aiModel?.id])
+    }
+
     override fun observeConversation(conversationId: String): Flow<ConversationSnapshot> = conversationFlow(
         conversationId = conversationId,
         sessions = mederi.sessions,
@@ -794,11 +971,8 @@ class MederiAiCore(
 
     private suspend fun planStoreForSession(conversationId: String): xyz.mederi.plan.PlanStore {
         val session = mederi.sessions.get(conversationId)
-        val project = mederi.projects.get(session.projectId)
-        return xyz.mederi.plan.PlanStore(
-            listOf(project.directory),
-            authorityRoot = mederi.sandboxManager.protectedDirectories.firstOrNull()
-        )
+        val paths = requireNotNull(mederi.paths) { "未配置工作目录，无法读取计划" }
+        return xyz.mederi.plan.PlanStore(session.projectId, paths.projectPlansRoot(session.projectId))
     }
 
     private fun xyz.mederi.plan.Plan.toApprovalRequest(store: xyz.mederi.plan.PlanStore) =
@@ -810,23 +984,20 @@ class MederiAiCore(
             summary = summary,
             subtaskCount = subtasks.size,
             status = if (status == xyz.mederi.plan.PlanStatus.PENDING_APPROVAL) "PENDING" else status.name,
-            replacesPlanId = replacesPlanId,
+            version = version,
             subtasks = subtasks.map { task ->
                 xyz.mederi.core.contract.models.PlanSubtaskItem(
                     index = task.index,
                     name = task.name,
                     status = task.status.name,
                     hasSpec = !task.spec.isNullOrBlank(),
-                    acceptanceCases = task.acceptanceCases.map { case ->
-                        xyz.mederi.core.contract.models.PlanAcceptanceCaseSummary(case.id, case.manual)
-                    }
                 )
             }
         )
 
     /**
      * 单次计划扫描装配：pending + 全量列表同源（[PlanApprovalHydration] 恰好承载一次扫描）。
-     * 替换草案与已批准的活跃计划可同时存在，审批卡片独立取最新待批准草案。
+     * 同 ID 修订原地覆盖旧版本：待批草案即该 ID 的最新 PENDING_APPROVAL 记录。
      */
     private suspend fun initialPlanHydration(conversationId: String): MederiEventAggregator.PlanApprovalHydration {
         val store = planStoreForSession(conversationId)
@@ -835,6 +1006,21 @@ class MederiAiCore(
             ?.toApprovalRequest(store)
         return MederiEventAggregator.PlanApprovalHydration(pending, plans.map { it.toApprovalRequest(store) })
     }
+
+    /** core 域模型 PendingQuestion → 契约 QuestionRequest（只做字段映射，不补默认值）。 */
+    private fun xyz.mederi.question.PendingQuestion.toContract(conversationId: String): QuestionRequest =
+        QuestionRequest(
+            id = questionId,
+            conversationId = conversationId,
+            questions = questions.map { q ->
+                QuestionRequest.Question(
+                    id = q.id,
+                    prompt = q.prompt,
+                    options = q.options,
+                    multiSelect = q.multiSelect,
+                )
+            },
+        )
 
     /** 生产装配 [MederiEventAggregator.buildInitialSnapshot]：observe 首帧与 getSnapshot 共用同一实现。 */
     private suspend fun buildInitialSnapshot(conversationId: String): ConversationSnapshot {
@@ -871,6 +1057,9 @@ class MederiAiCore(
             workspaceInfo = { runCatching { mederi.workspaceManager.getConversationWorkspace(conversationId).toContract() }.getOrNull() },
             referencePricing = ::referencePricing,
             providerPricing = ::providerPricing,
+            pendingQuestion = {
+                mederi.sessions.getPendingQuestion(conversationId)?.toContract(conversationId)
+            },
         )
     }
 
@@ -1205,19 +1394,144 @@ class MederiAiCore(
         questionId: String,
         answers: List<List<String>>
     ): Result<Unit> = runCatching {
+        DebugLog.event("AiCore", "resolveQuestion conversationId=$conversationId questionId=$questionId answers=${answers.size}")
         mederi.sessions.resolveQuestion(conversationId, questionId, answers)
-    }
-
-    override suspend fun recordPlanManualAcceptance(
-        conversationId: String, planId: String, input: xyz.mederi.core.contract.models.ManualPlanAcceptanceInput
-    ): Result<Unit> = runCatching {
-        mederi.sessions.recordPlanManualAcceptance(
-            conversationId, planId, input.caseId, input.observed, input.evidence, input.confirmedBy
-        )
     }
 
     override suspend fun getPlanAcceptanceReport(conversationId: String, planId: String): Result<String> = runCatching {
         mederi.sessions.getPlanAcceptanceReport(conversationId, planId)
+    }
+
+    /**
+     * 项目级计划列表：与执行链共用 [MederiPaths.projectPlansRoot]；按该项目各会话聚合同一个
+     * [xyz.mederi.plan.PlanStore] 的 listBySession（覆盖 plans / plans-done / plans-voided），
+     * 同 ID 只留一份，按 plan.json 最后修改时间降序。文件时间和状态版本号都是真值，不造默认值。
+     */
+    override suspend fun getProjectPlans(projectId: String): Result<List<xyz.mederi.core.contract.models.ProjectPlanItem>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                loadProjectPlansWithCardIds(projectId).map { it.first }
+            }
+        }
+
+    /**
+     * 卡 ↔ 计划查询桥：复用 [getProjectPlans] 的会话枚举路径（含 plans-done / plans-voided），
+     * 在映射前按 core Plan 的 kanbanCardId 过滤；不扫描目录、不按标题猜测关联。
+     */
+    override suspend fun getRequirementPlans(
+        projectId: String,
+        cardId: String,
+    ): Result<List<xyz.mederi.core.contract.models.ProjectPlanItem>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val target = cardId.trim()
+                if (target.isEmpty()) emptyList()
+                else loadProjectPlansWithCardIds(projectId)
+                    .filter { it.second == target }
+                    .map { it.first }
+            }
+        }
+
+    /** 项目计划 → (契约投影, 绑定卡片 ID)；仅作为两个公开查询的共用读取路径。 */
+    private suspend fun loadProjectPlansWithCardIds(
+        projectId: String,
+    ): List<Pair<xyz.mederi.core.contract.models.ProjectPlanItem, String?>> {
+        val paths = requireNotNull(mederi.paths) { "未配置工作目录，无法读取计划" }
+        val store = xyz.mederi.plan.PlanStore(projectId, paths.projectPlansRoot(projectId))
+        return mederi.sessions.list()
+            .filter { it.projectId == projectId }
+            .flatMap { session -> store.listBySession(session.id) }
+            .distinctBy { it.id }
+            .map { plan ->
+                val fileTime = store.getPlanAbsolutePath(plan.id)?.let { path ->
+                    File(path).takeIf { it.isFile }?.lastModified()
+                }
+                val updatedAt = fileTime ?: runCatching {
+                    kotlin.time.Instant.parse(plan.createdAt).toEpochMilliseconds()
+                }.getOrElse { 0L }
+                xyz.mederi.core.contract.models.ProjectPlanItem(
+                    id = plan.id,
+                    title = plan.title,
+                    version = plan.version,
+                    status = plan.status.name,
+                    summary = plan.summary,
+                    updatedAt = updatedAt,
+                    subtasks = plan.subtasks.map {
+                        xyz.mederi.core.contract.models.ProjectPlanSubtaskItem(
+                            index = it.index,
+                            name = it.name,
+                            status = it.status.name,
+                        )
+                    },
+                    sessionId = plan.sessionId,
+                ) to plan.kanbanCardId
+            }
+            .sortedByDescending { it.first.updatedAt }
+    }
+
+    /**
+     * 项目计划全量观察流：首帧 current value，此后计划相关事件（不精确过滤 projectId，
+     * 重拉取 [getProjectPlans] 自身按 projectId 聚合）到达即以 collectLatest 整表重拉。
+     * 冷流门禁与看板流一致——mederi 是 lateinit，解引用推迟到收集期。
+     */
+    override fun observeProjectPlans(projectId: String): Flow<List<xyz.mederi.core.contract.models.ProjectPlanItem>> =
+        channelFlow {
+            _isReady.first { it }
+            mederi.sessions.events()
+                .filter { isProjectPlansRelevantEvent(it.type) }
+                .map { Unit }
+                .onStart { emit(Unit) }
+                // collectLatest 的变换体运行在子协程，必须用线程安全的 send（flow{emit} 会违反流不变式）
+                .collectLatest { send(getProjectPlans(projectId).getOrThrow()) }
+        }.flowOn(Dispatchers.IO)
+
+    /**
+     * 项目计划详情：与列表共用 [MederiPaths.projectPlansRoot]，从真 plan.json 投影子任务与人工确认项。
+     * 优先读活跃目录，归档/作废计划回退到该项目会话的文档读取路径；sessionId 恒取计划自身字段。
+     */
+    override suspend fun getPlanDetail(
+        projectId: String,
+        planId: String,
+    ): Result<xyz.mederi.core.contract.models.PlanDetail> = withContext(Dispatchers.IO) {
+        runCatching {
+            val paths = requireNotNull(mederi.paths) { "未配置工作目录，无法读取计划" }
+            val store = xyz.mederi.plan.PlanStore(projectId, paths.projectPlansRoot(projectId))
+            val plan = store.load(planId)
+                ?: mederi.sessions.list()
+                    .filter { it.projectId == projectId }
+                    .firstNotNullOfOrNull { session -> store.loadPlanForDocument(session.id, planId) }
+                ?: throw xyz.mederi.api.exception.MederiNotFoundException("Plan not found: $planId")
+            val fileTime = store.getPlanAbsolutePath(plan.id)?.let { File(it).takeIf { it.isFile }?.lastModified() }
+            xyz.mederi.core.contract.models.PlanDetail(
+                id = plan.id,
+                title = plan.title,
+                projectId = plan.projectId,
+                sessionId = plan.sessionId,
+                version = plan.version,
+                status = plan.status.name,
+                summary = plan.summary,
+                updatedAt = fileTime ?: runCatching {
+                    kotlin.time.Instant.parse(plan.createdAt).toEpochMilliseconds()
+                }.getOrElse { 0L },
+                subtasks = plan.subtasks.map { subtask ->
+                    xyz.mederi.core.contract.models.PlanDetailSubtask(
+                        index = subtask.index,
+                        name = subtask.name,
+                        status = subtask.status.name,
+                        manualCases = subtask.cases
+                            .filter { it.manual || it.kind == xyz.mederi.plan.CaseKind.MANUAL }
+                            .map { case ->
+                                xyz.mederi.core.contract.models.PlanDetailManualCase(
+                                    id = case.id,
+                                    input = case.input,
+                                    expectedCriteria = planDetailExpectedText(case.expected),
+                                    observationSource = case.observationSource,
+                                )
+                            },
+                    )
+                },
+            )
+        }
     }
 
     /**
@@ -1241,6 +1555,12 @@ class MederiAiCore(
             }
         }
     }
+
+    /** 项目级文档正文：按 (projectId, docId) 读 documents 表，异常保留 MederiException 语义供 server 映射状态码。 */
+    override suspend fun getProjectDocument(projectId: String, docId: String): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching { mederi.readProjectDocument(projectId, docId) }
+        }
 
     override suspend fun resolvePlanApproval(
         conversationId: String,
@@ -1276,6 +1596,27 @@ class MederiAiCore(
             apiKeyId = input.apiKeyId,
             draftText = input.draftText
         )
+        // _projects 投影原地刷新：draftText / 模型 / Agent / API Key / 推理档写库不触发终态事件，
+        // 不会走到 refreshProjects（全量 sessions.list() 重读）——只 patch 对应会话的配置字段，
+        // 让草稿 / 设置改动实时回流 UI；status / updatedAt 等不动，避免覆盖并发流式驱动的状态。
+        _projects.update { projects ->
+            projects.map { project ->
+                if (project.conversations.none { it.id == conversationId }) project else {
+                    project.copy(
+                        conversations = project.conversations.map { conv ->
+                            if (conv.id != conversationId) conv else conv.copy(
+                                modelId = input.model?.id,
+                                modelProvider = input.model?.provider,
+                                agent = agentMode.name,
+                                apiKeyId = input.apiKeyId,
+                                thinkingLevel = reasoningLevel?.name,
+                                draftText = input.draftText,
+                            )
+                        }
+                    )
+                }
+            }
+        }
     }
 
     override suspend fun compressHistory(conversationId: String): Result<Unit> = runCatching {
@@ -1508,6 +1849,202 @@ class MederiAiCore(
     }
 
     // ------------------------------------------------------------------
+    // 需求看板（D06 看板域）
+    // ------------------------------------------------------------------
+
+    /** 看板 Manager：data.db 项目级（纯内存模式无 configDir 时为 null → 看板不可用，fail-fast）。 */
+    private fun kanban(): xyz.mederi.kanban.RequirementManager =
+        mederi.kanban ?: throw IllegalStateException("看板不可用（纯内存模式无 data.db）")
+
+    override fun observeProjectRequirements(projectId: String): Flow<List<RequirementSummaryDto>> = flow {
+        // 冷流门禁：mederi 是 lateinit，本流在 initialize() 完成前会被 ViewModel 构造期 combine
+        // 实参求值同步触达（照 observeAssistantConversations），必须把解引用挪进收集期。
+        _isReady.first { it }
+        mederi.sessions.events()
+            .filter { isRequirementsRelevantEvent(it.type) && it.payload["projectId"] == projectId }
+            .map { Unit }
+            .onStart { emit(Unit) }
+            .map { loadRequirementSummaries(projectId) }
+            .collect { emit(it) }
+    }.flowOn(Dispatchers.IO)
+
+    private suspend fun loadRequirementSummaries(projectId: String): List<RequirementSummaryDto> =
+        withContext(Dispatchers.IO) {
+            kanban().listSummaries(projectId).map { it.toRequirementSummaryDto() }
+        }
+
+    override suspend fun listRequirementSummaries(
+        projectId: String,
+        onlyDone: Boolean,
+        page: Int,
+        pageSize: Int,
+    ): Result<List<RequirementSummaryDto>> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (onlyDone) {
+                kanban().listDoneSummaries(projectId, page, pageSize)
+            } else {
+                kanban().listSummaries(projectId)
+            }.map { it.toRequirementSummaryDto() }
+        }
+    }
+
+    override suspend fun getRequirementDetail(requirementId: String): Result<RequirementItemDto> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val manager = kanban()
+                val requirement = manager.getDetail(requirementId)
+                    ?: throw NoSuchElementException("Requirement not found: $requirementId")
+                requirement.toRequirementItemDto(manager.listRevisions(requirementId))
+            }
+        }
+
+    override suspend fun addRequirement(projectId: String, input: AddRequirementInput): Result<RequirementItemDto> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val manager = kanban()
+                val created = manager.create(
+                    projectId = projectId,
+                    type = input.type.toCoreRequirementType(),
+                    title = input.title,
+                    summary = input.summary,
+                    detail = input.detail,
+                    status = input.status.toCoreRequirementStatus(),
+                    sessionId = "",
+                )
+                created.toRequirementItemDto(manager.listRevisions(created.id))
+            }
+        }
+
+    override suspend fun updateRequirement(requirementId: String, input: UpdateRequirementInput): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val manager = kanban()
+                val existing = manager.getDetail(requirementId)
+                    ?: throw NoSuchElementException("Requirement not found: $requirementId")
+                manager.update(
+                    requirement = existing.copy(
+                        title = input.title,
+                        summary = input.summary,
+                        detail = input.detail,
+                        type = input.type.toCoreRequirementType(),
+                        status = input.status.toCoreRequirementStatus(),
+                    ),
+                    revisionNote = input.revisionNote,
+                    sessionId = "",
+                )
+                Unit
+            }
+        }
+
+    override suspend fun updateRequirementStatus(
+        requirementId: String,
+        newStatus: String,
+        revisionNote: String,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val manager = kanban()
+            manager.getDetail(requirementId)
+                ?: throw NoSuchElementException("Requirement not found: $requirementId")
+            manager.updateStatus(
+                requirementId = requirementId,
+                newStatus = newStatus.toCoreRequirementStatus(),
+                revisionNote = revisionNote,
+                sessionId = "",
+            )
+            Unit
+        }
+    }
+
+    override suspend fun deleteRequirement(requirementId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val manager = kanban()
+            manager.getDetail(requirementId)
+                ?: throw NoSuchElementException("Requirement not found: $requirementId")
+            manager.delete(requirementId, sessionId = "")
+        }
+    }
+
+    // 人工验收（用户裁决，不进 AI 工具面）：只走契约/桌面桥，转调 Manager 并回传带 review 的全量 DTO。
+    override suspend fun approveRequirement(requirementId: String, reviewer: String): Result<RequirementItemDto> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val manager = kanban()
+                val approved = manager.approveRequirement(requirementId, reviewer)
+                approved.toRequirementItemDto(manager.listRevisions(requirementId))
+            }
+        }
+
+    override suspend fun rejectRequirement(
+        requirementId: String,
+        reviewer: String,
+        reason: String,
+    ): Result<RequirementItemDto> = withContext(Dispatchers.IO) {
+        runCatching {
+            val manager = kanban()
+            val rejected = manager.rejectRequirement(requirementId, reviewer, reason)
+            rejected.toRequirementItemDto(manager.listRevisions(requirementId))
+        }
+    }
+
+    // ───── 看板域映射：core Requirement* → 契约 DTO（type/status 传枚举名，接收侧解析降级） ─────
+
+    private fun xyz.mederi.domain.model.RequirementSummary.toRequirementSummaryDto(): RequirementSummaryDto =
+        RequirementSummaryDto(
+            id = id,
+            projectId = projectId,
+            type = type.name,
+            title = title,
+            status = status.name,
+            createdAt = createdAt,
+            updatedAt = updatedAt,
+            reviewStatus = review?.status,
+            reviewReviewer = review?.reviewer,
+            reviewReviewedAt = review?.reviewedAt,
+            reviewRejectionReason = review?.rejectionReason,
+        )
+
+    private fun xyz.mederi.domain.model.RequirementRevision.toRequirementRevisionDto(): RequirementRevisionDto =
+        RequirementRevisionDto(
+            requirementId = requirementId,
+            revisionNote = revisionNote,
+            createdAt = createdAt,
+            changedFields = changedFields,
+        )
+
+    private fun xyz.mederi.domain.model.Requirement.toRequirementItemDto(
+        revisions: List<xyz.mederi.domain.model.RequirementRevision>,
+    ): RequirementItemDto = RequirementItemDto(
+        id = id,
+        projectId = projectId,
+        type = type.name,
+        title = title,
+        summary = summary,
+        detail = detail,
+        status = status.name,
+        createdAt = createdAt,
+        updatedAt = updatedAt,
+        revisions = revisions.map { it.toRequirementRevisionDto() },
+        reports = reports.map { report ->
+            xyz.mederi.core.contract.models.RequirementReportDto(
+                title = report.title,
+                content = report.content,
+                createdAt = report.createdAt,
+                sessionId = report.sessionId,
+            )
+        },
+        reviewStatus = review?.status,
+        reviewReviewer = review?.reviewer,
+        reviewReviewedAt = review?.reviewedAt,
+        reviewRejectionReason = review?.rejectionReason,
+    )
+
+    private fun String.toCoreRequirementType(): xyz.mederi.domain.model.RequirementType =
+        xyz.mederi.domain.model.RequirementType.valueOf(this)
+
+    private fun String.toCoreRequirementStatus(): xyz.mederi.domain.model.RequirementStatus =
+        xyz.mederi.domain.model.RequirementStatus.valueOf(this)
+
+    // ------------------------------------------------------------------
     // State refresh
     // ------------------------------------------------------------------
 
@@ -1521,16 +2058,23 @@ class MederiAiCore(
     }
 
     private suspend fun refreshProjectsLocked() {
+        // 投影层过滤：隐藏系统项目（[ProjectManager.ASSISTANT_PROJECT_ID]）不进 UI 项目列表；
+        // core 内部（TurnExecutor/PlanStore/沙盒等）仍按真实项目工作，助理会话经 observeAssistantConversations 暴露
         val coreProjects = mederi.projects.list()
+            .filter { it.id != ProjectManager.ASSISTANT_PROJECT_ID }
         val coreSessions = mederi.sessions.list()
         val sessionMap = coreSessions.groupBy { it.projectId }
 
         _projects.value = coreProjects.map { coreProject ->
             val conversations = sessionMap[coreProject.id].orEmpty().map { session ->
-                MederiModelMapper.toConversation(session, modelToProvider[session.aiModel?.id]).let { conversation ->
-                    if (pendingInteractions.isWaiting(session.id) || mederi.sandbox.pendingApprovals(session.id).isNotEmpty())
-                        conversation.copy(status = ConversationStatus.WaitingUser) else conversation
-                }
+                MederiModelMapper.toConversation(session, modelToProvider[session.aiModel?.id])
+                    .withRuntimeLiveness(
+                        // 整表重读会把 DB 真值带回（阶段交付后为 Idle），子代理仍在跑时必须叠加 Working，
+                        // 否则 startSessionStatusSync 内存 patch 被冲掉、活跃会话误报闲置
+                        isWaitingUser = pendingInteractions.isWaiting(session.id) ||
+                            mederi.sandbox.pendingApprovals(session.id).isNotEmpty(),
+                        hasRunningSubagents = hasRunningSubagents(session.id),
+                    )
             }
             MederiModelMapper.toProject(coreProject, conversations)
         }
@@ -2050,5 +2594,17 @@ class MederiAiCore(
         val op = mederi.workspaceManager.executeRecovery(input.toCore()).toContract()
         refreshProjects()
         op
+    }
+}
+
+/** 与 core `Expected.asText()` 等价的展示文本（core 内部函数不可跨模块调用）。 */
+private fun planDetailExpectedText(expected: xyz.mederi.plan.Expected): String = when (expected) {
+    is xyz.mederi.plan.Expected.Criteria -> expected.description
+    is xyz.mederi.plan.Expected.Exact -> expected.value
+    is xyz.mederi.plan.Expected.Range -> when {
+        expected.min != null && expected.max != null -> "${expected.min}..${expected.max}"
+        expected.min != null -> ">=${expected.min}"
+        expected.max != null -> "<=${expected.max}"
+        else -> "(empty range)"
     }
 }

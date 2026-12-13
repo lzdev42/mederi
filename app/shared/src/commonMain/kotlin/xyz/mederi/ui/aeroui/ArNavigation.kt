@@ -1,9 +1,20 @@
 package xyz.mederi.ui.aeroui
 
 import androidx.compose.runtime.Immutable
+import xyz.mederi.core.contract.models.PastedTextAttachment
 import xyz.mederi.core.contract.models.ToolCallUi
 import xyz.mederi.core.contract.models.TurnDiffSummaryUi
 import xyz.mederi.ui.aeroui.interaction.ArConversationInteraction
+
+/**
+ * 用户消息图片附件展示模型（[ChatBlock.File] 投影）。
+ * [url] 为 base64 data URI（剪贴板图片）或远程 URL（历史消息）；缩略图经 InkImage 渲染。
+ */
+@Immutable
+data class ArUserImageAttachment(
+    val name: String,
+    val url: String,
+)
 
 /**
  * Aero UI 核心主视图
@@ -71,12 +82,22 @@ enum class ArInstallStage(val label: String) {
 }
 
 /**
- * 需求看板状态枚举
+ * 需求看板条目类型：需求（feature / 业务逻辑）vs 缺陷（bug：症状与复现步骤）
+ */
+enum class ArRequirementType(val label: String) {
+    REQUIREMENT("需求"),
+    BUG("缺陷")
+}
+
+/**
+ * 需求看板状态枚举（展示顺序即泳道顺序）
  */
 enum class ArRequirementStatus(val label: String) {
     BACKLOG("待处理"),
     IN_PROGRESS("进行中"),
     IN_REVIEW("待验证"),
+    BLOCKED("受阻"),
+    FAILED("失败"),
     DONE("已完成")
 }
 
@@ -88,8 +109,25 @@ enum class ArDocCategory(val id: String, val label: String) {
     GUIDELINE("guideline", "规范"),
     SPEC("spec", "方案"),
     DELIVERABLE("deliverable", "交付物"),
+    PLAN("plan", "执行计划"),
     LOG("log", "记录")
 }
+
+/**
+ * 项目文档修订记录模型
+ *
+ * 对应真契约的「目录即真理源」`docs/<分类>/<docId>/v*.md + meta.json` 中的单条修订记录；
+ * 内存侧以 [ArDocumentItem.versions] 数组模拟（索引 0 = v1，展示倒序由 UI 自行处理）。
+ * [author] 为作者字符串快照（会话名 / 「手动」/ 「Mederi」），不是会话引用：
+ * 关联会话被删除后，历史记录仍可读。
+ */
+@Immutable
+data class ArDocumentRevision(
+    val version: Int,
+    val time: String,
+    val author: String,
+    val note: String,
+)
 
 /**
  * 项目文档资产模型
@@ -99,13 +137,77 @@ data class ArDocumentItem(
     val id: String,
     val title: String,
     val category: ArDocCategory,
-    val pinned: Boolean = false,
     val sessionTitle: String = "主会话",
     val time: String = "昨天",
     val author: String = "Mederi",
     val description: String = "",
-    val content: String = ""
+    val content: String = "",
+    /** 人类可读 docId（磁盘目录名语义，如 "2026-11-29-hostbridge-rfc"）；跨工作区唯一，供修订/查版本定位 */
+    val docId: String = "",
+    /** 当前版本号（= [versions] 最后一条的 version） */
+    val currentVersion: Int = 1,
+    /** 修订记录（内存模拟 v*.md + meta.json；索引 0 = v1） */
+    val versions: List<ArDocumentRevision> = emptyList(),
+    /** 执行计划投影条目专用：SPEC 附录内容（空串 = 无附录） */
+    val specAppendix: String = ""
 )
+
+/**
+ * 计划注册表条目（项目级「计划真理源」内存表项）
+ *
+ * 项目内全部执行计划的登记记录（含历史/终态），是 PLAN 分类文档条目的投影源：
+ * [xyz.mederi.ui.aeroui.data.ArRepository.listProjectPlans] 全量返回，
+ * [ArDocumentItem] 的 PLAN 投影条目由 [toDocumentItem] 派生（合并进 observeDocuments 流）。
+ *
+ * [status] 取值：PENDING_APPROVAL / APPROVED / IN_PROGRESS / DONE / VOIDED
+ * （非终态 = PENDING_APPROVAL / APPROVED / IN_PROGRESS，供活跃计划尾部契约使用）。
+ * [updatedAt] 为相对时间展示串，[epochMillis] 为排序真理源。
+ * [specAppendix] 为批准后的 SPEC 内容（未批准为空串 = 无附录），
+ * 批准动作由 resolvePlanApproval 挂载并追加 [versions] 修订记录。
+ */
+@Immutable
+data class ArPlanRegistryItem(
+    /** 计划 ID（如 "plan-1"） */
+    val id: String,
+    /** 计划标题 */
+    val title: String,
+    /** 状态串：PENDING_APPROVAL / APPROVED / IN_PROGRESS / DONE / VOIDED */
+    val status: String,
+    /** 一句话摘要 */
+    val summary: String = "",
+    /** 创建会话名快照（作者展示串，非会话引用） */
+    val author: String = "Mederi",
+    /** 相对时间展示串 */
+    val updatedAt: String = "刚刚",
+    /** 投影文档 docId（人类可读 YYYY-MM-DD-短名，跨工作区唯一） */
+    val docId: String = "",
+    /** 计划正文（PLAN 投影条目的 content） */
+    val content: String = "",
+    /** 批准后的 SPEC 内容（未批准为空串 = 无附录） */
+    val specAppendix: String = "",
+    /** 修订记录（内存模拟 v*.md + meta.json；索引 0 = v1） */
+    val versions: List<ArDocumentRevision> = emptyList(),
+    /** 当前版本号（= [versions] 最后一条的 version） */
+    val currentVersion: Int = 1,
+    /** 排序真理源（epoch 毫秒；[updatedAt] 展示串由其派生） */
+    val epochMillis: Long = 0L,
+) {
+    /** 派生 PLAN 分类文档投影条目（文档列表 UI 直接消费，无需单独存储） */
+    fun toDocumentItem(): ArDocumentItem = ArDocumentItem(
+        id = "doc-plan-$id",
+        title = title,
+        category = ArDocCategory.PLAN,
+        sessionTitle = author,
+        time = updatedAt,
+        author = "Mederi",
+        description = summary,
+        content = content,
+        docId = docId,
+        currentVersion = currentVersion,
+        versions = versions,
+        specAppendix = specAppendix,
+    )
+}
 
 /**
  * 工作区/项目数据模型
@@ -124,7 +226,9 @@ data class ArWorkspaceItem(
     val model: String = "nex-n2.6",
     val reasoning: String = "HIGH",
     val totalRequirements: Int = 0,
-    val completedRequirements: Int = 0
+    val completedRequirements: Int = 0,
+    /** 项目绑定目录缺失标志（目录守卫）：磁盘目录不存在时为 true，UI 须显式提示而非静默降级 */
+    val directoryMissing: Boolean = false
 )
 
 /**
@@ -154,6 +258,10 @@ data class ArSessionItem(
     val projectId: String,
     val title: String,
     val updatedAt: String,
+    /** 所属项目名（首页「最近会话」跨项目展示「[项目名] 会话名」用；单工作区视图为 null） */
+    val projectName: String? = null,
+    /** updatedAt 的毫秒原始值（epoch）：跨项目排序 / 相对时间派生用（0 = 无真实时间戳） */
+    val updatedAtMillis: Long = 0L,
     val statusText: String = "运行中",
     val isRunning: Boolean = false,
     val tokenUsage: String = "184.2k",
@@ -167,7 +275,11 @@ data class ArSessionItem(
     val thinkingLevel: String? = null,
     val apiKeyId: String? = null,
     val draftText: String = "",
-    /** [Core需改动] 会话级计划审批策略，当前 Core Conversation 尚无该字段 */
+    /**
+     * 会话级计划审批策略（"auto"/"manual"；null = 未设置，由会话级 ?: 工作区级兜底）。
+     * Core 侧存于 [xyz.mederi.core.contract.models.Conversation.agent]（AgentMode 名称），
+     * 经 [xyz.mederi.ui.aeroui.data.ArCoreProjection] 的 `toArPlanApproval()` 投影。
+     */
     val planApprovalMode: String? = null,
 ) {
     /** 兼容旧字段：是否助理模式主聊（由 [type] 派生，禁止再单独赋值） */
@@ -177,17 +289,70 @@ data class ArSessionItem(
 
 /**
  * 需求看板条目模型
+ *
+ * 看板只记录两类产品事项：[ArRequirementType.REQUIREMENT]（需求：feature / 业务逻辑，
+ * [detail] 描述功能逻辑）与 [ArRequirementType.BUG]（缺陷：[detail] 描述症状与复现步骤）。
+ *
+ * [summary] 为一行摘要（卡片与 open-items 提示词后缀使用）；[detail] 为长文详情
+ * （不进提示词后缀，仅 [xyz.mederi.ui.aeroui.data.ArRepository.getRequirementDetail] 全量返回）。
+ *
+ * [createdAt] / [updatedAt] 为 epoch 毫秒（[createdAt] 创建后不变），
+ * 展示串 [createdAtLabel] / [updatedAtLabel] 由数据层按相对时间策略派生。
  */
 @Immutable
 data class ArRequirementItem(
     val id: String,
     val projectId: String,
+    val type: ArRequirementType = ArRequirementType.REQUIREMENT,
     val title: String,
+    val summary: String = "",
+    val detail: String = "",
     val status: ArRequirementStatus,
-    val category: String = "方案",
-    val sessionTitle: String = "主会话",
-    val updatedAt: String = "今天 10:25",
-    val description: String = ""
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L,
+    val createdAtLabel: String = "",
+    val updatedAtLabel: String = "",
+    /**
+     * 修订记录（审计追踪，**只读**：AI 只提供修订说明，修订行由数据层自动 append）。
+     * 观察流（observeRequirements）是概要，不携带本字段（空）；仅 getRequirementDetail 返回全量。
+     */
+    val revisions: List<ArRequirementRevision> = emptyList(),
+    /** 人工验收结果（null = 未审批）；观察流概要与详情均携带，供看板徽标 / 抽屉操作区渲染。 */
+    val review: ArRequirementReview? = null,
+    /** 卡片汇报（append-only）；观察流概要不带汇报，仅 getRequirementDetail 返回全量。 */
+    val reports: List<ArRequirementReport> = emptyList(),
+)
+
+/** 人工验收投影：[status] 用 core 原值 APPROVED / REJECTED，未知值由 UI 按未审批处理。 */
+@Immutable
+data class ArRequirementReview(
+    val status: String,
+    val reviewer: String,
+    val reviewedAt: String,
+    val rejectionReason: String? = null,
+)
+
+/** 卡片汇报条目（直接改动无计划也留下结果）；[createdAt] 为 core 原文 ISO-8601 时间串。 */
+@Immutable
+data class ArRequirementReport(
+    val title: String,
+    val content: String,
+    val createdAt: String,
+    val sessionId: String? = null,
+)
+
+/**
+ * 看板条目的单次修订记录（[ArRequirementItem.revisions] 元素，照 [ArDocumentRevision] 门禁范式）。
+ *
+ * [createdAt] 为 epoch 毫秒唯一真理源，[createdAtLabel] 为展示期派生的相对时间串；
+ * [changedFields] 为数据层比对旧/新自动派生的变更字段名（title/summary/detail/status/type 子集）。
+ */
+@Immutable
+data class ArRequirementRevision(
+    val revisionNote: String,
+    val createdAt: Long,
+    val createdAtLabel: String,
+    val changedFields: List<String> = emptyList(),
 )
 
 /**
@@ -257,7 +422,10 @@ data class ArSubtaskOverview(
 data class ArPlanOverviewItem(
     val id: String,
     val title: String,
-    val status: String = "in_progress",
+    /** core 原状态字符串（PENDING / APPROVED / IN_PROGRESS / COMPLETED / VOIDED 等），展示层再映射文案 */
+    val status: String = "PENDING",
+    /** 同 ID 内容修订版本，1 = 首次生成 */
+    val version: Int,
     val subtasks: List<ArSubtaskOverview> = emptyList(),
     val createdAt: Long? = null,
 )
@@ -305,6 +473,37 @@ data class ArRawMessageItem(
 )
 
 /**
+ * 文档产物展示模型（[xyz.mederi.util.ParsedArtifact] 直映）
+ *
+ * 流式态由外层 [ArMessageItem.isStreaming] 承载（未闭合 + 流式中 = 未完成，由 isCompleted 表达），不重复存。
+ */
+@Immutable
+data class ArArtifactItem(
+    val identifier: String,
+    val title: String,
+    val type: String,
+    val content: String,
+    val isCompleted: Boolean,
+    val lineCount: Int,
+    val charCount: Int,
+)
+
+/**
+ * 已物化项目文档的卡面引用：正文不随消息下发，reader 按 [projectId] + [docId] 读取。
+ * [path] 只用于桌面展示，不作为远端读取依据。
+ */
+@Immutable
+data class ArDocumentRef(
+    val projectId: String,
+    val docId: String,
+    val title: String,
+    val path: String,
+    val mimeType: String,
+    val lineCount: Int,
+    val charCount: Int,
+)
+
+/**
  * 对话消息展示模型
  */
 @Immutable
@@ -321,5 +520,19 @@ data class ArMessageItem(
     val isFinalAnswer: Boolean? = null,
     val toolCall: ToolCallUi? = null,
     val isStreaming: Boolean = false,
+    /** 推理条目标记（ChatBlock.Reasoning 投影；渲染走 ArReasoningRow 折叠行而非普通气泡） */
+    val isReasoning: Boolean = false,
+    /** 推理活跃中（流式中且推理块是消息最后一个内容块）；驱动「深度思考中...」文案与高亮 */
+    val isReasoningActive: Boolean = false,
     val turnDiffSummary: TurnDiffSummaryUi? = null,
+    /** 独立文档产物（[xyz.mederi.util.ArtifactParser] 解析自 assistant 文本；非 null 时 content 留空、渲染走 ArArtifactCard） */
+    val artifact: ArArtifactItem? = null,
+    /** 已物化项目文档卡（来自 ChatBlock.Document；非 null 时 content 留空、渲染走 ArDocumentCard） */
+    val document: ArDocumentRef? = null,
+    /** 所属 core 消息 id（[id] 形如 "${messageId}_${blockId}" 无法拆解，直存供意图链路使用） */
+    val messageId: String? = null,
+    /** 用户消息图片附件（[ChatBlock.File] 图片块投影；缩略图渲染，默认空 = 无图片） */
+    val userImages: List<ArUserImageAttachment> = emptyList(),
+    /** 用户消息粘贴大文本卡（自 [content] 的 `<pasted_text>` 标签解析；content 已剥离标签，卡片化展示） */
+    val userPastedTexts: List<PastedTextAttachment> = emptyList(),
 )

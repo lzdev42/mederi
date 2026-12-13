@@ -38,7 +38,9 @@ data class Conversation(
     val workspaceId: String? = null,
     val associatedWorktreeId: String? = null,
     val archivedAt: String? = null,
-    val pinned: Boolean = false
+    val pinned: Boolean = false,
+    /** 会话类型：core SessionType.name 透传（"WORK"/"ASSISTANT_MAIN"/"ASSISTANT_SIDE"）；null = 旧版本（UI 按普通会话兜底）。 */
+    val sessionType: String? = null
 )
 
 enum class ChatRole { User, Assistant, System, Summary }
@@ -141,6 +143,22 @@ sealed class ChatBlock {
         val filePath: String,
         val before: String,
         val after: String,
+    ) : ChatBlock()
+
+    /**
+     * 已物化的项目文档引用：正文不在消息里，reader 必须按 [projectId] + [docId] 走项目级 API 读取。
+     * [path] 仅用于桌面端展示，不作为远端读取依据。
+     */
+    @Serializable
+    data class Document(
+        override val id: String,
+        val projectId: String,
+        val docId: String,
+        val title: String,
+        val path: String,
+        val mimeType: String,
+        val lineCount: Int,
+        val charCount: Int,
     ) : ChatBlock()
 
     @Serializable
@@ -287,7 +305,10 @@ enum class CoreEventType {
     WORKSPACE_CHANGED,
     WORKSPACE_OPERATION_UPDATED,
     CONVERSATION_ARCHIVE_CHANGED,
-    CONVERSATION_PIN_CHANGED
+    CONVERSATION_PIN_CHANGED,
+    // D06：需求看板变更（core 侧 EventType.REQUIREMENTS_CHANGED 镜像，枚举名须一致——MederiModelMapper
+    // 按 valueOf(event.type.name) 映射；payload = { projectId }，sessionId = 发起会话或空串）
+    REQUIREMENTS_CHANGED
 }
 
 /**

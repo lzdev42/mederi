@@ -1269,15 +1269,6 @@ class WorkspaceViewModel(
         openDocument(DocumentTarget.Report("report:$sessionId:${item.key}", title, request))
     }
 
-    suspend fun recordPlanManualAcceptance(
-        planId: String,
-        input: xyz.mederi.core.contract.models.ManualPlanAcceptanceInput
-    ): Result<Unit> {
-        val sessionId = conversationId?.takeIf { planOverviewList.any { plan -> plan.id == planId } }
-            ?: return Result.failure(IllegalStateException("Plan is no longer in the selected session."))
-        return appState.aiCore.recordPlanManualAcceptance(sessionId, planId, input)
-    }
-
     fun openPlanAcceptanceReport(planId: String, title: String) {
         val sessionId = conversationId ?: return
         val key = ReportKey(sessionId, "plan-acceptance:$planId")
@@ -1693,16 +1684,8 @@ class WorkspaceViewModel(
             } else {
                 approvals
             }
-            val byId = merged.associateBy { it.id }
-            val superseded = mutableSetOf<String>()
-            val effectiveStatuses = setOf("APPROVED", "IN_PROGRESS", "AUTO_APPROVED", "COMPLETED")
-            merged.filter { it.status.uppercase() in effectiveStatuses }.forEach { plan ->
-                var previousId = plan.replacesPlanId
-                while (previousId != null && superseded.add(previousId)) {
-                    previousId = byId[previousId]?.replacesPlanId
-                }
-            }
-            return merged.filterNot { it.id in superseded }.map { req ->
+            // 同 ID 原地修订：版本靠 PlanApprovalRequest.version 表达，不存在按 replacesPlanId 折叠的祖先卡片。
+            return merged.map { req ->
                 val status = when (req.status.uppercase()) {
                     "PENDING" -> PlanOverviewStatus.PendingApproval
                     "APPROVED", "IN_PROGRESS", "AUTO_APPROVED" -> PlanOverviewStatus.InProgress
@@ -1724,9 +1707,6 @@ class WorkspaceViewModel(
                             hasSpec = it.hasSpec
                         )
                     },
-                    manualCaseIds = req.subtasks.flatMap { task ->
-                        task.acceptanceCases.filter { it.manual }.map { it.id }
-                    }
                 )
             }
         }
