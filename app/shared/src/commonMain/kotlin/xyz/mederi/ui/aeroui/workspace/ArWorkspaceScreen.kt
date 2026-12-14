@@ -81,7 +81,6 @@ import xyz.mederi.core.contract.models.ImageAttachment
 import xyz.mederi.core.contract.models.ModelOption
 import xyz.mederi.core.contract.models.PastedTextAttachment
 import xyz.mederi.ui.aeroui.components.ArIconButton
-import xyz.mederi.ui.aeroui.components.ArReasoningOptionKeys
 import xyz.mederi.ui.aeroui.ArAgentJob
 import xyz.mederi.ui.aeroui.ArBgTaskItem
 import xyz.mederi.ui.aeroui.ArAppMode
@@ -158,7 +157,6 @@ fun ArWorkspaceScreen(
     todos: List<ArTodoItem>,
     mcps: List<ArMcpItem>,
     skills: List<ArSkillItem>,
-    skillsRoot: String,
     rawMessages: List<ArRawMessageItem>,
     expandedRawSeqs: Set<Int>,
     appMode: ArAppMode = ArAppMode.AGENT,
@@ -174,7 +172,7 @@ fun ArWorkspaceScreen(
     onActiveDraft: ((Pair<String, String>?) -> Unit)? = null,
     models: List<ModelOption> = emptyList(),
     providerNames: Map<String, String> = emptyMap(),
-    reasoningOptions: List<String> = ArReasoningOptionKeys,
+    reasoningMenus: Map<String, List<String>> = emptyMap(),
     apiKeys: List<ApiKeyOption> = emptyList(),
     currentApiKeyId: String? = null,
     currentApiKeyLabel: String = currentWorkspace.apiKey,
@@ -334,8 +332,9 @@ fun ArWorkspaceScreen(
                 assistantSandbox = assistantSandbox,
                 onSelectAssistantSandbox = { onIntent(ArWorkspaceIntent.ChangeAssistantSandbox(it)) },
                 onSelectApproval = { onIntent(ArWorkspaceIntent.ChangePlanApproval(it)) },
-                onSelectModel = { onIntent(ArWorkspaceIntent.ChangeModel(it)) },
-                onSelectReasoning = { onIntent(ArWorkspaceIntent.ChangeReasoning(it)) },
+                onConfirmModelReasoning = { model, reasoning ->
+                    onIntent(ArWorkspaceIntent.ChangeModelAndReasoning(model, reasoning))
+                },
                 isAssistantMode = isAssistant,
                 modifier = conversationModifier,
                 draftText = draftText,
@@ -343,7 +342,7 @@ fun ArWorkspaceScreen(
                 onActiveDraft = onActiveDraft,
                 models = models,
                 providerNames = providerNames,
-                reasoningOptions = reasoningOptions,
+                reasoningMenus = reasoningMenus,
                 apiKeys = apiKeys,
                 currentApiKeyId = currentApiKeyId,
                 currentApiKeyLabel = currentApiKeyLabel,
@@ -603,7 +602,6 @@ fun ArWorkspaceScreen(
                                                 todos = todos,
                                                 mcps = mcps,
                                                 skills = skills,
-                                                skillsRoot = skillsRoot,
                                                 rawMessages = rawMessages,
                                                 expandedRawSeqs = expandedRawSeqs,
                                                 onToggleRow = { onIntent(ArWorkspaceIntent.ToggleOverviewRow(it)) },
@@ -612,6 +610,11 @@ fun ArWorkspaceScreen(
                                                 isCompacting = run.isCompacting,
                                                 onToggleMcp = { onIntent(ArWorkspaceIntent.ToggleMcp(it)) },
                                                 onRemoveSkill = { onIntent(ArWorkspaceIntent.RemoveSkill(it)) },
+                                                onSetSkillEnabled = { name, enabled ->
+                                                    onIntent(ArWorkspaceIntent.SetSkillEnabled(name, enabled))
+                                                },
+                                                onInstallSkill = { onIntent(ArWorkspaceIntent.InstallSkill(it)) },
+                                                onRefreshSkills = { onIntent(ArWorkspaceIntent.RefreshSkills) },
                                                 onToggleRaw = { onIntent(ArWorkspaceIntent.ToggleRawMessage(it)) },
                                                 onStopBgTask = { onIntent(ArWorkspaceIntent.StopBgTask(it)) },
                                                 onCancelAgentJob = { onIntent(ArWorkspaceIntent.CancelAgentJob(it)) },

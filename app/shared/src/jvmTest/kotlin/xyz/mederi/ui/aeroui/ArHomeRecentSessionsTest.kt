@@ -93,8 +93,7 @@ class ArHomeRecentSessionsTest {
                                 onSelectBranch = {},
                                 onSelectSandbox = {},
                                 onSelectApproval = {},
-                                onSelectModel = {},
-                                onSelectReasoning = {},
+                                onConfirmModelReasoning = { _, _ -> },
                             )
                         }
                     }

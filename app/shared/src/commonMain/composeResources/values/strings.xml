@@ -593,7 +593,6 @@
     <string name="tree_empty_dir">（空目录）</string>
     <string name="tree_read_error">无法读取文件</string>
     <string name="skill_title">Skill 技能管理</string>
-    <string name="skill_set_root_desc">设置 Skill 根目录</string>
     <string name="skill_refresh">刷新 Skill</string>
     <string name="skill_install">安装 Skill</string>
     <string name="skill_empty">暂无已安装的 Skill</string>
@@ -603,20 +602,11 @@
     <string name="cancel">取消</string>
     <string name="skill_installing">正在下载与安装...</string>
     <string name="skill_install_action">安装</string>
-    <string name="skill_pick_dir_native">系统原生选择目录</string>
-    <string name="skill_saving">保存中...</string>
-    <string name="skill_save">保存</string>
     <string name="skill_uninstall_title">卸载技能确认</string>
     <string name="skill_deleting">正在删除...</string>
     <string name="skill_uninstall_confirm_action">确认卸载</string>
-    <string name="skill_root_dir">目录: %1$s</string>
     <string name="skill_uninstall_confirm">确定要卸载技能「%1$s」吗？该技能的整个目录将被删除。</string>
-    <string name="skill_set_root_title">设置 Skill 根目录</string>
-    <string name="skill_set_root_title_remote">设置宿主 Skill 根目录</string>
-    <string name="skill_root_prompt">存放 Skill 的扫描根目录（支持 ~ 缩写），修改后将自动创建并扫描该目录：</string>
-    <string name="skill_root_prompt_remote">当前端为遥控端，请输入远程宿主机器上的 Skill 目录路径（支持 ~ 缩写，默认 ~/.mederi/skills）：</string>
     <string name="skill_path_required">目录路径不能为空</string>
-    <string name="skill_save_dir_failed">保存目录失败</string>
     <string name="skill_url_required">下载地址不能为空</string>
     <string name="skill_install_failed">安装失败</string>
     <string name="mcp_title">MCP 服务管理</string>
@@ -674,7 +664,6 @@
     <string name="mcp_delete_failed">删除 MCP 服务失败</string>
     <string name="mcp_validate_failed">验证 MCP 服务失败</string>
     <string name="skill_refresh_failed">刷新 Skill 列表失败</string>
-    <string name="skill_set_dir_failed">设置目录失败</string>
     <string name="skill_uninstall_failed">卸载 Skill 失败</string>
     <!-- 变更摘要卡片（DiffCards.kt） -->
     <string name="diff_files_changed_one">%1$d 个文件变更</string>
@@ -909,7 +898,6 @@
     <string name="settings_agents_reset">恢复全部继承</string>
     <string name="settings_agents_apikey_rotate">轮询 API Key</string>
     <string name="skill_download_url">下载地址</string>
-    <string name="skill_directory_path">目录路径</string>
     <string name="skill_url_placeholder">https://example.com/skills/my-skill.zip</string>
     <string name="mcp_configuration_json">MCP 配置 JSON</string>
     <string name="settings_motion_title">界面动效</string>

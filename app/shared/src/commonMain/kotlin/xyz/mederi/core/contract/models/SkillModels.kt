@@ -15,4 +15,6 @@ data class SkillItem(
     val license: String? = null,
     val compatibility: String? = null,
     val allowedTools: String? = null,
+    val enabled: Boolean = true,
+    val builtin: Boolean = false,
 )

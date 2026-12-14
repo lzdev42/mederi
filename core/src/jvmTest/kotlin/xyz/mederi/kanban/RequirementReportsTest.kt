@@ -105,7 +105,9 @@ class RequirementReportsTest {
     }
 
     private suspend fun addCard(title: String): String {
-        val out = tools.KanbanTool().execute(KanbanTools.KanbanToolArgs(operation = "add", title = title))
+        val out = tools.KanbanTool().execute(
+            KanbanTools.KanbanToolArgs(operation = "add", title = title, status = "BACKLOG"),
+        )
         return Json.parseToJsonElement(out).jsonObject["id"]!!.jsonPrimitive.content
     }
 

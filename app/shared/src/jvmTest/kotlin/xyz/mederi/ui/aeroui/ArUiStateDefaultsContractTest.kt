@@ -56,7 +56,6 @@ class ArUiStateDefaultsContractTest {
                         todos = state.todos,
                         mcps = state.mcps,
                         skills = state.skills,
-                        skillsRoot = state.skillsRoot,
                         rawMessages = state.rawMessages,
                         expandedRawSeqs = state.expandedRawSeqs,
                         onToggleRow = {},

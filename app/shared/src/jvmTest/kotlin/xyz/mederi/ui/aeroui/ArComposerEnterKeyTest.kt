@@ -51,8 +51,7 @@ class ArComposerEnterKeyTest {
                         onSelectBranch = {},
                         onSelectSandbox = {},
                         onSelectApproval = {},
-                        onSelectModel = {},
-                        onSelectReasoning = {},
+                        onConfirmModelReasoning = { _, _ -> },
                     )
                 }
             }
@@ -90,8 +89,7 @@ class ArComposerEnterKeyTest {
                         onSelectBranch = {},
                         onSelectSandbox = {},
                         onSelectApproval = {},
-                        onSelectModel = {},
-                        onSelectReasoning = {},
+                        onConfirmModelReasoning = { _, _ -> },
                     )
                 }
             }
@@ -133,8 +131,7 @@ class ArComposerEnterKeyTest {
                         onSelectBranch = {},
                         onSelectSandbox = {},
                         onSelectApproval = {},
-                        onSelectModel = {},
-                        onSelectReasoning = {},
+                        onConfirmModelReasoning = { _, _ -> },
                         rollbackDraft = ArRollbackDraft(targetMessageId = "m1", text = "edited"),
                         onCancelRollback = { cancelCount++ },
                     )

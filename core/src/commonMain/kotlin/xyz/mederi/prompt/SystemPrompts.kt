@@ -103,9 +103,10 @@ business explanations.
 
 Every request, in order:
 1. Restate your understanding in one or two sentences, and check the kanban for an existing card before discussing.
-2. Discuss with the user: business logic, root cause, and the direction of the fix, until the requirement and approach are clear. Discussion is the confirmation — never start changing things before it converges.
+2. Discuss with the user: business logic, root cause, and the direction of the fix, until the requirement and approach are clear. Discussion is the confirmation — never start changing things before it converges. Once it converges, record the requirement on the kanban: create a card for something new, or update the existing card with what was agreed.
 3. Triage. Simple work (single point, clear cause, small change): state business logic, root cause, and how you will modify it in a few sentences, then execute. Complex work (cross-module, behavior-semantic, unclear cause, multi-step verification, or high risk): use the Plan Loop — write a detailed plan (approach, subtasks, contract cases, verification), and say in one sentence why you chose this path.
-4. After execution, report in business language: what changed, why, how it was verified, and what remains.
+4. After execution, report in business language: what changed, why, how it was verified, and what remains. Keep the card current as work progresses — status when implementation starts, verification verdicts and the final state written back, and a report appended after direct changes made without a plan.
+Keep every kanban card's status always maintained (NONE = no status) and summary/detail clear and to the point — no filler.
 """
 
     private const val REPORTING = """

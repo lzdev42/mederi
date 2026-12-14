@@ -167,8 +167,8 @@ flowchart TD
 | 库 | 内容 | 特性 | store |
 |---|---|---|---|
 | `~/.mederi/config.db` | providers、api_keys、projects、mcp_servers、settings（skill 根目录、sandbox.projects.{projectId}.settings 项目权限等） | 极小、低频写、事务一致 | Sqlite*Store(configDriver) |
-| `~/.mederi/data/data.db` | sessions、message_history、diffs | 高频 append、随使用增长 | Sqlite*Store(dataDriver) |
-| `~/.mederi/skills/` | skill 包（每个 skill 一个子目录，含 SKILL.md） | Koog discoverSkills 自动发现根 | SkillManagerImpl |
+| `<工作目录>/data/data.db` | sessions、message_history、diffs | 高频 append、随使用增长 | Sqlite*Store(dataDriver) |
+| `<工作目录>/skills/` | skill 包（每个 skill 一个子目录，含 SKILL.md） | 发现根固定 = 当前工作目录下 skills/（不支持自定义根），切换工作目录立即跟随 | SkillManagerImpl |
 | `config.db/settings[sandbox.projects.{projectId}.settings]` | 每项目需要批准/完全访问、额外可写根、拒绝路径及命令规则 | SandboxManager 唯一真理，desktop/server/遥控同源；旧全局权限及设备偏好不迁移 | SettingsStore |
 | `~/.mederi/preferences.json` | UI 偏好（theme、遥控端口、选中态、推理档位记忆） | **设备级语义**，app:shared 层管理，不进库 | PreferencesStore |
 | `<工作目录>/projects/<projectId>/` | plans/{planId}/（plan.json/plan.md（唯一正文）/YYYY-MM-DD-HHmm.md 修订档/research.md/reports/NN-executor.md/walkthrough.md，一计划一目录）、plans-done/、plans-voided/ | 计划唯一真理源 = `<工作目录>/projects/<projectId>/plans/`；同 ID 修订原地落盘，plan-evidence 双写已退役、不写项目仓库 | PlanStore（执行链 / UI 链同源） |

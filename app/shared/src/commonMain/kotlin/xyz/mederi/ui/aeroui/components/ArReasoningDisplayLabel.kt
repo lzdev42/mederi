@@ -9,8 +9,6 @@ import mederi.app.shared.generated.resources.reasoning_level_medium
 import mederi.app.shared.generated.resources.reasoning_level_none
 import org.jetbrains.compose.resources.stringResource
 
-internal val ArReasoningOptionKeys = listOf("最大", "高", "中", "低", "关闭")
-
 @Composable
 internal fun arReasoningDisplayLabel(value: String): String = when (value.trim().uppercase()) {
     "最大", "MAX" -> stringResource(Res.string.reasoning_level_max)

@@ -60,6 +60,8 @@ data class ChatMessage(
     val error: String? = null,
     /** 模型显示名（AIModel.name）——assistant 消息 footer 展示 */
     val modelName: String? = null,
+    /** 供应商显示名（发出请求时的 Provider.name）——assistant 消息 footer 展示；null = 旧历史未记录 */
+    val providerName: String? = null,
     /** Agent 模式（APPROVAL/AUTONOMOUS）——assistant 消息 footer 展示 */
     val agentMode: String? = null,
     /** 实际使用的推理档位（reasoningLevel 名称）——assistant 消息 footer 展示 */

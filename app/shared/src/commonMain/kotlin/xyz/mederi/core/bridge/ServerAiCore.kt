@@ -64,10 +64,9 @@ import xyz.mederi.core.contract.dto.McpServerJsonResponse
 import xyz.mederi.core.contract.dto.InstallMcpServerInput
 import xyz.mederi.core.contract.dto.UpdateMcpServerInput
 import xyz.mederi.core.contract.dto.SetMcpServerEnabledInput
-import xyz.mederi.core.contract.dto.SetSkillsRootInput
 import xyz.mederi.core.contract.dto.SetWorkingDirectoryInput
 import xyz.mederi.core.contract.dto.InstallSkillInput
-import xyz.mederi.core.contract.dto.SkillsRootResponse
+import xyz.mederi.core.contract.dto.SetSkillEnabledInput
 import xyz.mederi.core.contract.dto.WorkingDirectoryResponse
 import xyz.mederi.core.contract.dto.UpdateConversationSettingsInput
 import xyz.mederi.core.contract.dto.MessagesPage
@@ -635,6 +634,7 @@ class ServerAiCore(
         )
     }
 
+    // 看板详情：DTO 由 kotlinx.serialization 直接解码（含 sessionRecords，旧端无键时为空列表），无需手写映射。
     override suspend fun getRequirementDetail(requirementId: String): Result<RequirementItemDto> = runCatching {
         httpGet("/v1/requirements/$requirementId")
     }
@@ -996,16 +996,12 @@ class ServerAiCore(
         httpGet("/v1/skills")
     }
 
-    override suspend fun getSkillsRoot(): Result<String> = runCatching {
-        httpGet<SkillsRootResponse>("/v1/skills/root").path
-    }
-
-    override suspend fun setSkillsRoot(path: String): Result<Unit> = runCatching {
-        httpCall("/v1/skills/root", requestBody = SetSkillsRootInput(path))
-    }
-
     override suspend fun installSkill(url: String): Result<SkillItem> = runCatching {
         httpSend<SkillItem>("/v1/skills/install", requestBody = InstallSkillInput(url))
+    }
+
+    override suspend fun setSkillEnabled(name: String, enabled: Boolean): Result<Unit> = runCatching {
+        httpCall("/v1/skills/${name.encodeURLParameter()}/enabled", requestBody = SetSkillEnabledInput(enabled))
     }
 
     override suspend fun uninstallSkill(name: String): Result<Unit> = runCatching {

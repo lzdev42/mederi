@@ -175,7 +175,8 @@ class SqliteRequirementStoreTest {
             val revs2 = store.listRevisions("req-y")
             assertEquals(2, revs2.size)
             val lastRev = revs2.maxBy { it.createdAt }
-            assertEquals(listOf("status"), lastRev.changedFields, "updateStatus 的 changedFields 只含 status")
+            assertTrue("status" in lastRev.changedFields, "changedFields 应含 status")
+            assertTrue("sessionRecords" in lastRev.changedFields, "会话痕迹自动记录应派生变更字段")
         }
     }
 

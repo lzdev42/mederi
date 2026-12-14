@@ -138,6 +138,36 @@ class ArCoreProjectionTest {
     }
 
     @Test
+    fun `assistant message carries provider and model display names into timeline items`() {
+        val msg = message(
+            id = "m-provider",
+            role = ChatRole.Assistant,
+            blocks = listOf(
+                ChatBlock.Text("b1", "结论"),
+                ChatBlock.Reasoning("b2", "推理"),
+            ),
+            modelName = "GPT-5.2",
+            providerName = "OpenAI",
+        )
+        val items = projectArMessages(snapshot(messages = listOf(msg)))
+
+        assertEquals(2, items.size)
+        items.forEach {
+            assertEquals("OpenAI", it.providerName, "供应商显示名必须随消息投影到每个时间线条目")
+            assertEquals("GPT-5.2", it.authorName)
+        }
+
+        // 旧历史没有供应商名：投影保持空，渲染层只显示模型名
+        val legacy = message(
+            id = "m-legacy",
+            role = ChatRole.Assistant,
+            blocks = listOf(ChatBlock.Text("b3", "旧回复")),
+            modelName = "GPT-5.2",
+        )
+        assertEquals("", projectArMessages(snapshot(messages = listOf(legacy))).single().providerName)
+    }
+
+    @Test
     fun `streaming reasoning as last content block is active`() {
         val msg = ChatMessage(
             id = "m-active",
@@ -654,6 +684,8 @@ class ArCoreProjectionTest {
         conversationId: String = "conv-1",
         createdAt: Long = NOW,
         hiddenFromUi: Boolean = false,
+        modelName: String? = null,
+        providerName: String? = null,
     ) = ChatMessage(
         id = id,
         conversationId = conversationId,
@@ -665,6 +697,8 @@ class ArCoreProjectionTest {
         model = null,
         agent = null,
         hiddenFromUi = hiddenFromUi,
+        modelName = modelName,
+        providerName = providerName,
     )
 
     private fun subagent(

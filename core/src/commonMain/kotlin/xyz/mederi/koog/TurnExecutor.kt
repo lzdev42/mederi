@@ -123,6 +123,19 @@ internal val mederiToolSerializer = ai.koog.serialization.kotlinx.KotlinxSeriali
 )
 
 /**
+ * 已激活 skill 名与启用名单求交；[enabledSkillNames] 为 null 表示 skills 管理器不可用，
+ * 此时原样返回（保持既有行为，不让引擎因管理器缺失丢失已激活正文）。
+ */
+internal fun enabledActiveSkills(
+    activeSkills: List<String>,
+    enabledSkillNames: Set<String>?,
+): List<String> = if (enabledSkillNames == null) {
+    activeSkills
+} else {
+    activeSkills.filter { it in enabledSkillNames }
+}
+
+/**
  * Turn 执行器。
  *
  * 每次 sendMessage 创建一个 Koog AIAgent，跑完销毁。
@@ -708,7 +721,8 @@ class TurnExecutor(
         // 主代理用完整提示词（含工作流段）。
         // 模式切换只读会话声明字段（sessionType），core 不按"属于哪个项目"猜模式（2026-12-09 用户裁定）。
         // skills 目录全员化：主代理 / EXECUTOR / RESEARCHER 一律挂，助理主代理纯聊天面排除；
-        // 已激活 skill 的 SKILL.md 正文对所有角色一律注入——那是 load_skill 的产出本体，关掉就破坏功能。
+        // 已激活 skill 的 SKILL.md 正文对所有角色一律注入（仅限仍启用的 skill）——那是 load_skill 的产出本体，
+        // 禁用的已激活项直接跳过，不调用 loadFullText、不记错误日志。
         val isAssistantMain = subagentRole == null && session.sessionType != SessionType.WORK
         val isWorkingMain = subagentRole == null && session.sessionType == SessionType.WORK
         val basePrompt = when {
@@ -716,16 +730,18 @@ class TurnExecutor(
             isAssistantMain -> SystemPrompts.forAssistantMain()
             else -> SystemPrompts.build(agentMode, model.optimizeForRequestCount)
         }
-        val skillList = if (isAssistantMain) {
-            emptyList()
-        } else {
-            runCatching { skills?.list() }.getOrElse { e ->
-                DebugLog.error("TurnExec", "加载 skills 列表失败（不阻塞 turn）: ${e.message}", e)
-                null
-            }
+        // 目录与激活正文共用同一启用名单；助理主代理不挂目录，但仍按同一名单过滤已激活正文。
+        val enabledSkillList = runCatching { skills?.list(onlyEnabled = true) }.getOrElse { e ->
+            DebugLog.error("TurnExec", "加载 skills 列表失败（不阻塞 turn）: ${e.message}", e)
+            null
         }
-        // 读会话已激活 skill 全文，注入系统提示词（不进对话历史，不参与压缩）；与目录开关无关。
-        val activeFullTexts = session.activeSkills.mapNotNull { name ->
+        val skillList = if (isAssistantMain) emptyList() else enabledSkillList
+        val activeSkillNames = enabledActiveSkills(
+            session.activeSkills,
+            enabledSkillList?.map { it.name }?.toSet(),
+        )
+        // 读会话已激活 skill 全文，注入系统提示词（不进对话历史，不参与压缩）；禁用项不加载。
+        val activeFullTexts = activeSkillNames.mapNotNull { name ->
             runCatching { skills?.loadFullText(name) }
                 .onFailure { e -> DebugLog.error("TurnExec", "加载 skill 全文失败: name=$name, ${e.message}", e) }
                 .getOrNull()

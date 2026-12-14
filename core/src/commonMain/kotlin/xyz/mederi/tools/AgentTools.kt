@@ -149,18 +149,23 @@ class AgentTools(
                 return "Error: skill manager is not available in this context."
             }
             val name = args.name.trim()
-            // 校验 skill 存在
+            // 取全量（含禁用项）以区分"不存在"与"被禁用"；对外可用名单只列启用项。
             val allSkills = runCatching { skills.list() }.getOrElse {
                 return "Error: failed to list skills: ${it.message}"
             }
+            val enabledSkills = allSkills.filter { it.enabled }
             if (name.isEmpty() || name == "?") {
-                return if (allSkills.isEmpty()) "No skills are installed."
-                else "Available skills:\n" + allSkills.sortedBy { it.name }.joinToString("\n") { skill ->
+                return if (enabledSkills.isEmpty()) "No skills are installed."
+                else "Available skills:\n" + enabledSkills.sortedBy { it.name }.joinToString("\n") { skill ->
                     "- **${skill.name}**: ${skill.description} (SKILL.md at `${skill.location}`)"
                 }
             }
             val info = allSkills.find { it.name == name }
-                ?: return "Error: skill not found: '$name'. Available: ${allSkills.map { it.name }.sorted()}"
+                ?: return "Error: skill not found: '$name'. Available: ${enabledSkills.map { it.name }.sorted()}"
+            if (!info.enabled) {
+                return "Error: skill '$name' is disabled. Enable it in skill management first. " +
+                    "Available: ${enabledSkills.map { it.name }.sorted()}"
+            }
             if (sessionStore == null) {
                 return "Error: session persistence is not available in this context."
             }

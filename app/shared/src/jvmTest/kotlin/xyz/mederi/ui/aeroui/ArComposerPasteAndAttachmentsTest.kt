@@ -9,6 +9,7 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.withKeyDown
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
@@ -86,8 +87,7 @@ class ArComposerPasteAndAttachmentsTest {
                             onSelectBranch = {},
                             onSelectSandbox = {},
                             onSelectApproval = {},
-                            onSelectModel = {},
-                            onSelectReasoning = {},
+                            onConfirmModelReasoning = { _, _ -> },
                             pendingImages = pendingImages.value,
                             pendingPastedTexts = pendingTexts.value,
                             onAttachImage = { img ->
@@ -141,6 +141,61 @@ class ArComposerPasteAndAttachmentsTest {
                     assertEquals(1, largeCount, "短文本不应触发 onAttachPastedText（不被拦截）")
                     assertEquals(1, imgCount)
                 }
+            }
+        } finally {
+            Locale.setDefault(locale)
+        }
+    }
+
+    /** ac-p4：点击待发送图片缩略图 → 打开 ArMediaViewer 全屏预览（复用 ArMarkdown 的模态媒体浏览器）。 */
+    @Test
+    fun pendingImageThumbnailOpensMediaViewer() {
+        val locale = Locale.getDefault()
+        Locale.setDefault(Locale.SIMPLIFIED_CHINESE)
+        val pngB64 = java.util.Base64.getEncoder().encodeToString(ArComposerTestFixtures.samplePngBytes)
+        val pendingImages = mutableStateOf(
+            listOf(
+                ImageAttachment(
+                    id = "img_1",
+                    name = "preview.png",
+                    mimeType = "image/png",
+                    bytes = ArComposerTestFixtures.samplePngBytes,
+                    base64DataUrl = "data:image/png;base64,$pngB64",
+                )
+            )
+        )
+        try {
+            runDesktopComposeUiTest(width = 900, height = 500) {
+                setContent {
+                    ArTheme(ArThemeMode.DARK) {
+                        ArChatComposer(
+                            workspace = testWorkspace(),
+                            currentBranch = "main",
+                            currentSandbox = "full",
+                            currentPlanApproval = "manual",
+                            currentModel = "m1",
+                            currentReasoning = "高",
+                            value = "",
+                            onValueChange = {},
+                            onSend = {},
+                            onWorkspaceChipClick = {},
+                            onSelectBranch = {},
+                            onSelectSandbox = {},
+                            onSelectApproval = {},
+                            onConfirmModelReasoning = { _, _ -> },
+                            pendingImages = pendingImages.value,
+                            onRemoveImage = { },
+                        )
+                    }
+                }
+                runOnIdle {
+                    onNode(hasContentDescription("待发送图片缩略图")).performClick()
+                }
+                waitUntil(timeoutMillis = 5_000) {
+                    onAllNodesWithTag("ar-media-viewer").fetchSemanticsNodes().isNotEmpty()
+                }
+                val viewerCount = onAllNodesWithTag("ar-media-viewer").fetchSemanticsNodes().size
+                assertEquals(1, viewerCount, "点击待发送图片缩略图应打开媒体预览")
             }
         } finally {
             Locale.setDefault(locale)

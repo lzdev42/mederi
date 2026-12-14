@@ -37,13 +37,12 @@ fun ArAssistantBubble(
             enableScrollOverride = false
         )
 
-        // 底部操作行：非空正文可一键复制；模型名 · 时间仅普通正文条目显示
+        // 底部操作行：非空正文可一键复制；供应商名 · 模型名 · 时间仅普通正文条目显示
         if (msg.content.isNotBlank()) {
-            val metaLine = when {
-                modelName.isBlank() -> msg.timestamp
-                msg.timestamp.isBlank() -> modelName
-                else -> "$modelName · ${msg.timestamp}"
-            }
+            // 任一段缺失就不出现空分隔（旧历史无供应商名 → 退回模型名 · 时间）
+            val metaLine = listOf(msg.providerName, modelName, msg.timestamp)
+                .filter { it.isNotBlank() }
+                .joinToString(" · ")
             Spacer(modifier = Modifier.height(4.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,

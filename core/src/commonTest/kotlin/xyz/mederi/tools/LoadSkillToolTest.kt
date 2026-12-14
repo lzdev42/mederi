@@ -18,13 +18,12 @@ import kotlin.test.assertTrue
 class LoadSkillToolTest {
 
     private val skills = object : SkillManager {
-        override suspend fun list(): List<SkillInfo> = listOf(
+        override suspend fun list(onlyEnabled: Boolean): List<SkillInfo> = listOf(
             SkillInfo(name = "zeta", description = "Second skill", location = "/skills/zeta/SKILL.md"),
             SkillInfo(name = "alpha", description = "First skill", location = "/skills/alpha/SKILL.md")
         )
 
-        override suspend fun getRootDirectory(): String = "/skills"
-        override suspend fun setRootDirectory(path: String) = Unit
+        override suspend fun setEnabled(name: String, enabled: Boolean) = error("not used")
         override suspend fun install(url: String): SkillInfo = error("not used")
         override suspend fun uninstall(name: String) = Unit
         override suspend fun loadFullText(name: String): String = error("not used")

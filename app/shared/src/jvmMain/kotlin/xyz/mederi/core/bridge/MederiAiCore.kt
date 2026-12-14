@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -219,6 +220,7 @@ class MederiAiCore(
     private val dispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val retryMinDelayMs: Long? = null,
     private val retryMaxDelayMs: Long? = null,
+    private val officialSkillSources: List<xyz.mederi.skills.OfficialSkillSource>? = null,
 ) : AiCore {
 
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -229,7 +231,7 @@ class MederiAiCore(
 
     /**
      * 自动压缩阈值持久化 key（config.db settings 表；纯内存模式为 [xyz.mederi.store.InMemorySettingsStore]，
-     * 同语义不落盘）。key 惯例：owner 持常量（对齐 `skills.root` / `app.workingDirectory`）。
+     * 同语义不落盘）。key 惯例：owner 持常量（对齐 `app.workingDirectory`）。
      */
     internal companion object {
         const val COMPACTION_THRESHOLD_KEY = "aiCore.compactionThresholdPercent"
@@ -434,7 +436,16 @@ class MederiAiCore(
                 userAgent = AppInfo.userAgent
                 // 自动压缩阈值：UI 拖拽写入 MutableStateFlow，core 压缩判定读此 lambda
                 compactionThresholdPercent = { _compactionThresholdPercent.value }
+                // 测试传空清单关闭官方同步（不触网）；null 沿用 core 默认来源
+                this@MederiAiCore.officialSkillSources?.let { officialSkillSources = it }
             }
+            // 官方 skill 同步：最多等 3s，超时后任务继续在后台跑（不取消、不阻塞 readiness）。
+            // 纯内存模式 core 侧 officialSkills 为 null，syncOfficialSkills 是 no-op。
+            val officialSyncJob = scope.launch(Dispatchers.IO) {
+                runCatching { mederi.syncOfficialSkills() }
+                    .onFailure { DebugLog.error("AiCore", "官方 skill 同步失败: ${it.message}", it) }
+            }
+            withTimeoutOrNull(3_000) { officialSyncJob.join() }
             // 崩溃窗口对账（文件/索引已写但消息正文未替换）：后台执行，失败只记日志，
             // 绝不阻塞 readiness 或用户新消息。先迁移存量 DocumentRef 为紧凑标签，再补做物化；
             // 纯内存模式 materializer / restore 为 null，直接跳过。
@@ -2032,6 +2043,15 @@ class MederiAiCore(
                 sessionId = report.sessionId,
             )
         },
+        // 会话痕迹随详情出桥：roles 用枚举名列表（排序保证跨端稳定），不镜像 core 枚举类型。
+        sessionRecords = sessionRecords.map { record ->
+            xyz.mederi.core.contract.models.RequirementSessionRecordDto(
+                sessionId = record.sessionId,
+                title = record.title,
+                roles = record.roles.map { it.name }.sorted(),
+                updatedAt = record.updatedAt,
+            )
+        },
         reviewStatus = review?.status,
         reviewReviewer = review?.reviewer,
         reviewReviewedAt = review?.reviewedAt,
@@ -2190,22 +2210,10 @@ class MederiAiCore(
                 license = it.license,
                 compatibility = it.compatibility,
                 allowedTools = it.allowedTools,
+                enabled = it.enabled,
+                builtin = it.builtin,
             )
         }
-    }
-
-    override suspend fun getSkillsRoot(): Result<String> = runCatching {
-        if (!::mederi.isInitialized) {
-            _isReady.first { it }
-        }
-        mederi.skills.getRootDirectory()
-    }
-
-    override suspend fun setSkillsRoot(path: String): Result<Unit> = runCatching {
-        if (!::mederi.isInitialized) {
-            _isReady.first { it }
-        }
-        mederi.skills.setRootDirectory(path)
     }
 
     override suspend fun installSkill(url: String): Result<SkillItem> = runCatching {
@@ -2220,8 +2228,17 @@ class MederiAiCore(
                 license = it.license,
                 compatibility = it.compatibility,
                 allowedTools = it.allowedTools,
+                enabled = true,
+                builtin = false,
             )
         }
+    }
+
+    override suspend fun setSkillEnabled(name: String, enabled: Boolean): Result<Unit> = runCatching {
+        if (!::mederi.isInitialized) {
+            _isReady.first { it }
+        }
+        mederi.skills.setEnabled(name, enabled)
     }
 
     override suspend fun uninstallSkill(name: String): Result<Unit> = runCatching {

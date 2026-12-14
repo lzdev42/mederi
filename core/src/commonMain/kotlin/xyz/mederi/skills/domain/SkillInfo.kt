@@ -22,4 +22,8 @@ data class SkillInfo(
     val compatibility: String? = null,
     /** 可选空格分隔的预批准工具列表。 */
     val allowedTools: String? = null,
+    /** 是否启用（禁用项仍可由 UI 列出以恢复）。 */
+    val enabled: Boolean = true,
+    /** 是否内置（官方安装，禁止卸载；仅可禁用）。 */
+    val builtin: Boolean = false,
 )

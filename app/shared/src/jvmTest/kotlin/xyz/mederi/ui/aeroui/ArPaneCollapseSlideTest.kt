@@ -108,7 +108,6 @@ class ArPaneCollapseSlideTest {
                         todos = emptyList(),
                         mcps = emptyList(),
                         skills = emptyList(),
-                        skillsRoot = "~/.mederi/skills",
                         rawMessages = emptyList(),
                         expandedRawSeqs = emptySet(),
                         appMode = ArAppMode.AGENT,

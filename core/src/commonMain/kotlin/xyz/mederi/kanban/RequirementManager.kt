@@ -10,10 +10,13 @@ import xyz.mederi.domain.model.Requirement
 import xyz.mederi.domain.model.RequirementReportEntry
 import xyz.mederi.domain.model.RequirementRevision
 import xyz.mederi.domain.model.RequirementReview
+import xyz.mederi.domain.model.RequirementSessionRecord
 import xyz.mederi.domain.model.RequirementStatus
 import xyz.mederi.domain.model.RequirementSummary
 import xyz.mederi.domain.model.RequirementType
+import xyz.mederi.domain.model.SessionRole
 import xyz.mederi.store.RequirementStore
+import xyz.mederi.store.SessionStore
 import java.time.Instant
 import java.util.UUID
 
@@ -25,7 +28,9 @@ import java.util.UUID
  *   revisionNote]——把什么改成什么、为什么改的简短叙述。空白/缺失抛 [MederiStateException] 拒绝，
  *   代码层强制，AI / UI 同门禁。修订行由本类自动 append（AI 只提供 note 内容，不手写修订结构）。
  * - **changedFields 自动派生**：比对旧/新对象的 title/summary/detail/status/type
- *   五字段 + review/reports，防谎报；空（无实际变更）拒绝，防无意义修订刷屏。
+ *   五字段 + review/reports/sessionRecords，防谎报；空（无实际变更）拒绝，防无意义修订刷屏。
+ * - **会话痕迹自动积累（append-only）**：create/update 记 MAINTAINED_INFO，
+ *   updateStatus/addReport 记 PROCESSED_TASK；按 sessionId 合并角色并刷新标题快照。
  * - **概要/详情分层**：列表查询给 [RequirementSummary]（标题/状态/创建/修改日期），详情按 id 取全量，
  *   修订记录经 [listRevisions] 独立查。
  *
@@ -37,6 +42,8 @@ import java.util.UUID
 class RequirementManager(
     private val store: RequirementStore,
     private val eventBus: MutableSharedFlow<MederiEvent>,
+    /** 会话标题快照来源；纯内存/测试可省略，此时标题退化为 sessionId。 */
+    private val sessionStore: SessionStore? = null,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
 
@@ -70,7 +77,8 @@ class RequirementManager(
             createdAt = now,
             updatedAt = now,
         )
-        store.insert(requirement)
+        val withSession = mergeSessionRecord(requirement, sessionId, SessionRole.MAINTAINED_INFO)
+        store.insert(withSession)
         store.insertRevision(
             id,
             RequirementRevision(
@@ -81,7 +89,7 @@ class RequirementManager(
             ),
         )
         emitChanged(sessionId, projectId)
-        return requirement
+        return withSession
     }
 
     /**
@@ -108,15 +116,15 @@ class RequirementManager(
         val normalized = if (requirement.status == RequirementStatus.DONE) {
             requirement.copy(review = null)
         } else requirement
-        val changedFields = deriveChangedFields(existing, normalized)
-        if (changedFields.isEmpty()) {
-            throw MederiStateException("无实际变更：拒绝无意义修订")
-        }
         val now = clock()
-        val toUpdate = normalized.copy(
+        val toUpdate = mergeSessionRecord(normalized, sessionId, SessionRole.MAINTAINED_INFO).copy(
             createdAt = existing.createdAt,
             updatedAt = now,
         )
+        val changedFields = deriveChangedFields(existing, toUpdate)
+        if (changedFields.isEmpty()) {
+            throw MederiStateException("无实际变更：拒绝无意义修订")
+        }
         store.update(toUpdate)
         store.insertRevision(
             requirement.id,
@@ -152,11 +160,16 @@ class RequirementManager(
         }
         val now = clock()
         val clearedReview = if (newStatus == RequirementStatus.DONE) null else existing.review
-        val toUpdate = existing.copy(status = newStatus, review = clearedReview, updatedAt = now)
+        val toUpdate = mergeSessionRecord(
+            existing.copy(status = newStatus, review = clearedReview, updatedAt = now),
+            sessionId,
+            SessionRole.PROCESSED_TASK,
+        )
         store.update(toUpdate)
         val changedFields = buildList {
             add("status")
             if (existing.review != clearedReview) add("review")
+            if (existing.sessionRecords != toUpdate.sessionRecords) add("sessionRecords")
         }
         store.insertRevision(
             requirementId,
@@ -194,7 +207,11 @@ class RequirementManager(
             createdAt = Instant.ofEpochMilli(now).toString(),
             sessionId = sessionId?.takeIf { it.isNotBlank() },
         )
-        val updated = existing.copy(reports = existing.reports + entry, updatedAt = now)
+        val updated = mergeSessionRecord(
+            existing.copy(reports = existing.reports + entry, updatedAt = now),
+            sessionId.orEmpty(),
+            SessionRole.PROCESSED_TASK,
+        )
         store.update(updated)
         store.insertRevision(
             cardId,
@@ -202,7 +219,10 @@ class RequirementManager(
                 requirementId = cardId,
                 revisionNote = "report added: $trimmedTitle",
                 createdAt = now,
-                changedFields = listOf("reports"),
+                changedFields = buildList {
+                    add("reports")
+                    if (existing.sessionRecords != updated.sessionRecords) add("sessionRecords")
+                },
             ),
         )
         emitChanged(sessionId.orEmpty(), existing.projectId)
@@ -326,7 +346,10 @@ class RequirementManager(
         return buildString {
             open.forEach { item ->
                 val summarySuffix = if (item.summary.isNotBlank()) " | ${item.summary}" else ""
-                appendLine("- [${item.type.label}] #${item.id} ${item.title} | ${item.status.label}$summarySuffix")
+                // NONE 的 label 即「无状态」，无需单独分支；痕迹只投影最近一次会话名。
+                val latestSession = item.sessionRecords.maxByOrNull { it.updatedAt }
+                val sessionSuffix = latestSession?.let { " [最近处理: ${it.title}]" }.orEmpty()
+                appendLine("- [${item.type.label}] #${item.id} ${item.title} | ${item.status.label}$summarySuffix$sessionSuffix")
             }
             if (doneCount > 0) {
                 appendLine("另有 $doneCount 个已完成条目（历史详情经 kanban_tool 查询）。")
@@ -345,7 +368,41 @@ class RequirementManager(
         )
     }
 
-    /** 比对旧/新五个可修订字段 + review/reports，派生变更字段名列表（顺序固定，便于测试与展示）。 */
+    /**
+     * 按会话合并处理痕迹：空白 sessionId 原样返回；已有记录取角色并集、标题快照取不到时保留旧值，
+     * updatedAt 一律刷新为新记录时间；新会话追加一条。仅此处写 sessionRecords，AI 不手写。
+     */
+    private suspend fun mergeSessionRecord(
+        requirement: Requirement,
+        sessionId: String,
+        role: SessionRole,
+    ): Requirement {
+        if (sessionId.isBlank()) return requirement
+        val now = clock()
+        val freshTitle = sessionStore?.get(sessionId)?.title
+        val records = requirement.sessionRecords.toMutableList()
+        val index = records.indexOfFirst { it.sessionId == sessionId }
+        if (index >= 0) {
+            val old = records[index]
+            records[index] = old.copy(
+                title = freshTitle ?: old.title,
+                roles = old.roles + role,
+                updatedAt = now,
+            )
+        } else {
+            records.add(
+                RequirementSessionRecord(
+                    sessionId = sessionId,
+                    title = freshTitle ?: sessionId,
+                    roles = setOf(role),
+                    updatedAt = now,
+                ),
+            )
+        }
+        return requirement.copy(sessionRecords = records)
+    }
+
+    /** 比对旧/新五个可修订字段 + review/reports/sessionRecords，派生变更字段名列表（顺序固定，便于测试与展示）。 */
     private fun deriveChangedFields(old: Requirement, new: Requirement): List<String> = buildList {
         if (old.title != new.title) add("title")
         if (old.summary != new.summary) add("summary")
@@ -354,6 +411,7 @@ class RequirementManager(
         if (old.type != new.type) add("type")
         if (old.review != new.review) add("review")
         if (old.reports != new.reports) add("reports")
+        if (old.sessionRecords != new.sessionRecords) add("sessionRecords")
     }
 
     private fun Requirement.toSummary() = RequirementSummary(

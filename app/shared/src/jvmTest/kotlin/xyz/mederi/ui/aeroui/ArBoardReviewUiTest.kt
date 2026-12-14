@@ -153,7 +153,7 @@ class ArBoardReviewUiTest {
                         }
                     }
                 }
-                // 六泳道固定宽，DONE 列在窄测试窗之外：语义树存在即证明徽标已渲染。
+                // 三列固定宽：语义树存在即证明徽标已渲染。
                 onNodeWithText("未人工审批").assertExists()
                 runCatching { screenshot("ar-board-review-approve") }
                 onNodeWithTag("ar-task-approve-button").performScrollTo().performClick()

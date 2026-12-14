@@ -441,6 +441,20 @@ class MederiModelMapperTest {
         assertEquals(true, pending.pendingSteering)
     }
 
+    @Test
+    fun toChatMessage_propagatesProviderNameForFooter() {
+        val message = msg(MessageRole.ASSISTANT).copy(
+            id = "response_1", modelName = "GPT-5.2", providerName = "OpenAI",
+        )
+        val chat = MederiModelMapper.toChatMessage(message)
+        assertEquals("OpenAI", chat.providerName, "footer 供应商名必须来自发出请求时的 Provider.name")
+        assertEquals("GPT-5.2", chat.modelName)
+
+        // 旧历史未记录供应商名：保持 null，不编造
+        val legacy = MederiModelMapper.toChatMessage(msg(MessageRole.ASSISTANT).copy(id = "old", modelName = "GPT-5.2"))
+        assertNull(legacy.providerName)
+    }
+
     // ── UI 剥离作用域与内部触发消息隐藏（ASSISTANT 不被剥离；hiddenFromUi 不落渲染块）──
 
     @Test

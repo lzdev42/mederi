@@ -8,7 +8,8 @@ package xyz.mederi.config
  * 派生关系（全部保持与旧字面量逐字节一致）：
  * - 项目内工作目录名 = ".mederi"——plans / research / notebook / environments / mermaid /
  *   未来的 attachments、documents 等全部工作产物目录必须落在其下（布局不变量）
- * - 家目录配置根名 = "~/.mederi"（config.db / data.db / skills / mcp runtime / preferences）
+ * - 家目录配置根名 = "~/.mederi"（只装设置类数据：config.db + 设备级 preferences.json；
+ *   data.db / skills / auth / debug / plan-evidence 等全部落软件工作目录）
  * - 配置目录环境变量 = MEDERI_CONFIG_DIR
  * - 环境信息标签前缀 = "Mederi"（EnvironmentInfoProvider 的 "Mederi workdir:"）
  * - 以产品名开头的标识（线程名 / clientName / 策略名 / 临时目录与 db 文件前缀 / JVM 属性 /

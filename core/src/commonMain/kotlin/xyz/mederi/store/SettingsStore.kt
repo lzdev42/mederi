@@ -3,7 +3,7 @@ package xyz.mederi.store
 /**
  * 通用 key-value 配置存储（纯持久化，无业务逻辑）。
  *
- * 存零散但需跨进程/跨重启保持的配置项（如 skill 根目录 `skills.root`）。
+ * 存零散但需跨进程/跨重启保持的配置项（如软件工作目录 `app.workingDirectory`）。
  * 实现可注入（[xyz.mederi.config.MederiConfig.settingsStore]）。
  * 内置实现：[xyz.mederi.store.sqlite.SqliteSettingsStore]（config.db）、
  * [InMemorySettingsStore]。

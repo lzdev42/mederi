@@ -16,15 +16,12 @@ interface SkillApi {
     /** 扫描 skill 根目录，返回全部已发现 skill。 */
     suspend fun list(): List<SkillInfo>
 
-    /** 当前 skill 根目录路径。 */
-    suspend fun getRootDirectory(): String
-
-    /** 设置 skill 根目录（持久化 + 确保目录存在）。 */
-    suspend fun setRootDirectory(path: String)
-
     /** 从 [url] 下载 zip 安装 skill（自动解压 + 移入根目录）。 */
     suspend fun install(url: String): SkillInfo
 
     /** 卸载 skill（删除其目录）。 */
     suspend fun uninstall(name: String)
+
+    /** 启用/禁用 skill（禁用项仍可由 UI 列出以恢复）。 */
+    suspend fun setEnabled(name: String, enabled: Boolean)
 }

@@ -1,6 +1,8 @@
 package xyz.mederi.skills
 
 import xyz.mederi.api.exception.MederiValidationException
+import xyz.mederi.config.MederiPaths
+import xyz.mederi.project.ProjectManager
 import xyz.mederi.store.InMemorySettingsStore
 import java.io.File
 import java.io.FileOutputStream
@@ -96,13 +98,28 @@ class SkillManagerImplTest {
     }
 
     @Test
-    fun setRootDirectoryPersistsAndCreatesDir() = kotlinx.coroutines.runBlocking {
-        val manager = managerFor(tempRoot())
-        val newRoot = File(tempRoot().parentFile, "custom-skills-${System.nanoTime()}")
+    fun defaultRootFollowsWorkingDirectoryImmediately() = kotlinx.coroutines.runBlocking {
+        val settings = InMemorySettingsStore()
+        val fallback = File(tempRoot(), "fallback-skills")
+        val manager = SkillManagerImpl(
+            settingsStore = settings,
+            defaultSkillsRoot = fallback.absolutePath,
+            downloader = { error("不应下载") },
+        )
+        // 工作目录键未设置 → 装配层兜底（行为观测：发现落点即兜底目录）
+        writeSkill(fallback, "from-fallback")
+        assertEquals(listOf("from-fallback"), manager.list().map { it.name })
 
-        manager.setRootDirectory(newRoot.absolutePath)
-        assertEquals(newRoot.absolutePath, manager.getRootDirectory())
-        assertTrue(newRoot.exists())
+        val work1 = tempRoot()
+        settings.set(ProjectManager.WORKING_DIRECTORY_KEY, work1.absolutePath)
+        writeSkill(File(work1, MederiPaths.SKILLS_DIR_NAME), "from-work1")
+        assertEquals(listOf("from-work1"), manager.list().map { it.name })
+
+        // 运行中切换工作目录：不重建 SkillManager 也立即跟随（不得固化构造期旧路径）
+        val work2 = tempRoot()
+        settings.set(ProjectManager.WORKING_DIRECTORY_KEY, work2.absolutePath)
+        writeSkill(File(work2, MederiPaths.SKILLS_DIR_NAME), "from-work2")
+        assertEquals(listOf("from-work2"), manager.list().map { it.name })
     }
 
     @Test

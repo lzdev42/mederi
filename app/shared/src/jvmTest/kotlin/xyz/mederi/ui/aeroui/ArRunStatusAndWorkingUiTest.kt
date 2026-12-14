@@ -302,8 +302,7 @@ class ArRunStatusAndWorkingUiTest {
                         onSelectBranch = {},
                         onSelectSandbox = {},
                         onSelectApproval = {},
-                        onSelectModel = {},
-                        onSelectReasoning = {},
+                        onConfirmModelReasoning = { _, _ -> },
                         reducedMotion = true,
                     )
                 }

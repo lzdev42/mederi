@@ -1655,6 +1655,28 @@ flowchart LR
 
 （Fake 时代历史：假仓储发送消息后分阶段追加用户输入、阶段说明、连续工具和流式回复；Fake 已退役，现由真 core 快照/事件驱动。）工具状态更新原行，确认交付时使用同一回复行 ID 写回正式标记。实际接入时，仓储为流式正文、工具、卡片和异步事件提供稳定行 ID，按出现顺序发快照，并保留交付标记与轮次归属。
 
+### ArUI 首页首发乐观回显（2026-12）
+
+```mermaid
+sequenceDiagram
+    participant U as 用户（首页输入框）
+    participant VM as ArWorkspaceViewModel
+    participant Core as core（createConversation / sendMessage）
+    participant UI as ArMessageStreamList
+
+    U->>VM: SubmitHomePrompt(text)
+    VM->>VM: 生成稳定 messageId（"msg_<uuid>"）
+    VM->>Core: createConversation（WORK 空标题 / 助理旁聊非空标题）
+    Core-->>VM: 新会话
+    VM->>VM: PostOptimisticUserMessage(newSessionId, 气泡) —— 立即
+    VM->>Core: sendMessage(ChatPromptInput.messageId = 同一 ID)
+    Note over UI: 工作区解析 / 落库 / 首帧快照回查期间，气泡已可见（骨架屏让位）
+    Core-->>VM: 快照包含同 ID 用户消息
+    VM->>VM: settledOptimisticIds → SettleOptimisticUserMessage（本地副本撤下，显示层零重复）
+```
+
+首页点发送时先建会话再发送；用户气泡由 ViewModel 本地乐观插入，不再等 core 落库（新建会话首条消息的等待包含建会话、工作区解析、落库与全量快照回查，此前这段时间界面只有一个「工作中」指示）。乐观气泡携带发送时即定的稳定消息 ID，core 落库沿用同一 ID，因此显示层按 ID 去重（同一 ID 只出现一次）与撤下都是确定性对账，不依赖正文比较；发送失败即撤下，错误反馈仍是现有 toast + 输入框上方错误条。已有会话的普通发送不在本机制内，仍只由 core 快照驱动。
+
 ### ArUI 工作台底栏试版
 
 工作模式底栏显示文件、终端和浏览器。终端沿对话列宽向上展开。文件按钮只开关左侧目录树；选中文件后，右侧容器才显示文件或 Diff。对话的本轮变更摘要携文件路径列表进入同一 Diff 面板。关闭右侧工具后，左侧目录树可继续使用。右侧容器可拖动左边界调整宽度，中央对话持续挂载。窄幅时目录树和工具从各自侧边滑出。`ArWorkspaceReducer` 分别保存资源管理器、工具及文件状态；浏览器导航、文件快照和终端记录的 Fake 假仓储实现已退役（dock 子域接口除名 + VM「实现中」空态）。

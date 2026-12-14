@@ -128,7 +128,7 @@ class KanbanToolsTest {
     private fun call(args: KanbanTools.KanbanToolArgs): String =
         runBlocking { tools.KanbanTool().execute(args) }
 
-    /** add 一条并返回其 id（默认 status=BACKLOG）。 */
+    /** add 一条并返回其 id（显式给 status=BACKLOG：add 状态必填，不再静默缺省）。 */
     private suspend fun add(
         title: String,
         summary: String = "One-line summary",
@@ -136,7 +136,9 @@ class KanbanToolsTest {
     ): String {
         val out = runBlocking {
             tools.KanbanTool().execute(
-                KanbanTools.KanbanToolArgs(operation = "add", title = title, summary = summary, detail = detail)
+                KanbanTools.KanbanToolArgs(
+                    operation = "add", title = title, summary = summary, detail = detail, status = "BACKLOG",
+                )
             )
         }
         return Json.parseToJsonElement(out).jsonObject["id"]!!.jsonPrimitive.content

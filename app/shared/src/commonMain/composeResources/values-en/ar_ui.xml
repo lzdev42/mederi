@@ -98,6 +98,13 @@
     <string name="ar_overview_mcp_item_summary">%1$d tools · %2$s</string>
     <string name="ar_overview_skills_title">Skills</string>
     <string name="ar_overview_skills_count">%1$d</string>
+    <string name="ar_skill_builtin_badge">Built-in</string>
+    <string name="ar_skill_enable">Enable skill</string>
+    <string name="ar_skill_disable">Disable skill</string>
+    <string name="ar_skill_install_title">Install skill</string>
+    <string name="ar_skill_install_hint">Download URL (zip)</string>
+    <string name="ar_skill_install_action">Install</string>
+    <string name="ar_skill_refresh">Refresh skills</string>
     <string name="ar_overview_raw_title">Raw messages &amp; audit</string>
 
     <string name="ar_composer_sandbox_full">Sandbox: Full access</string>
@@ -108,7 +115,6 @@
     <string name="ar_composer_approval_custom">Plan approval: %1$s</string>
     <string name="ar_composer_placeholder_assistant">Ask or discuss with Assistant… (Enter to send)</string>
     <string name="ar_composer_placeholder_work">Enter a message or next step… (Enter to send)</string>
-    <string name="ar_composer_reasoning">Reasoning: %1$s</string>
     <string name="ar_composer_attach_file">Attach file</string>
     <string name="ar_composer_attach_image">Attach image</string>
     <string name="ar_conversation_assistant_ready">Assistant · %1$s ready</string>
@@ -129,6 +135,7 @@
     <string name="ar_req_status_blocked">Blocked</string>
     <string name="ar_req_status_failed">Failed</string>
     <string name="ar_req_status_done">Done</string>
+    <string name="ar_req_status_none">No status</string>
 
     <string name="ar_task_drawer_eyebrow">REQUIREMENT / DETAILS</string>
     <string name="ar_task_drawer_timestamps">Created %1$s · Updated %2$s</string>
@@ -141,6 +148,12 @@
     <string name="ar_task_drawer_revision_history">Revision history</string>
     <string name="ar_task_drawer_revision_empty">No revisions yet</string>
     <string name="ar_task_drawer_revision_note">Revision note (required)</string>
+    <string name="ar_task_drawer_session_records">Linked sessions</string>
+    <string name="ar_task_drawer_session_record_active">Processing</string>
+    <string name="ar_task_drawer_session_record_processed">Handled tasks</string>
+    <string name="ar_task_drawer_session_record_maintained">Maintained info</string>
+    <string name="ar_task_drawer_session_record_deleted_suffix">(deleted)</string>
+    <string name="ar_task_drawer_session_records_empty">No linked session history yet</string>
     <string name="ar_task_drawer_save">Save changes</string>
     <string name="ar_task_drawer_review_title">Manual review</string>
     <string name="ar_task_drawer_review_rejected_reason">Rejection reason: %1$s</string>
@@ -190,6 +203,8 @@
     <string name="ar_popup_select_model">Select model</string>
     <string name="ar_popup_model_recommended">%1$s (Recommended)</string>
     <string name="ar_popup_reasoning_title">Reasoning level</string>
+    <string name="ar_popup_no_reasoning">This model has no reasoning levels</string>
+    <string name="ar_popup_model_reasoning_hint">Picking a level applies the model and reasoning together</string>
     <string name="ar_popup_requirement_eyebrow">REQUIREMENT / NEW</string>
     <string name="ar_popup_requirement_title">Create requirement item</string>
     <string name="ar_popup_requirement_title_hint">Title, e.g. Optimize cross-platform sync</string>

@@ -175,7 +175,6 @@ private class GuardStubRepository : ArRepository {
     override fun observeCompactionThresholdPercent(): Flow<Int> = flowOf(75)
     override fun observeMcpServers(): Flow<List<ArMcpItem>> = flowOf(emptyList())
     override fun observeSkills(): Flow<List<ArSkillItem>> = flowOf(emptyList())
-    override fun observeSkillsRoot(): Flow<String> = flowOf("")
 
     // 未使用成员：留显式失败，误调用立即暴露（而非静默伪造成功）。
     override suspend fun resolveQuestion(conversationId: String, questionId: String, answers: List<List<String>>) = unused<Unit>()
@@ -270,6 +269,9 @@ private class GuardStubRepository : ArRepository {
     override suspend fun compressHistory(conversationId: String) = unused<ArCompactionOutcome>()
     override suspend fun setMcpServerEnabled(name: String, enabled: Boolean) = unused<Unit>()
     override suspend fun uninstallSkill(name: String) = unused<Unit>()
+    override suspend fun setSkillEnabled(name: String, enabled: Boolean) = unused<Unit>()
+    override suspend fun installSkill(url: String) = unused<Unit>()
+    override fun refreshSkills() = Unit
     override suspend fun stopBackgroundTask(taskId: String) = unused<Unit>()
     override suspend fun getPlanAcceptanceReport(conversationId: String, planId: String) = unused<String>()
     override suspend fun getUsageStatistics() = unused<UsageStatistics>()

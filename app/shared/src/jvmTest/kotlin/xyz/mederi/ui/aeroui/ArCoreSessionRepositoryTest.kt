@@ -294,18 +294,14 @@ class ArCoreSessionRepositoryTest {
     }
 
     @Test
-    fun `observeSkills and observeSkillsRoot degrade to empty on fetch failure`() = runTest {
+    fun `observeSkills degrades to empty on fetch failure`() = runTest {
         val core = object : AiCore by MockAiCore(UnconfinedTestDispatcher(testScheduler)) {
             override suspend fun listSkills(): Result<List<SkillItem>> =
                 Result.failure(IllegalStateException("skills unavailable"))
-
-            override suspend fun getSkillsRoot(): Result<String> =
-                Result.failure(IllegalStateException("no root"))
         }
         val repository = ArCoreRepository(core, FakePreferences())
 
         assertTrue(repository.observeSkills().first().isEmpty())
-        assertEquals("", repository.observeSkillsRoot().first())
     }
 
     // ─────────────────────────── 组合入口 ───────────────────────────

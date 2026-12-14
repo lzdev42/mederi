@@ -311,9 +311,8 @@ interface AiCore {
     // Skill 管理契约（UI 薄触发，文件操作全在 core）
     // ==========================================
     suspend fun listSkills(): Result<List<SkillItem>> = Result.success(emptyList())
-    suspend fun getSkillsRoot(): Result<String> = Result.success("")
-    suspend fun setSkillsRoot(path: String): Result<Unit> = Result.success(Unit)
     suspend fun installSkill(url: String): Result<SkillItem> = Result.failure(IllegalStateException("skills 未启用"))
+    suspend fun setSkillEnabled(name: String, enabled: Boolean): Result<Unit> = Result.failure(IllegalStateException("skills 未启用"))
     suspend fun uninstallSkill(name: String): Result<Unit> = Result.success(Unit)
 
     // ==========================================

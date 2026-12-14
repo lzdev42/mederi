@@ -61,6 +61,12 @@ import mederi.app.shared.generated.resources.ar_task_drawer_eyebrow
 import mederi.app.shared.generated.resources.ar_task_drawer_revision_empty
 import mederi.app.shared.generated.resources.ar_task_drawer_revision_history
 import mederi.app.shared.generated.resources.ar_task_drawer_revision_note
+import mederi.app.shared.generated.resources.ar_task_drawer_session_record_active
+import mederi.app.shared.generated.resources.ar_task_drawer_session_record_deleted_suffix
+import mederi.app.shared.generated.resources.ar_task_drawer_session_record_maintained
+import mederi.app.shared.generated.resources.ar_task_drawer_session_record_processed
+import mederi.app.shared.generated.resources.ar_task_drawer_session_records
+import mederi.app.shared.generated.resources.ar_task_drawer_session_records_empty
 import mederi.app.shared.generated.resources.ar_task_drawer_reject
 import mederi.app.shared.generated.resources.ar_task_drawer_reject_confirm
 import mederi.app.shared.generated.resources.ar_task_drawer_reject_reason_hint
@@ -80,6 +86,7 @@ import org.jetbrains.compose.resources.stringResource
 import xyz.mederi.ui.aeroui.ArRequirementReport
 import xyz.mederi.ui.aeroui.ArRequirementItem
 import xyz.mederi.ui.aeroui.ArRequirementRevision
+import xyz.mederi.ui.aeroui.ArSessionItem
 import xyz.mederi.ui.aeroui.ArRequirementStatus
 import xyz.mederi.ui.aeroui.ArRequirementType
 import xyz.mederi.ui.aeroui.components.ArBadge
@@ -123,6 +130,8 @@ fun ArTaskDrawer(
     reviewSubmitting: Boolean = false,
     requirementPlans: List<ProjectPlanItem> = emptyList(),
     planReport: ArRequirementPlanReportUi? = null,
+    /** 当前项目的工作会话流（id → RUNNING/非 RUNNING + 存在性）；「正在处理」由此实时派生，不落库。 */
+    sessions: List<ArSessionItem> = emptyList(),
     onApproveRequirement: ((String) -> Unit)? = null,
     onRejectRequirement: ((String, String) -> Unit)? = null,
     onLoadRequirementPlans: ((String) -> Unit)? = null,
@@ -540,6 +549,98 @@ fun ArTaskDrawer(
                     HorizontalDivider(thickness = ArDimens.BorderThin, color = colors.borderSubtle)
                     Spacer(modifier = Modifier.height(14.dp))
 
+                    // 关联会话：系统自动积累的处理痕迹（只读、只增不减），无删除/编辑入口。
+                    // 明细经 getRequirementDetail 拉取；概要流不带 sessionRecords，未加载时保持诚实空态。
+                    val sessionRecords = detailItem?.sessionRecords ?: req.sessionRecords
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = stringResource(Res.string.ar_task_drawer_session_records),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.textMuted,
+                            letterSpacing = 0.5.sp,
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        // 图例与条目共用 ArSessionRecordRole.palette(colors)，避免标注色与实际着色漂移
+                        ArSessionRecordRole.values().forEach { role ->
+                            Row(
+                                modifier = Modifier.padding(end = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .background(role.palette(colors).marker, RoundedCornerShape(50))
+                                )
+                                Text(
+                                    text = role.label(),
+                                    fontSize = 9.sp,
+                                    color = colors.textMuted,
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    if (sessionRecords.isEmpty()) {
+                        Text(
+                            text = stringResource(Res.string.ar_task_drawer_session_records_empty),
+                            fontSize = 10.5.sp,
+                            color = colors.textMuted,
+                        )
+                    } else {
+                        val runningIds = runningSessionIds(sessions)
+                        val existingIds = existingSessionIds(sessions)
+                        val deletedSuffix = stringResource(Res.string.ar_task_drawer_session_record_deleted_suffix)
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            sortedSessionRecords(sessionRecords).forEach { record ->
+                                val role = deriveSessionRecordRole(
+                                    record = record,
+                                    running = runningIds.contains(record.sessionId),
+                                )
+                                val palette = role.palette(colors)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(ArDimens.RadiusSm))
+                                        .background(palette.background)
+                                        .border(
+                                            ArDimens.BorderThin,
+                                            palette.marker.copy(alpha = 0.35f),
+                                            RoundedCornerShape(ArDimens.RadiusSm),
+                                        )
+                                        .padding(horizontal = 9.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .background(palette.marker, RoundedCornerShape(50))
+                                    )
+                                    Text(
+                                        // 会话查无则标题快照后缀「(已删除)」；持久化角色仍按原痕迹显示
+                                        text = sessionRecordTitle(
+                                            record = record,
+                                            sessionExists = existingIds.contains(record.sessionId),
+                                            deletedSuffix = deletedSuffix,
+                                        ),
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = colors.textPrimary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.testTag("ar-task-session-record-${record.sessionId}"),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+                    HorizontalDivider(thickness = ArDimens.BorderThin, color = colors.borderSubtle)
+                    Spacer(modifier = Modifier.height(14.dp))
+
                     // 关联计划：真值由卡 ↔ 计划桥按 kanbanCardId 过滤（含归档/作废，不隐藏）
                     Text(
                         text = stringResource(Res.string.ar_task_drawer_linked_plans),
@@ -839,6 +940,14 @@ fun ArTaskDrawer(
     }
 }
 
+/** 关联会话图例用项目既有双语资源，不在 UI 里硬编码角色文案。 */
+@Composable
+private fun ArSessionRecordRole.label(): String = when (this) {
+    ArSessionRecordRole.ACTIVE -> stringResource(Res.string.ar_task_drawer_session_record_active)
+    ArSessionRecordRole.PROCESSED_TASK -> stringResource(Res.string.ar_task_drawer_session_record_processed)
+    ArSessionRecordRole.MAINTAINED_INFO -> stringResource(Res.string.ar_task_drawer_session_record_maintained)
+}
+
 /** 计划状态用项目既有双语资源，不在 UI 里硬编码 core 枚举文案。 */
 @Composable
 private fun planStatusLabel(status: String): String = when (status.uppercase()) {
@@ -859,4 +968,5 @@ private val ArRequirementStatus.color: Color
         ArRequirementStatus.BLOCKED -> Color(0xFFEF5350)
         ArRequirementStatus.FAILED -> Color(0xFFAB47BC)
         ArRequirementStatus.DONE -> Color(0xFF66BB6A)
+        ArRequirementStatus.NONE -> Color(0xFF8B95A8)
     }

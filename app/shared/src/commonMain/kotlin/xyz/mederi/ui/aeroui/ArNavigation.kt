@@ -90,7 +90,7 @@ enum class ArRequirementType(val label: String) {
 }
 
 /**
- * 需求看板状态枚举（展示顺序即泳道顺序）
+ * 需求看板状态枚举（七值，含与 core 对齐的 NONE；泳道归列由 ArBoardColumn 单独映射）
  */
 enum class ArRequirementStatus(val label: String) {
     BACKLOG("待处理"),
@@ -98,7 +98,8 @@ enum class ArRequirementStatus(val label: String) {
     IN_REVIEW("待验证"),
     BLOCKED("受阻"),
     FAILED("失败"),
-    DONE("已完成")
+    DONE("已完成"),
+    NONE("无状态"),
 }
 
 /**
@@ -321,6 +322,8 @@ data class ArRequirementItem(
     val review: ArRequirementReview? = null,
     /** 卡片汇报（append-only）；观察流概要不带汇报，仅 getRequirementDetail 返回全量。 */
     val reports: List<ArRequirementReport> = emptyList(),
+    /** 会话处理痕迹（按 sessionId 合并）；观察流概要不带痕迹，仅 getRequirementDetail 返回全量。 */
+    val sessionRecords: List<ArRequirementSessionRecord> = emptyList(),
 )
 
 /** 人工验收投影：[status] 用 core 原值 APPROVED / REJECTED，未知值由 UI 按未审批处理。 */
@@ -339,6 +342,15 @@ data class ArRequirementReport(
     val content: String,
     val createdAt: String,
     val sessionId: String? = null,
+)
+
+/** 会话处理痕迹条目：[roles] 为 core `SessionRole` 枚举名列表（MAINTAINED_INFO / PROCESSED_TASK）。 */
+@Immutable
+data class ArRequirementSessionRecord(
+    val sessionId: String,
+    val title: String,
+    val roles: List<String>,
+    val updatedAt: Long,
 )
 
 /**
@@ -457,7 +469,11 @@ data class ArMcpItem(
 @Immutable
 data class ArSkillItem(
     val name: String,
-    val desc: String
+    val desc: String,
+    /** 禁用项仍在列表展示（可恢复），仅样式弱化；提示词目录按 false 过滤。 */
+    val enabled: Boolean = true,
+    /** 官方同步安装的技能：禁止卸载，仅可禁用。 */
+    val builtin: Boolean = false,
 )
 
 /**
@@ -511,6 +527,8 @@ data class ArMessageItem(
     val id: String,
     val isUser: Boolean,
     val authorName: String,
+    /** 供应商显示名（来自 ChatMessage.providerName）；空 = 旧历史未记录，footer 只显示模型名 */
+    val providerName: String = "",
     val content: String,
     val timestamp: String = "10:24",
     val isTimelineEvent: Boolean = false,

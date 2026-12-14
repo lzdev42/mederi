@@ -20,16 +20,25 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -40,12 +49,15 @@ import compose.icons.feathericons.Check
 import compose.icons.feathericons.ChevronRight
 import compose.icons.feathericons.File
 import compose.icons.feathericons.Minimize2
+import compose.icons.feathericons.Plus
+import compose.icons.feathericons.RefreshCw
 import compose.icons.feathericons.Play
 import compose.icons.feathericons.Settings
 import compose.icons.feathericons.Square
 import compose.icons.feathericons.Trash2
 import compose.icons.feathericons.X
 import mederi.app.shared.generated.resources.Res
+import mederi.app.shared.generated.resources.ar_common_cancel
 import mederi.app.shared.generated.resources.ar_overview_auto_compact_threshold
 import mederi.app.shared.generated.resources.ar_overview_bg_tasks_count
 import mederi.app.shared.generated.resources.ar_overview_bg_tasks_title
@@ -72,6 +84,13 @@ import mederi.app.shared.generated.resources.ar_overview_usage_summary
 import mederi.app.shared.generated.resources.ar_overview_usage_title
 import mederi.app.shared.generated.resources.ar_project_documents_count
 import mederi.app.shared.generated.resources.ar_project_requirements_count
+import mederi.app.shared.generated.resources.ar_skill_builtin_badge
+import mederi.app.shared.generated.resources.ar_skill_disable
+import mederi.app.shared.generated.resources.ar_skill_enable
+import mederi.app.shared.generated.resources.ar_skill_install_action
+import mederi.app.shared.generated.resources.ar_skill_install_hint
+import mederi.app.shared.generated.resources.ar_skill_install_title
+import mederi.app.shared.generated.resources.ar_skill_refresh
 import org.jetbrains.compose.resources.stringResource
 import xyz.mederi.ui.aeroui.ArAgentJob
 import xyz.mederi.ui.aeroui.ArAgentStatus
@@ -114,7 +133,6 @@ fun ArSessionOverviewPane(
     todos: List<ArTodoItem>,
     mcps: List<ArMcpItem>,
     skills: List<ArSkillItem>,
-    skillsRoot: String,
     rawMessages: List<ArRawMessageItem>,
     expandedRawSeqs: Set<Int>,
     onToggleRow: (String) -> Unit,
@@ -137,8 +155,13 @@ fun ArSessionOverviewPane(
     onOpenReport: (ArPlanOverviewItem) -> Unit = {},
     onOpenAgentJob: (String) -> Unit = {},
     onConfigureSubagents: () -> Unit = {},
+    /** 技能管理：启停按名称而非列表序号，避免刷新后错位；默认空实现兼容既有调用。 */
+    onSetSkillEnabled: (String, Boolean) -> Unit = { _, _ -> },
+    onInstallSkill: (String) -> Unit = {},
+    onRefreshSkills: () -> Unit = {},
 ) {
     val colors = LocalArColors.current
+    var showInstallDialog by remember { mutableStateOf(false) }
 
     // -1 = 缺数据占位：不把未到达的 token 统计伪装成 "0k / 0%"，统一渲染 "-"
     val hasTokenData = usedTokens >= 0 && maxTokens > 0
@@ -569,29 +592,74 @@ fun ArSessionOverviewPane(
                     }
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = skillsRoot,
-                            fontSize = 9.5.sp,
-                            color = colors.textMuted,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(colors.bgSubtle)
-                                .padding(4.dp)
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ArIconButton(
+                                icon = FeatherIcons.Plus,
+                                onClick = { showInstallDialog = true },
+                                modifier = Modifier.testTag("ar_skill_install"),
+                                contentDescription = stringResource(Res.string.ar_skill_install_title),
+                                size = 20.dp,
+                            )
+                            ArIconButton(
+                                icon = FeatherIcons.RefreshCw,
+                                onClick = onRefreshSkills,
+                                modifier = Modifier.testTag("ar_skill_refresh"),
+                                contentDescription = stringResource(Res.string.ar_skill_refresh),
+                                size = 20.dp,
+                            )
+                        }
                         skills.forEachIndexed { idx, sk ->
+                            val toggleDescription = stringResource(
+                                if (sk.enabled) Res.string.ar_skill_disable else Res.string.ar_skill_enable,
+                            )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(text = sk.name, fontSize = 11.sp, color = colors.textPrimary)
+                                    Text(
+                                        text = sk.name,
+                                        fontSize = 11.sp,
+                                        color = if (sk.enabled) colors.textPrimary else colors.textMuted,
+                                    )
                                     Text(text = sk.desc, fontSize = 9.5.sp, color = colors.textMuted)
                                 }
-                                ArIconButton(
-                                    icon = FeatherIcons.Trash2,
-                                    onClick = { onRemoveSkill(idx) },
-                                    size = 20.dp
+                                if (sk.builtin) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(colors.bgSubtle)
+                                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                                    ) {
+                                        Text(
+                                            text = stringResource(Res.string.ar_skill_builtin_badge),
+                                            fontSize = 8.sp,
+                                            color = colors.textSecondary,
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                }
+                                ArSwitch(
+                                    checked = sk.enabled,
+                                    onCheckedChange = { onSetSkillEnabled(sk.name, it) },
+                                    modifier = Modifier
+                                        .testTag("ar_skill_toggle_${sk.name}")
+                                        .semantics {
+                                            contentDescription = toggleDescription
+                                        },
                                 )
+                                if (!sk.builtin) {
+                                    ArIconButton(
+                                        icon = FeatherIcons.Trash2,
+                                        onClick = { onRemoveSkill(idx) },
+                                        modifier = Modifier.testTag("ar_skill_remove_${sk.name}"),
+                                        size = 20.dp,
+                                    )
+                                }
                             }
                         }
                     }
@@ -660,5 +728,53 @@ fun ArSessionOverviewPane(
             }
         }
         }
+        if (showInstallDialog) {
+            ArSkillInstallDialog(
+                onDismiss = { showInstallDialog = false },
+                onConfirm = { url ->
+                    onInstallSkill(url)
+                    showInstallDialog = false
+                },
+            )
+        }
     }
+}
+
+/** 技能安装：URL 由用户逐字输入，trim 后交给仓储；空白 URL 不提交也不关闭弹窗。 */
+@Composable
+private fun ArSkillInstallDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var url by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(text = stringResource(Res.string.ar_skill_install_title)) },
+        text = {
+            OutlinedTextField(
+                value = url,
+                onValueChange = { url = it },
+                placeholder = { Text(text = stringResource(Res.string.ar_skill_install_hint)) },
+                singleLine = true,
+                modifier = Modifier.testTag("ar_skill_install_url"),
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val trimmed = url.trim()
+                    if (trimmed.isBlank()) return@TextButton
+                    onConfirm(trimmed)
+                },
+                modifier = Modifier.testTag("ar_skill_install_confirm"),
+            ) {
+                Text(text = stringResource(Res.string.ar_skill_install_action))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = stringResource(Res.string.ar_common_cancel))
+            }
+        },
+    )
 }

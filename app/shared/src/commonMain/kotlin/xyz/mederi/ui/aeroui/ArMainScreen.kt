@@ -36,7 +36,6 @@ import mederi.app.shared.generated.resources.ar_session_rename
 import mederi.app.shared.generated.resources.ar_workspace_rename
 import org.jetbrains.compose.resources.stringResource
 import xyz.mederi.core.contract.models.SubagentGlobalSettings
-import xyz.mederi.core.contract.models.ReasoningMenu
 import xyz.mederi.isMacPlatform
 import xyz.mederi.ui.aeroui.board.ArBoardView
 import xyz.mederi.ui.aeroui.board.ArDocCreateModal
@@ -51,7 +50,6 @@ import xyz.mederi.ui.aeroui.settings.ArSessionAgentSettingsDialog
 import xyz.mederi.ui.aeroui.components.ArConversationDiagnosticDialog
 import xyz.mederi.ui.aeroui.components.ArPlanDocumentDialog
 import xyz.mederi.ui.aeroui.components.ArPlanDetailDialog
-import xyz.mederi.ui.aeroui.components.ArReasoningOptionKeys
 import xyz.mederi.ui.aeroui.components.ArWorkspaceModal
 import xyz.mederi.ui.aeroui.components.arSessionDisplayTitle
 import xyz.mederi.ui.aeroui.data.AppStateArPreferencesSource
@@ -59,6 +57,7 @@ import xyz.mederi.ui.aeroui.data.ArCoreRepository
 import xyz.mederi.ui.aeroui.data.AppStateArRemoteHost
 import xyz.mederi.ui.aeroui.home.ArHomeScreen
 import xyz.mederi.ui.aeroui.mvi.ArWorkspaceEffect
+import xyz.mederi.ui.aeroui.mvi.resolveArReasoningMenus
 import xyz.mederi.ui.aeroui.mvi.ArWorkspaceIntent
 import xyz.mederi.ui.aeroui.settings.ArSettingsScreen
 import xyz.mederi.ui.aeroui.settings.ArSettingsTab
@@ -176,15 +175,9 @@ private fun ArMainScreenContent(
             it.id == uiState.currentModel || it.providerModelId == uiState.currentModel || it.name == uiState.currentModel
         }
     }
-    val reasoningOptions = remember(selectedProvider, selectedModelOption) {
-        if (selectedModelOption == null) ArReasoningOptionKeys
-        else {
-            val providerLevels = selectedProvider?.reasoningLevels.orEmpty().ifEmpty {
-                selectedModelOption.reasoningLevels.associateWith { it.lowercase() }
-            }
-            ReasoningMenu.derive(providerLevels, selectedModelOption.reasoningLevels)
-                .ifEmpty { ArReasoningOptionKeys }
-        }
+    // 全部启用模型的推理档位菜单（合并选择器右列数据源；与发送侧 resolveReasoningForModel 同口径）
+    val reasoningMenus = remember(uiState.settingsData.providers) {
+        resolveArReasoningMenus(uiState.settingsData.providers)
     }
     val activeApiKeys = selectedProvider?.apiKeys.orEmpty()
     val missingToolsCount = remember(uiState.runtimeTools) {
@@ -312,11 +305,8 @@ private fun ArMainScreenContent(
                                 onSelectApproval = { approval ->
                                     viewModel.processIntent(ArWorkspaceIntent.ChangePlanApproval(approval))
                                 },
-                                onSelectModel = { model ->
-                                    viewModel.processIntent(ArWorkspaceIntent.ChangeModel(model))
-                                },
-                                onSelectReasoning = { reasoning ->
-                                    viewModel.processIntent(ArWorkspaceIntent.ChangeReasoning(reasoning))
+                                onConfirmModelReasoning = { model, reasoning ->
+                                    viewModel.processIntent(ArWorkspaceIntent.ChangeModelAndReasoning(model, reasoning))
                                 },
                                 draftText = uiState.homeDraft,
                                 onPersistHomeDraft = {
@@ -324,7 +314,7 @@ private fun ArMainScreenContent(
                                 },
                                 models = enabledModels,
                                 providerNames = providerNames,
-                                reasoningOptions = reasoningOptions,
+                                reasoningMenus = reasoningMenus,
                                 apiKeys = activeApiKeys,
                                 currentApiKeyId = uiState.currentApiKeyId,
                                 currentApiKeyLabel = uiState.currentApiKey,
@@ -394,7 +384,6 @@ private fun ArMainScreenContent(
                                 todos = uiState.todos,
                                 mcps = uiState.mcps,
                                 skills = uiState.skills,
-                                skillsRoot = uiState.skillsRoot,
                                 rawMessages = uiState.rawMessages,
                                 expandedRawSeqs = uiState.expandedRawSeqs,
                                 // ST1R：composer 草稿种子只取当前会话草稿（不再经 composerDraft 兜底 homeDraft，防跨域串草稿）
@@ -402,7 +391,7 @@ private fun ArMainScreenContent(
                                 onActiveDraft = { activeComposerDraft.value = it },
                                 models = enabledModels,
                                 providerNames = providerNames,
-                                reasoningOptions = reasoningOptions,
+                                reasoningMenus = reasoningMenus,
                                 apiKeys = activeApiKeys,
                                 currentApiKeyId = uiState.currentApiKeyId,
                                 currentApiKeyLabel = uiState.currentApiKey,
@@ -468,6 +457,8 @@ private fun ArMainScreenContent(
                     uiState.activeRequirementPlansForId == uiState.activeRequirementDrawer?.id
                 }.orEmpty(),
                 planReport = uiState.activeRequirementPlanReport,
+                 // 当前项目工作会话流：抽屉内「正在处理」由 RUNNING 实时派生，不落库
+                 sessions = uiState.sessions,
                 onApproveRequirement = { id ->
                     viewModel.processIntent(ArWorkspaceIntent.ApproveRequirement(id))
                 },

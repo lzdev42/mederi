@@ -7,7 +7,8 @@ import xyz.mederi.skills.domain.SkillInfo
  *
  * 职责边界：
  * - 扫描 / 发现：包装 Koog `discoverSkills()`（扫描根目录下的 SKILL.md，自动发现即安装）
- * - 根目录配置：skill 根目录持久化在 settings 表（key=`skills.root`，默认 `~/.mederi/skills`）
+ * - 根目录：固定 = 当前软件工作目录下的 `skills/`（settings `app.workingDirectory` 是唯一真理源，
+ *   切目录立即跟随）。不再提供自定义根目录（过期功能已移除，UI 也没有该入口）
  * - 安装：下载 zip 包 → 解压 → 移入根目录（Koog 下次扫描自动发现）
  * - 卸载：删除 skill 所在目录
  *
@@ -16,14 +17,16 @@ import xyz.mederi.skills.domain.SkillInfo
  */
 interface SkillManager {
 
-    /** 扫描根目录，返回全部已发现 skill（name + description 等摘要）。 */
-    suspend fun list(): List<SkillInfo>
+    /**
+     * 扫描根目录，返回已发现 skill（name + description 等摘要，附 enabled/builtin 标记）。
+     *
+     * 默认返回全部（含禁用项），供 UI 管理/恢复；[onlyEnabled] = true 供提示词目录与
+     * load_skill 发现通道使用，只返回启用项。
+     */
+    suspend fun list(onlyEnabled: Boolean = false): List<SkillInfo>
 
-    /** 当前 skill 根目录路径。 */
-    suspend fun getRootDirectory(): String
-
-    /** 设置 skill 根目录（持久化），并确保目录存在。 */
-    suspend fun setRootDirectory(path: String)
+    /** 设备级启用/禁用：写 settings，全工作目录统一生效（不是每个 skills 目录一份）。 */
+    suspend fun setEnabled(name: String, enabled: Boolean)
 
     /**
      * 安装 skill：从 [url] 下载 zip 包 → 解压 → 移入根目录。

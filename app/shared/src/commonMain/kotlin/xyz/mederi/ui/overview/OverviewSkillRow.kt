@@ -16,7 +16,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -28,24 +27,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.Box
-import compose.icons.feathericons.Folder
 import compose.icons.feathericons.Plus
 import compose.icons.feathericons.RefreshCw
 import compose.icons.feathericons.Trash2
-import kotlinx.coroutines.launch
 import mederi.app.shared.generated.resources.Res
-import mederi.app.shared.generated.resources.pick_directory_title
 import mederi.app.shared.generated.resources.skill_empty
 import mederi.app.shared.generated.resources.skill_empty_hint
 import mederi.app.shared.generated.resources.skill_install
 import mederi.app.shared.generated.resources.skill_refresh
-import mederi.app.shared.generated.resources.skill_root_dir
-import mederi.app.shared.generated.resources.skill_set_root_desc
 import mederi.app.shared.generated.resources.skill_title
 import mederi.app.shared.generated.resources.skill_uninstall
 import org.jetbrains.compose.resources.stringResource
 import xyz.mederi.core.contract.models.SkillItem
-import xyz.mederi.isDesktopPlatform
 import xyz.mederi.theme.LocalMederiColors
 import xyz.mederi.theme.MederiColors
 import xyz.mederi.theme.MederiRadius
@@ -53,20 +46,18 @@ import xyz.mederi.theme.MederiSpacing
 import xyz.mederi.ui.WorkspaceViewModel
 import xyz.mederi.ui.appstate.SkillStore
 import xyz.mederi.ui.components.InstallSkillDialog
-import xyz.mederi.ui.components.SetSkillRootDialog
 import xyz.mederi.ui.components.UninstallSkillConfirmDialog
 import xyz.mederi.ui.components.atoms.MederiCompatBadge
-import xyz.mederi.util.pickDirectory
 
 /**
  * 概览浮动窗 Skill 行。
  *
  * 折叠态摘要：已安装 Skill 数量（textSecondary 12sp）。
  *
- * 展开态：操作栏（设根目录 + 刷新 + 安装）+ 根目录显示条（非空时可点击重选）+ 每个 Skill
- * 一行（名称 + 兼容徽标 + 描述 + 卸载按钮）；列表为空时显示空态文案。
+ * 展开态：操作栏（刷新 + 安装）+ 每个 Skill 一行（名称 + 兼容徽标 + 描述 + 卸载按钮）；
+ * 列表为空时显示空态文案。根目录固定归属软件工作目录，不再显示/设置。
  *
- * 复用 [InstallSkillDialog] / [SetSkillRootDialog] / [UninstallSkillConfirmDialog]，不重复实现弹窗。
+ * 复用 [InstallSkillDialog] / [UninstallSkillConfirmDialog]，不重复实现弹窗。
  */
 @Composable
 fun OverviewSkillRow(
@@ -79,27 +70,10 @@ fun OverviewSkillRow(
     val skillStore = viewModel.skillStore
     val skills by skillStore.skills.collectAsState()
     val isRefreshing by skillStore.isRefreshing.collectAsState()
-    val skillsRoot by skillStore.skillsRoot.collectAsState()
     val isOperating by skillStore.isOperating.collectAsState()
 
     var isAddDialogOpen by remember { mutableStateOf(false) }
-    var isRootDialogOpen by remember { mutableStateOf(false) }
     var uninstallTarget by remember { mutableStateOf<SkillItem?>(null) }
-
-    val scope = rememberCoroutineScope()
-    // 原生目录选择器标题在组合上下文预取（scope.launch 不是 @Composable，不能在此调用 stringResource）
-    val pickDirectoryTitle = stringResource(Res.string.pick_directory_title)
-
-    fun onSelectDirectory() {
-        if (isDesktopPlatform) {
-            scope.launch {
-                val picked = pickDirectory(pickDirectoryTitle)
-                if (!picked.isNullOrBlank()) skillStore.setRootDirectory(picked)
-            }
-        } else {
-            isRootDialogOpen = true
-        }
-    }
 
     OverviewAccordionRow(
         icon = FeatherIcons.Box,
@@ -120,26 +94,12 @@ fun OverviewSkillRow(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(MederiSpacing.SM),
         ) {
-            // 操作栏：设根目录 + 刷新 + 安装
+            // 操作栏：刷新 + 安装
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(MederiSpacing.Tight),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(22.dp)
-                        .clip(RoundedCornerShape(MederiRadius.Square))
-                        .clickable { onSelectDirectory() },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = FeatherIcons.Folder,
-                        contentDescription = stringResource(Res.string.skill_set_root_desc),
-                        tint = colors.textMuted,
-                        modifier = Modifier.size(12.dp),
-                    )
-                }
                 Box(
                     modifier = Modifier
                         .size(22.dp)
@@ -166,34 +126,6 @@ fun OverviewSkillRow(
                         contentDescription = stringResource(Res.string.skill_install),
                         tint = colors.textMuted,
                         modifier = Modifier.size(12.dp),
-                    )
-                }
-            }
-
-            // 根目录显示条：整条可点击重新选择
-            if (skillsRoot.isNotBlank()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(MederiRadius.Control))
-                        .clickable { onSelectDirectory() }
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        imageVector = FeatherIcons.Folder,
-                        contentDescription = null,
-                        tint = colors.textMuted,
-                        modifier = Modifier.size(10.dp),
-                    )
-                    Text(
-                        text = stringResource(Res.string.skill_root_dir, skillsRoot),
-                        color = colors.textMuted,
-                        fontSize = 10.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
                     )
                 }
             }
@@ -243,16 +175,6 @@ fun OverviewSkillRow(
         InstallSkillDialog(
             onDismiss = { isAddDialogOpen = false },
             onConfirm = { url -> skillStore.install(url) },
-            colors = colors,
-        )
-    }
-
-    // 设置根目录弹窗
-    if (isRootDialogOpen) {
-        SetSkillRootDialog(
-            initialPath = skillsRoot,
-            onDismiss = { isRootDialogOpen = false },
-            onConfirm = { path -> skillStore.setRootDirectory(path) },
             colors = colors,
         )
     }

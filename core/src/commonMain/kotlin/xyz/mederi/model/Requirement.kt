@@ -28,6 +28,8 @@ enum class RequirementStatus(val label: String) {
     BLOCKED("受阻"),
     FAILED("失败"),
     DONE("已完成"),
+    /** 无状态：尚未归类；尾部追加，存量 payload 按枚举名解码零迁移。 */
+    NONE("无状态"),
 }
 
 /**
@@ -57,6 +59,36 @@ data class RequirementReportEntry(
 )
 
 /**
+ * 会话对卡片的操作角色（会话痕迹模型）。
+ *
+ * - [MAINTAINED_INFO] 维护过信息：改卡片内容（新建/更新 title/summary/detail/type 等）。
+ * - [PROCESSED_TASK] 处理过任务：推进状态 / 留下汇报 / 认领计划——认领挂点属后续计划，
+ *   此处只落枚举，不落运行时语义。
+ *
+ * 「正在处理」是运行态派生，不持久化。序列化按枚举名落库。
+ */
+@Serializable
+enum class SessionRole {
+    MAINTAINED_INFO,
+    PROCESSED_TASK,
+}
+
+/**
+ * 某会话对卡片的处理痕迹：按 sessionId 唯一，角色取并集而非重复堆行（append-only 语义）。
+ *
+ * [title] 是写入时从 SessionStore 取的会话标题快照；无 store / 会话查不到时退化为 sessionId。
+ * [roles] 用枚举名序列化；[updatedAt] 为该会话最近一次操作的 epoch 毫秒时间，
+ * 再次操作只刷新快照与时间、不丢旧角色。
+ */
+@Serializable
+data class RequirementSessionRecord(
+    val sessionId: String,
+    val title: String,
+    val roles: Set<SessionRole>,
+    val updatedAt: Long,
+)
+
+/**
  * 需求看板条目（需求 / 缺陷）。
  *
  * 项目级（键控 [projectId]），非会话级。存储即真相：data.db `requirements` 表
@@ -82,6 +114,8 @@ data class Requirement(
     val review: RequirementReview? = null,
     /** 卡片汇报（append-only）；旧 payload 无 reports 键时解码为空列表。 */
     val reports: List<RequirementReportEntry> = emptyList(),
+    /** 会话处理痕迹（按 sessionId 合并）；旧 payload 无 sessionRecords 键时解码为空列表。 */
+    val sessionRecords: List<RequirementSessionRecord> = emptyList(),
 )
 
 /**

@@ -226,4 +226,28 @@ class PromptCompositionTest {
         assertFalse(prompt.contains("# Coding Principles"))
         assertFalse(prompt.contains("checkCommand"))
     }
+
+    @Test
+    fun mainSkeletonCarriesKanbanLifecycleGlue() {
+        AgentMode.entries.forEach { mode ->
+            val main = SystemPrompts.build(mode).replace(Regex("\\s+"), " ")
+            assertTrue(
+                main.contains("check the kanban for an existing card before discussing"),
+                "每次讨论/实现前先查有没有相关卡"
+            )
+            assertTrue(
+                main.contains("record the requirement on the kanban") &&
+                    main.contains("create a card for something new, or update the existing card"),
+                "讨论收敛后新建或更新卡"
+            )
+            assertTrue(
+                main.contains("Keep the card current as work progresses"),
+                "随进展及时维护卡（状态/验收回写）"
+            )
+            assertTrue(
+                main.contains("a report appended after direct changes made without a plan"),
+                "无计划直接改动后留 report"
+            )
+        }
+    }
 }

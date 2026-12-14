@@ -39,7 +39,7 @@ import xyz.mederi.core.contract.models.ToolCallUi
 import xyz.mederi.core.mock.MockAiCore
 import xyz.mederi.ui.aeroui.components.ArAccordionRow
 import xyz.mederi.ui.aeroui.components.ArMessageStreamList
-import xyz.mederi.ui.aeroui.components.ArModelDropdownPopup
+import xyz.mederi.ui.aeroui.components.ArModelReasoningPicker
 import xyz.mederi.ui.aeroui.components.ArTimelineToolRow
 import xyz.mederi.ui.aeroui.data.ArAppPreferencesSource
 import xyz.mederi.ui.aeroui.data.ArCoreRepository
@@ -66,7 +66,7 @@ import kotlin.test.assertTrue
  * - ac-f5-hydrate-cross-provider：SelectSession hydrate 忽略跨供应商落库 key，回落模型供应商默认 key；
  * - ac-f3-instant-jump：ArMessageStreamList 首开瞬跳流尾（t=0 已到尾），后续追加走 animate；
  * - ac-f4-borderless：过程行 borderless 渲染（左缘像素 = 窗口背景），对照卡保留边框（计数）；
- * - ac-f6-grouped：ArModelDropdownPopup 按供应商分组渲染（组头计数），无假数据 fallback。
+ * - ac-f6-grouped：ArModelReasoningPicker 左列按供应商分组渲染（组头计数），无假数据 fallback。
  */
 @OptIn(ExperimentalTestApi::class)
 class ArOverviewAndModelFixesTest {
@@ -393,10 +393,12 @@ class ArOverviewAndModelFixesTest {
                 setContent {
                     ArTheme(ArThemeMode.DARK) {
                         Box {
-                            ArModelDropdownPopup(
+                            ArModelReasoningPicker(
                                 isOpen = true,
                                 currentModel = "alpha-1",
-                                onSelectModel = {},
+                                currentReasoning = "",
+                                reasoningMenus = emptyMap(),
+                                onConfirm = { _, _ -> },
                                 onClose = {},
                                 models = models,
                             )

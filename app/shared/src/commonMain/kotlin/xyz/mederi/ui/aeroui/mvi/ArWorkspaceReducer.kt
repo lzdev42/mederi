@@ -42,11 +42,16 @@ object ArWorkspaceReducer {
                 if (key.conversationId != state.currentSession?.id || state.run.isRunning || state.rollbackDraft != null) {
                     state
                 } else {
-                    val target = state.timeline.firstNotNullOfOrNull { row ->
-                        (row as? ArTimelineItem.Message)?.message?.takeIf {
-                            it.id == key.requestId && it.isUser && it.content.isNotBlank()
+                    // 回滚目标只认 core 快照里的消息：乐观气泡尚未落库，指向它只能得到一次必然失败的请求
+                    val target = state.sessionTimeline
+                        ?.takeIf { it.sessionId == key.conversationId }
+                        ?.items
+                        .orEmpty()
+                        .firstNotNullOfOrNull { row ->
+                            (row as? ArTimelineItem.Message)?.message?.takeIf {
+                                it.id == key.requestId && it.isUser && it.content.isNotBlank()
+                            }
                         }
-                    }
                     if (target == null) state else state.copy(
                         rollbackDrafts = state.rollbackDrafts + (key.conversationId to ArRollbackDraft(target.id, target.content)),
                     )
@@ -83,6 +88,22 @@ object ArWorkspaceReducer {
                 if (state.openDiagnostic == intent.key) state.copy(openDiagnostic = null) else state
             is ArWorkspaceIntent.ResumeStarted -> state.copy(resuming = state.resuming + intent.key)
             is ArWorkspaceIntent.ResumeFinished -> state.copy(resuming = state.resuming - intent.key)
+            is ArWorkspaceIntent.PostOptimisticUserMessage -> {
+                val sessionMessages = state.optimisticUserMessages[intent.sessionId].orEmpty()
+                    .filterNot { it.id == intent.message.id } + intent.message
+                state.copy(optimisticUserMessages = state.optimisticUserMessages + (intent.sessionId to sessionMessages))
+            }
+            is ArWorkspaceIntent.SettleOptimisticUserMessage -> {
+                val remaining = state.optimisticUserMessages[intent.sessionId].orEmpty()
+                    .filterNot { it.id == intent.messageId }
+                state.copy(
+                    optimisticUserMessages = if (remaining.isEmpty()) {
+                        state.optimisticUserMessages - intent.sessionId
+                    } else {
+                        state.optimisticUserMessages + (intent.sessionId to remaining)
+                    },
+                )
+            }
             is ArWorkspaceIntent.DockReceived -> {
                 if (intent.workspaceId != state.currentWorkspace.id) state else
                     state.updateDock { copy(snapshot = intent.snapshot) }
@@ -354,25 +375,12 @@ object ArWorkspaceReducer {
                 )
             }
             is ArWorkspaceIntent.ChangeModel -> {
-                // 切模型联动 API Key（与 hydrate / uiState 聚合共用 resolveArApiKeySelection 口径）：
-                // 当前 key 归属新模型供应商则保留；否则 per-provider 记忆 → 供应商默认 key（不写记忆）
-                val keyId = resolveArApiKeySelection(
-                    modelIdOrName = intent.model,
-                    providers = state.settingsData.providers,
-                    remembered = state.selectedApiKeyIds,
-                    persistedKey = state.currentApiKeyId,
-                )
-                if (keyId == state.currentApiKeyId) {
-                    state.copy(currentModel = intent.model)
-                } else {
-                    state.copy(
-                        currentModel = intent.model,
-                        currentApiKeyId = keyId,
-                        currentApiKey = resolveArApiKeyName(keyId, state.settingsData.providers) ?: "",
-                    )
-                }
+                state.withModelSelection(intent.model)
             }
-            is ArWorkspaceIntent.ChangeReasoning -> state.copy(currentReasoning = intent.reasoning)
+            // 合并选择器：模型 + 档位一次应用（API Key 联动与 ChangeModel 同口径；
+            // 档位 null = 该模型无推理档位 → 清空，发送侧按关闭处理，禁止沿用旧模型的档位值）
+            is ArWorkspaceIntent.ChangeModelAndReasoning ->
+                state.withModelSelection(intent.model).copy(currentReasoning = intent.reasoning.orEmpty())
             is ArWorkspaceIntent.UpdateComposerDraft -> {
                 val sid = state.currentSession?.id
                 if (sid == null) state.copy(homeDraft = intent.text)
@@ -578,6 +586,29 @@ object ArWorkspaceReducer {
 
             // 其余含 Repository 副作用 / Effect / 订阅的 Intent 由 ViewModel 处理，Reducer 原样透传
             else -> state
+        }
+    }
+
+    /**
+     * 切模型的 API Key 联动（[ArWorkspaceIntent.ChangeModel] / [ArWorkspaceIntent.ChangeModelAndReasoning] 共用）：
+     * 与 hydrate / uiState 聚合同口径（[resolveArApiKeySelection]）——当前 key 归属新模型供应商则保留；
+     * 否则 per-provider 记忆 → 供应商默认 key（不写记忆）。
+     */
+    private fun ArWorkspaceUiState.withModelSelection(model: String): ArWorkspaceUiState {
+        val keyId = resolveArApiKeySelection(
+            modelIdOrName = model,
+            providers = settingsData.providers,
+            remembered = selectedApiKeyIds,
+            persistedKey = currentApiKeyId,
+        )
+        return if (keyId == currentApiKeyId) {
+            copy(currentModel = model)
+        } else {
+            copy(
+                currentModel = model,
+                currentApiKeyId = keyId,
+                currentApiKey = resolveArApiKeyName(keyId, settingsData.providers) ?: "",
+            )
         }
     }
 

@@ -93,7 +93,6 @@ import mederi.app.shared.generated.resources.ar_composer_approval_manual
 import mederi.app.shared.generated.resources.ar_composer_attach_image
 import mederi.app.shared.generated.resources.ar_composer_placeholder_assistant
 import mederi.app.shared.generated.resources.ar_composer_placeholder_work
-import mederi.app.shared.generated.resources.ar_composer_reasoning
 import mederi.app.shared.generated.resources.ar_composer_remove_attachment
 import mederi.app.shared.generated.resources.ar_composer_sandbox_controlled
 import mederi.app.shared.generated.resources.ar_composer_sandbox_custom
@@ -121,6 +120,7 @@ import xyz.mederi.core.contract.dto.FileAttachment
 import xyz.mederi.core.contract.models.ApiKeyOption
 import xyz.mederi.core.contract.models.ImageAttachment
 import xyz.mederi.core.contract.models.ModelOption
+import xyz.mederi.core.contract.models.ReasoningMenu
 import xyz.mederi.core.contract.models.PastedTextAttachment
 import xyz.mederi.ui.aeroui.ArSkillItem
 import xyz.mederi.ui.aeroui.ArWorkspaceItem
@@ -131,10 +131,10 @@ import xyz.mederi.ui.aeroui.components.ArButton
 import xyz.mederi.ui.aeroui.components.ArButtonVariant
 import xyz.mederi.ui.aeroui.components.ArChip
 import xyz.mederi.ui.aeroui.components.ArIconButton
+import xyz.mederi.ui.aeroui.components.ArMediaTarget
+import xyz.mederi.ui.aeroui.components.ArMediaViewerDialog
 import xyz.mederi.ui.aeroui.components.ArMenuItem
-import xyz.mederi.ui.aeroui.components.ArModelDropdownPopup
-import xyz.mederi.ui.aeroui.components.ArReasoningDropdownPopup
-import xyz.mederi.ui.aeroui.components.ArReasoningOptionKeys
+import xyz.mederi.ui.aeroui.components.ArModelReasoningPicker
 import xyz.mederi.ui.aeroui.components.ArSandboxDropdownPopup
 import xyz.mederi.ui.aeroui.components.ArSurface
 import xyz.mederi.ui.aeroui.components.arReasoningDisplayLabel
@@ -170,8 +170,11 @@ fun ArChatComposer(
     assistantSandbox: String = "controlled",
     onSelectAssistantSandbox: (String) -> Unit = {},
     onSelectApproval: (String) -> Unit,
-    onSelectModel: (String) -> Unit,
-    onSelectReasoning: (String) -> Unit,
+    /**
+     * 模型 + 推理档位一起应用（合并选择器确认时回调）。
+     * [reasoning] 为 null = 该模型没有推理档位（清空档位，发送侧按关闭处理）。
+     */
+    onConfirmModelReasoning: (modelId: String, reasoning: String?) -> Unit,
     isRunning: Boolean = false,
     onStop: () -> Unit = {},
     isAssistantMode: Boolean = false,
@@ -183,7 +186,11 @@ fun ArChatComposer(
     models: List<ModelOption> = emptyList(),
     /** 供应商 ID → 显示名映射（模型下拉分组头用；空 = 回落分组键本身）。 */
     providerNames: Map<String, String> = emptyMap(),
-    reasoningOptions: List<String> = ArReasoningOptionKeys,
+    /**
+     * 模型 ID → 该模型可用推理档位（[xyz.mederi.core.contract.models.ReasoningMenu.derive] 推导结果）。
+     * 缺项 / 空列表 = 该模型没有推理档位（选择器右列显示「不支持」）。
+     */
+    reasoningMenus: Map<String, List<String>> = emptyMap(),
     apiKeys: List<ApiKeyOption> = emptyList(),
     currentApiKeyId: String? = null,
     currentApiKeyLabel: String = workspace.apiKey,
@@ -221,8 +228,7 @@ fun ArChatComposer(
     )
 
     var isApiKeyOpen by remember { mutableStateOf(false) }
-    var isModelOpen by remember { mutableStateOf(false) }
-    var isReasoningOpen by remember { mutableStateOf(false) }
+    var isModelReasoningOpen by remember { mutableStateOf(false) }
     var isAssistantSandboxOpen by remember { mutableStateOf(false) }
 
     // 剪贴板异步读取（按钮点击）协程作用域
@@ -230,6 +236,8 @@ fun ArChatComposer(
     val shape = RoundedCornerShape(ArDimens.RadiusLg)
     val isSubmittingRollback = rollbackDraft?.submitting == true
     val hasStructuredAttachments = pendingImages.isNotEmpty() || pendingPastedTexts.isNotEmpty()
+    // 待发送图片缩略图点击 → 打开 ArMediaViewer 全屏预览（复用 ArMarkdown 的模态媒体浏览器）
+    var mediaTarget by remember { mutableStateOf<ArMediaTarget?>(null) }
     val isSendEnabled = (value.isNotBlank() || attachments.isNotEmpty() || hasStructuredAttachments) &&
         !isSubmittingRollback && (rollbackDraft == null || !isRunning)
     // 内部维护与外部 value 同步的 TextFieldValue（保留光标/选区）：
@@ -245,10 +253,18 @@ fun ArChatComposer(
         if (rollbackDraft != null && !rollbackDraft.submitting) rollbackFocus.requestFocus()
     }
 
-    val modelDisplayLabel = remember(currentModel, models) {
+    // 合并 Chip 文案：供应商 · 模型 · 档位（供应商名缺失只显示后两段；无推理档位时省略档位段）
+    val currentModelOption = remember(currentModel, models) {
         models.firstOrNull {
             it.id == currentModel || it.providerModelId == currentModel || it.name == currentModel
-        }?.name ?: currentModel
+        }
+    }
+    val mergedModelLabel = remember(currentModel, currentReasoning, currentModelOption, providerNames) {
+        val providerLabel = currentModelOption?.provider?.let { providerNames[it] ?: it }
+        listOf(providerLabel, currentModelOption?.name ?: currentModel)
+            .filterNotNull()
+            .filter { it.isNotBlank() }
+            .joinToString(" · ")
     }
 
     // 助理模式沙盒档位标签（复用工作模式 i18n key：full → 完全访问 / controlled → 权限受控）
@@ -339,6 +355,7 @@ fun ArChatComposer(
                             modelSupportsImages = modelSupportsImages,
                             onRemoveImage = onRemoveImage,
                             onRemovePastedText = onRemovePastedText,
+                            onPreviewImage = { img -> mediaTarget = ArMediaTarget.Image(img.base64DataUrl, img.name) },
                         )
                     }
                     if (lastAttachments.isNotEmpty()) {
@@ -484,36 +501,33 @@ fun ArChatComposer(
                     }
                 }
 
+                // 模型 + 推理合并选择器（用户 2026-12-14 确认）：Chip 显示「供应商 · 模型 · 档位」，
+                // 点开左列选模型、右列选该模型推理档位；点档位 = 两者一起应用并关闭。
+                val reasoningLabel = currentModelOption
+                    ?.let { reasoningMenus[it.id].orEmpty() }
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let { menu ->
+                        // 显示与选择器预览同口径：当前档位不在新菜单内（配置变更/旧会话）→ 显示默认档
+                        val effective = menu.firstOrNull { it.equals(currentReasoning, ignoreCase = true) }
+                            ?: ReasoningMenu.resolve(null, menu)
+                        effective?.let { arReasoningDisplayLabel(it) }
+                    }
                 Box {
                     ArChip(
                         leadingIcon = FeatherIcons.Cpu,
-                        text = modelDisplayLabel,
+                        text = listOfNotNull(mergedModelLabel, reasoningLabel).filter { it.isNotBlank() }.joinToString(" · "),
                         hasDropdown = true,
-                        onClick = { if (!isSubmittingRollback) isModelOpen = !isModelOpen }
+                        onClick = { if (!isSubmittingRollback) isModelReasoningOpen = !isModelReasoningOpen }
                     )
-                    ArModelDropdownPopup(
-                        isOpen = isModelOpen && !isSubmittingRollback,
+                    ArModelReasoningPicker(
+                        isOpen = isModelReasoningOpen && !isSubmittingRollback,
                         currentModel = currentModel,
+                        currentReasoning = currentReasoning,
                         models = models,
                         providerNames = providerNames,
-                        onSelectModel = onSelectModel,
-                        onClose = { isModelOpen = false }
-                    )
-                }
-
-                Box {
-                    ArChip(
-                        leadingIcon = FeatherIcons.Sliders,
-                        text = stringResource(Res.string.ar_composer_reasoning, arReasoningDisplayLabel(currentReasoning)),
-                        hasDropdown = true,
-                        onClick = { if (!isSubmittingRollback) isReasoningOpen = !isReasoningOpen }
-                    )
-                    ArReasoningDropdownPopup(
-                        isOpen = isReasoningOpen && !isSubmittingRollback,
-                        currentReasoning = currentReasoning,
-                        options = reasoningOptions,
-                        onSelectReasoning = onSelectReasoning,
-                        onClose = { isReasoningOpen = false }
+                        reasoningMenus = reasoningMenus,
+                        onConfirm = { modelId, reasoning -> onConfirmModelReasoning(modelId, reasoning) },
+                        onClose = { isModelReasoningOpen = false }
                     )
                 }
 
@@ -592,6 +606,10 @@ fun ArChatComposer(
                 }
             }
         }
+    }
+
+    mediaTarget?.let { target ->
+        ArMediaViewerDialog(target, sessionKey = null, onDismiss = { mediaTarget = null })
     }
 }
 
@@ -783,6 +801,7 @@ private fun ArComposerStructuredAttachments(
     modelSupportsImages: Boolean,
     onRemoveImage: (String) -> Unit,
     onRemovePastedText: (String) -> Unit,
+    onPreviewImage: (ImageAttachment) -> Unit,
 ) {
     val colors = LocalArColors.current
     // 语义描述文本须在 composable 上下文预取（semantics 非 composable lambda）
@@ -809,6 +828,7 @@ private fun ArComposerStructuredAttachments(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .fillMaxSize()
+                            .clickable { onPreviewImage(img) }
                             .semantics { contentDescription = imageThumbDesc },
                     )
                     // 右上角浮动微型删除按钮

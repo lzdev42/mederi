@@ -582,7 +582,6 @@
     <string name="tree_empty_dir">(empty)</string>
     <string name="tree_read_error">Cannot read file</string>
     <string name="skill_title">Skill management</string>
-    <string name="skill_set_root_desc">Set Skill root directory</string>
     <string name="skill_refresh">Refresh Skills</string>
     <string name="skill_install">Install Skill</string>
     <string name="skill_empty">No Skills installed</string>
@@ -592,20 +591,11 @@
     <string name="cancel">Cancel</string>
     <string name="skill_installing">Downloading and installing...</string>
     <string name="skill_install_action">Install</string>
-    <string name="skill_pick_dir_native">Pick directory with system dialog</string>
-    <string name="skill_saving">Saving...</string>
-    <string name="skill_save">Save</string>
     <string name="skill_uninstall_title">Confirm uninstall</string>
     <string name="skill_deleting">Deleting...</string>
     <string name="skill_uninstall_confirm_action">Uninstall</string>
-    <string name="skill_root_dir">Directory: %1$s</string>
     <string name="skill_uninstall_confirm">Uninstall Skill "%1$s"? Its entire directory will be deleted.</string>
-    <string name="skill_set_root_title">Set Skill root directory</string>
-    <string name="skill_set_root_title_remote">Set host Skill root directory</string>
-    <string name="skill_root_prompt">Scan root directory for Skills (supports ~); it will be created and scanned after saving:</string>
-    <string name="skill_root_prompt_remote">Remote frontend: enter the Skill directory path on the host machine (supports ~, default ~/.mederi/skills):</string>
     <string name="skill_path_required">Directory path cannot be empty</string>
-    <string name="skill_save_dir_failed">Failed to save directory</string>
     <string name="skill_url_required">Download URL cannot be empty</string>
     <string name="skill_install_failed">Installation failed</string>
     <string name="mcp_title">MCP servers</string>
@@ -663,7 +653,6 @@
     <string name="mcp_delete_failed">Failed to delete MCP server</string>
     <string name="mcp_validate_failed">Failed to validate MCP server</string>
     <string name="skill_refresh_failed">Failed to refresh skills</string>
-    <string name="skill_set_dir_failed">Failed to set directory</string>
     <string name="skill_uninstall_failed">Failed to uninstall skill</string>
     <!-- Diff summary card (DiffCards.kt) -->
     <string name="diff_files_changed_one">%1$d file changed</string>
@@ -898,7 +887,6 @@
     <string name="settings_agents_reset">Restore all inheritance</string>
     <string name="settings_agents_apikey_rotate">Rotate API keys</string>
     <string name="skill_download_url">Download URL</string>
-    <string name="skill_directory_path">Directory path</string>
     <string name="skill_url_placeholder">https://example.com/skills/my-skill.zip</string>
     <string name="mcp_configuration_json">MCP configuration JSON</string>
     <string name="settings_motion_title">Interface motion</string>

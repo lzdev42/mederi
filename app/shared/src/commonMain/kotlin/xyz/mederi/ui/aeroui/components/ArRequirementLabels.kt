@@ -8,6 +8,7 @@ import mederi.app.shared.generated.resources.ar_req_status_done
 import mederi.app.shared.generated.resources.ar_req_status_failed
 import mederi.app.shared.generated.resources.ar_req_status_in_progress
 import mederi.app.shared.generated.resources.ar_req_status_in_review
+import mederi.app.shared.generated.resources.ar_req_status_none
 import mederi.app.shared.generated.resources.ar_req_type_bug
 import mederi.app.shared.generated.resources.ar_req_type_requirement
 import org.jetbrains.compose.resources.stringResource
@@ -25,7 +26,7 @@ fun ArRequirementType.localizedLabel(): String = when (this) {
 }
 
 /**
- * 看板 6 状态的本地化展示文案。与枚举上的硬编码 [ArRequirementStatus.label] 解耦，
+ * 看板 7 状态（含 NONE）的本地化展示文案。与枚举上的硬编码 [ArRequirementStatus.label] 解耦，
  * 后者仅用于提示词等非 UI 场景。
  */
 @Composable
@@ -36,4 +37,5 @@ fun ArRequirementStatus.localizedLabel(): String = when (this) {
     ArRequirementStatus.BLOCKED -> stringResource(Res.string.ar_req_status_blocked)
     ArRequirementStatus.FAILED -> stringResource(Res.string.ar_req_status_failed)
     ArRequirementStatus.DONE -> stringResource(Res.string.ar_req_status_done)
+    ArRequirementStatus.NONE -> stringResource(Res.string.ar_req_status_none)
 }

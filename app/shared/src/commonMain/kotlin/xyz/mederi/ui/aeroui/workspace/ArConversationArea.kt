@@ -37,7 +37,6 @@ import xyz.mederi.ui.aeroui.ArSessionItem
 import xyz.mederi.ui.aeroui.ArWorkspaceItem
 import xyz.mederi.ui.aeroui.components.ArMessageStreamList
 import xyz.mederi.ui.aeroui.components.ArConversationFeedbackBar
-import xyz.mederi.ui.aeroui.components.ArReasoningOptionKeys
 import xyz.mederi.ui.aeroui.theme.ArDimens
 import xyz.mederi.util.ClipboardImage
 
@@ -68,8 +67,7 @@ fun ArConversationArea(
     assistantSandbox: String = "controlled",
     onSelectAssistantSandbox: (String) -> Unit = {},
     onSelectApproval: (String) -> Unit,
-    onSelectModel: (String) -> Unit,
-    onSelectReasoning: (String) -> Unit,
+    onConfirmModelReasoning: (modelId: String, reasoning: String?) -> Unit,
     isAssistantMode: Boolean = false,
     modifier: Modifier = Modifier,
     draftText: String? = null,
@@ -78,7 +76,7 @@ fun ArConversationArea(
     onActiveDraft: ((Pair<String, String>?) -> Unit)? = null,
     models: List<ModelOption> = emptyList(),
     providerNames: Map<String, String> = emptyMap(),
-    reasoningOptions: List<String> = ArReasoningOptionKeys,
+    reasoningMenus: Map<String, List<String>> = emptyMap(),
     apiKeys: List<ApiKeyOption> = emptyList(),
     currentApiKeyId: String? = null,
     currentApiKeyLabel: String = workspace.apiKey,
@@ -249,8 +247,7 @@ fun ArConversationArea(
                     assistantSandbox = assistantSandbox,
                     onSelectAssistantSandbox = onSelectAssistantSandbox,
                     onSelectApproval = onSelectApproval,
-                    onSelectModel = onSelectModel,
-                    onSelectReasoning = onSelectReasoning,
+                    onConfirmModelReasoning = onConfirmModelReasoning,
                     isRunning = run.isRunning,
                     onStop = { session?.id?.let { onInteraction(ArWorkspaceIntent.StopConversation(it)) } },
                     rollbackDraft = rollbackDraft,
@@ -258,7 +255,7 @@ fun ArConversationArea(
                     isAssistantMode = isAssistantMode,
                     models = models,
                     providerNames = providerNames,
-                    reasoningOptions = reasoningOptions,
+                    reasoningMenus = reasoningMenus,
                     apiKeys = apiKeys,
                     currentApiKeyId = currentApiKeyId,
                     currentApiKeyLabel = currentApiKeyLabel,

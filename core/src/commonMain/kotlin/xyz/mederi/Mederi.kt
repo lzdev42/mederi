@@ -38,6 +38,8 @@ import xyz.mederi.provider.ProviderManager
 import xyz.mederi.provider.ProviderManagerImpl
 import xyz.mederi.session.SessionManager
 import xyz.mederi.session.SessionManagerImpl
+import xyz.mederi.skills.OfficialSkillSync
+import xyz.mederi.skills.SkillsRoot
 import xyz.mederi.skills.SkillManager
 import xyz.mederi.skills.SkillManagerImpl
 import xyz.mederi.store.ApiKeyStore
@@ -147,7 +149,9 @@ class Mederi private constructor(
     /** documents 索引（data.db）；纯内存模式为 null。 */
     val documentStore: DocumentStore? = null,
     /** 项目文档正文文件存储；纯内存模式为 null。 */
-    val documentFileStore: DocumentFileStore? = null
+    val documentFileStore: DocumentFileStore? = null,
+    /** 官方 skill 自动安装/更新引擎；纯内存模式（无 paths）为 null。 */
+    val officialSkills: OfficialSkillSync? = null
 ) {
     /**
      * 设置软件工作目录（真持久化：settings [ProjectManager.WORKING_DIRECTORY_KEY]）。
@@ -184,6 +188,25 @@ class Mederi private constructor(
 
     /** 只读当前工作目录：settings 键是唯一真理源，未设置返回 null。 */
     suspend fun getWorkingDirectory(): String? = settingsStore.get(ProjectManager.WORKING_DIRECTORY_KEY)
+
+    /**
+     * 同步官方 skill（安装/更新）。同步失败逐来源隔离并记日志，异常不外抛——启动链调用不会崩。
+     * 纯内存模式 [officialSkills] 为 null，此处是 no-op。
+     */
+    suspend fun syncOfficialSkills() {
+        val sync = officialSkills ?: return
+        try {
+            sync.sync().forEach { result ->
+                xyz.mederi.debug.DebugLog.info(
+                    "OfficialSkills",
+                    "${result.repo}: ${result.outcome} skills=${result.skills.joinToString(",")}" +
+                        (result.detail?.let { "; $it" } ?: ""),
+                )
+            }
+        } catch (e: Exception) {
+            xyz.mederi.debug.DebugLog.error("AiCore", "官方 skill 同步失败: ${e.message}", e)
+        }
+    }
 
     /**
      * 按项目 + docId 读取已物化的文档正文：只信 documents 索引里的 (projectId, path)，
@@ -318,6 +341,17 @@ class Mederi private constructor(
             }
 
             val paths = configRoot?.let { MederiPaths(it, workingRoot).also { p -> p.ensureDirectories() } }
+            val officialSkills = paths?.let {
+                OfficialSkillSync(
+                    skillsRoot = SkillsRoot(
+                        settingsStore,
+                        java.io.File(workingRoot, MederiPaths.SKILLS_DIR_NAME).absolutePath,
+                    ),
+                    sources = config.officialSkillSources,
+                    refResolver = config.officialSkillRefResolver,
+                    downloader = config.officialSkillArchiveDownloader,
+                )
+            }
             // 诊断落盘目录由装配层单点注入；纯内存模式清空注入，不写家目录。
             xyz.mederi.debug.DebugLog.logDirectory = paths?.debugDir
 
@@ -382,9 +416,10 @@ class Mederi private constructor(
             // skills 需在 sessionManager 构造前就绪（注入系统提示词：所有工作角色一律挂目录清单）
             val skillManager = SkillManagerImpl(
                 settingsStore = settingsStore,
-                // 无 configDir（纯内存模式）时仍指向 ~/.mederi/skills，避免扫描整个 home 目录
-                defaultSkillsRoot = paths?.skillsDir?.absolutePath
-                    ?: java.io.File(System.getProperty("user.home"), "${MederiIdentity.homeConfigRootName}/skills").absolutePath
+                // 兜底根 = 装配时解析出的工作目录 skills/。正常路径由 SkillManagerImpl 按
+                // settings `app.workingDirectory` 每次现读（切工作目录立即跟随）；本参数只在
+                // 该键也未设置（纯内存模式且无显式工作目录）时兜底，绝不回落到配置根 ~/.mederi。
+                defaultSkillsRoot = java.io.File(workingRoot, MederiPaths.SKILLS_DIR_NAME).absolutePath
             )
 
             // 同一宿主的所有会话/子代理共用配置与授权表，事件沿现有 session 总线外显。
@@ -395,7 +430,7 @@ class Mederi private constructor(
             // 需求看板：data.db 项目级存储 + Manager（修订记录强制门禁），事件走同一 session 总线。
             // 纯内存模式（无 configDir，dataDbm 为 null）时为 null。
             val kanban = dataDbm?.let { xyz.mederi.store.SqliteRequirementStore(it) }
-                ?.let { store -> xyz.mederi.kanban.RequirementManager(store, sessionEvents) }
+                ?.let { store -> xyz.mederi.kanban.RequirementManager(store, sessionEvents, sessionStore) }
             val sandboxManager = xyz.mederi.tools.sandbox.SandboxManager(settingsStore, sessionEvents,
                 protectedDirectories = listOfNotNull(paths?.configRoot?.canonicalPath), projectManager = projectManager)
             val worktreesRoot = paths?.worktreesDir?.absolutePath
@@ -496,7 +531,8 @@ class Mederi private constructor(
                 artifactMaterializer = artifactMaterializer,
                 artifactEnvelopeRestore = artifactEnvelopeRestore,
                 documentStore = documentStore,
-                documentFileStore = documentFileStore
+                documentFileStore = documentFileStore,
+                officialSkills = officialSkills
             )
         }
 

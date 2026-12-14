@@ -25,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -55,7 +56,8 @@ import xyz.mederi.ui.aeroui.theme.ArDimens
 import xyz.mederi.ui.aeroui.theme.LocalArColors
 
 /**
- * Aero UI 六列需求看板视图（BACKLOG / IN_PROGRESS / IN_REVIEW / BLOCKED / FAILED / DONE 泳道）
+ * Aero UI 三列需求看板（待处理 / 处理中 / 已完成）。
+ * 具体状态降为卡片右上角徽章，归列只走 [columnOf]。
  */
 @Composable
 fun ArBoardView(
@@ -121,7 +123,7 @@ fun ArBoardView(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // 六泳道横向滚动：固定列宽（354dp，原 236dp 的 1.5 倍，伴聊面板已移除），超出可用宽度可横向滚动
+            // 三列沿用固定列宽与横向滚动：窄窗口/小屏仍可左右滑，改动仅限泳道数量与归列口径
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -129,10 +131,11 @@ fun ArBoardView(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                ArRequirementStatus.values().forEach { status ->
+                ArBoardColumn.entries.forEach { column ->
                     BoardColumn(
-                        status = status,
-                        requirements = requirements.filter { it.status == status },
+                        column = column,
+                        // 不打乱传入顺序：沿用现有排序逻辑（列表自身顺序即列内顺序）
+                        requirements = requirements.filter { columnOf(it.status) == column },
                         onCardClick = onOpenRequirementDetail,
                         modifier = Modifier.width(ArDimens.BoardColumnWidth)
                     )
@@ -144,7 +147,7 @@ fun ArBoardView(
 
 @Composable
 private fun BoardColumn(
-    status: ArRequirementStatus,
+    column: ArBoardColumn,
     requirements: List<ArRequirementItem>,
     onCardClick: (ArRequirementItem) -> Unit,
     modifier: Modifier = Modifier
@@ -170,10 +173,17 @@ private fun BoardColumn(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                ArRequirementStatusDot(status = status)
+                // 列色借用该列的代表状态圆点，仅作视觉标识，不代表列内卡片状态
+                ArRequirementStatusDot(
+                    status = when (column) {
+                        ArBoardColumn.TODO -> ArRequirementStatus.BACKLOG
+                        ArBoardColumn.DOING -> ArRequirementStatus.IN_PROGRESS
+                        ArBoardColumn.DONE -> ArRequirementStatus.DONE
+                    }
+                )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = status.localizedLabel(),
+                    text = column.label,
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.textPrimary
@@ -208,28 +218,47 @@ private fun BoardColumn(
                             .fillMaxWidth()
                             .padding(10.dp)
                     ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                            ArBadge(
-                                text = req.type.localizedLabel(),
-                                color = if (isBug) colors.redTint else colors.accentTint,
-                                textColor = if (isBug) colors.red else colors.accentStrong
-                            )
-                            // 人工验收徽标：只认 review 真值，不按状态猜测是否已验收。
-                            when {
-                                req.status == ArRequirementStatus.DONE && req.review?.status == "APPROVED" -> ArBadge(
-                                    text = stringResource(Res.string.ar_board_review_approved),
-                                    color = colors.accentTint,
-                                    textColor = colors.dotDone,
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                ArBadge(
+                                    text = req.type.localizedLabel(),
+                                    color = if (isBug) colors.redTint else colors.accentTint,
+                                    textColor = if (isBug) colors.red else colors.accentStrong
                                 )
-                                req.status == ArRequirementStatus.DONE && req.review == null -> ArBadge(
-                                    text = stringResource(Res.string.ar_board_review_pending),
-                                    color = colors.bgSurface,
-                                    textColor = colors.textMuted,
-                                )
-                                req.status == ArRequirementStatus.BACKLOG && req.review?.status == "REJECTED" -> ArBadge(
-                                    text = stringResource(Res.string.ar_board_review_rejected),
-                                    color = colors.amberTint,
-                                    textColor = colors.amber,
+                                // 人工验收徽标：只认 review 真值，不按状态猜测是否已验收。
+                                when {
+                                    req.status == ArRequirementStatus.DONE && req.review?.status == "APPROVED" -> ArBadge(
+                                        text = stringResource(Res.string.ar_board_review_approved),
+                                        color = colors.accentTint,
+                                        textColor = colors.dotDone,
+                                    )
+                                    req.status == ArRequirementStatus.DONE && req.review == null -> ArBadge(
+                                        text = stringResource(Res.string.ar_board_review_pending),
+                                        color = colors.bgSurface,
+                                        textColor = colors.textMuted,
+                                    )
+                                    req.status == ArRequirementStatus.BACKLOG && req.review?.status == "REJECTED" -> ArBadge(
+                                        text = stringResource(Res.string.ar_board_review_rejected),
+                                        color = colors.amberTint,
+                                        textColor = colors.amber,
+                                    )
+                                }
+                            }
+                            // 右上角状态徽章，与左上角类型徽标对称；NONE 表示无状态，不渲染以免误报。
+                            if (req.status != ArRequirementStatus.NONE) {
+                                val (badgeTint, badgeTextColor) = req.status.badgeColors()
+                                ArBadge(
+                                    text = req.status.localizedLabel(),
+                                    color = badgeTint,
+                                    textColor = badgeTextColor,
+                                    modifier = Modifier.testTag("ar-board-status-badge"),
                                 )
                             }
                         }
@@ -271,5 +300,20 @@ private fun BoardColumn(
             }
         }
         }
+    }
+}
+
+/** 状态徽章语义色：与 [ArRequirementStatusDot] 的圆点色系一致，NONE 分支仅为穷尽，实际不渲染。 */
+@Composable
+private fun ArRequirementStatus.badgeColors(): Pair<Color, Color> {
+    val colors = LocalArColors.current
+    return when (this) {
+        ArRequirementStatus.NONE -> colors.bgSurface to colors.textMuted
+        ArRequirementStatus.BACKLOG -> colors.bgSurface to colors.textSecondary
+        ArRequirementStatus.IN_PROGRESS -> colors.blueTint to colors.blue
+        ArRequirementStatus.IN_REVIEW -> colors.amberTint to colors.amber
+        ArRequirementStatus.BLOCKED -> colors.purpleTint to colors.purple
+        ArRequirementStatus.FAILED -> colors.redTint to colors.red
+        ArRequirementStatus.DONE -> colors.accentTint to colors.dotDone
     }
 }

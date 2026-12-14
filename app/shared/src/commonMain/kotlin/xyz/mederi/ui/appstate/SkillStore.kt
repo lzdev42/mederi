@@ -10,7 +10,6 @@ import mederi.app.shared.generated.resources.Res
 import mederi.app.shared.generated.resources.err_generic
 import mederi.app.shared.generated.resources.skill_install_failed
 import mederi.app.shared.generated.resources.skill_refresh_failed
-import mederi.app.shared.generated.resources.skill_set_dir_failed
 import mederi.app.shared.generated.resources.skill_uninstall_failed
 import xyz.mederi.core.contract.AiCore
 import xyz.mederi.core.contract.models.SkillItem
@@ -20,7 +19,7 @@ import xyz.mederi.ui.UiMessage
 /**
  * Skill 唯一真理源（Single Source of Truth）。
  *
- * 集中管理 Skill 列表、当前根目录以及操作状态。
+ * 集中管理 Skill 列表与操作状态（根目录固定归属软件工作目录，不再暴露读写入口）。
  * 由 [AppState] 统一部署并持有生命周期，概览快捷卡片与后续 Skill 市场等所有 UI 组件
  * 共享此同一实例，实现多端/多视图无缝状态双向同步。
  */
@@ -30,9 +29,6 @@ class SkillStore(
 ) {
     private val _skills = MutableStateFlow<List<SkillItem>>(emptyList())
     val skills: StateFlow<List<SkillItem>> = _skills.asStateFlow()
-
-    private val _skillsRoot = MutableStateFlow("")
-    val skillsRoot: StateFlow<String> = _skillsRoot.asStateFlow()
 
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
@@ -51,17 +47,12 @@ class SkillStore(
         }
     }
 
-    /** 刷新 Skill 列表与根目录。 */
+    /** 刷新 Skill 列表。 */
     fun refresh() {
         scope.launch {
             _isRefreshing.value = true
             try {
-                DebugLog.info("SkillStore", "Refreshing skills and root directory...")
-                val rootRes = aiCore.getSkillsRoot()
-                if (rootRes.isSuccess) {
-                    _skillsRoot.value = rootRes.getOrDefault("")
-                }
-
+                DebugLog.info("SkillStore", "Refreshing skills...")
                 val listRes = aiCore.listSkills()
                 if (listRes.isSuccess) {
                     val list = listRes.getOrDefault(emptyList())
@@ -76,24 +67,6 @@ class SkillStore(
             } finally {
                 _isRefreshing.value = false
             }
-        }
-    }
-
-    /** 设置 Skill 根目录（成功后自动刷新列表）。 */
-    suspend fun setRootDirectory(path: String): Result<Unit> {
-        _isOperating.value = true
-        return try {
-            val res = aiCore.setSkillsRoot(path)
-            if (res.isSuccess) {
-                _skillsRoot.value = path
-                refresh()
-            } else {
-                _errorMessage.value = res.exceptionOrNull()?.message?.let { UiMessage(Res.string.err_generic, listOf(it)) }
-                    ?: UiMessage(Res.string.skill_set_dir_failed)
-            }
-            res
-        } finally {
-            _isOperating.value = false
         }
     }
 

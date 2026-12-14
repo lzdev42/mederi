@@ -25,9 +25,14 @@ class FigureProcessor : PostProcessor {
             if (child is Paragraph) {
                 val figure = tryConvertToFigure(child)
                 if (figure != null) {
-                    // 复制源位置信息
+                    // 复制源位置信息与内容哈希（与 DiagramProcessor/VerticalTextProcessor 同口径）：
+                    // Figure 是替换段落产生的新节点，若不继承原段落的 contentHash/sourceRange，
+                    // 其哈希恒为 0 —— 两条不同消息里位于相同行号的图块渲染身份完全相同
+                    // （blockStableId 只按类型+行号，contentRevision 恒同值），
+                    // 全局共享的 MarkdownBlockLayoutCache 会在不同气泡的图块之间串用缓存。
                     figure.sourceRange = child.sourceRange
                     figure.lineRange = child.lineRange
+                    figure.contentHash = child.contentHash
                     container.replaceChild(child, figure)
                 }
             } else if (child is ContainerNode) {

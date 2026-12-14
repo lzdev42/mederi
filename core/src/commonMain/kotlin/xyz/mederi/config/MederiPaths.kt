@@ -16,7 +16,7 @@ import java.io.File
  *
  * workingRoot/
  * ├── data/data.db           data.db（sessions / message_history / diffs，高频写）
- * ├── skills/                skill 根目录（可经 SkillApi.setRootDirectory 改到别处）
+ * ├── skills/                skill 根目录（固定归属工作目录，不支持自定义根）
  * ├── auth/                  ChatGPT OAuth 凭据（宿主侧，core 只提供目录）
  * ├── debug/                 诊断留痕（provider HTTP 失败转储等）
  * ├── projects/              项目级数据根；计划落 `projects/<projectId>/plans/`（唯一真理源）
@@ -42,10 +42,10 @@ class MederiPaths(val configRoot: File, val workingRoot: File) {
     val dataDatabaseFile: File = File(dataDir, "data.db")
 
     /**
-     * skill 根目录（默认）。Koog `discoverSkills()` 扫描此目录下的 SKILL.md；
-     * 用户可经 SkillApi.setRootDirectory 改到别处（持久化在 settings 表，key=`skills.root`）。
+     * skill 根目录。Koog `discoverSkills()` 扫描此目录下的 SKILL.md。
+     * 固定归属工作目录（不支持自定义根）；运行中切换工作目录由 SkillManagerImpl 现读 settings 跟随。
      */
-    val skillsDir: File = File(workingRoot, "skills")
+    val skillsDir: File = File(workingRoot, SKILLS_DIR_NAME)
 
     /** ChatGPT OAuth 凭据目录（core 自管槽位，权限由凭据存储自行收紧）。 */
     val authDir: File = File(workingRoot, "auth")
@@ -102,6 +102,7 @@ class MederiPaths(val configRoot: File, val workingRoot: File) {
         private const val CONFIG_DATABASE_NAME = "config.db"
 
         /** 注册目录名唯一分配点：core 其它代码必须引用这些常量，不得散拼字面量。 */
+        const val SKILLS_DIR_NAME = "skills"
         const val DEBUG_DIR_NAME = "debug"
         const val PLAN_EVIDENCE_DIR_NAME = "plan-evidence"
         const val PROJECTS_DIR_NAME = "projects"

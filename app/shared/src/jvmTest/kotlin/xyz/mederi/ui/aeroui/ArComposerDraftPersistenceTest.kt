@@ -122,8 +122,7 @@ class ArComposerDraftPersistenceTest {
                     onSelectBranch = {},
                     onSelectSandbox = {},
                     onSelectApproval = {},
-                    onSelectModel = {},
-                    onSelectReasoning = {},
+                    onConfirmModelReasoning = { _, _ -> },
                     draftText = persistedBySession[activeSession.id].orEmpty(),
                 )
             }

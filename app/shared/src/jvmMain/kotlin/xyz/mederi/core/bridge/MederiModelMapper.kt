@@ -259,6 +259,7 @@ object MederiModelMapper {
             isStreaming = message.status == xyz.mederi.domain.model.MessageStatus.PROCESSING,
             error = null,
             modelName = message.modelName,
+            providerName = message.providerName,
             agentMode = message.agentMode,
             thinkingLevel = message.reasoningLevel,
             durationMs = message.durationMs,

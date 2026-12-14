@@ -71,11 +71,17 @@ interface ArOverviewRepository {
     /** [Core已有] 对应 `AiCore.listSkills` 的响应式流封装 */
     fun observeSkills(): Flow<List<ArSkillItem>>
 
-    /** [Core已有] 对应 `AiCore.getSkillsRoot` 的响应式流封装 */
-    fun observeSkillsRoot(): Flow<String>
-
     /** [Core已有] 对应 `AiCore.uninstallSkill` */
     suspend fun uninstallSkill(name: String): Result<Unit>
+
+    /** [Core已有] 对应 `AiCore.setSkillEnabled`（设备级禁用集合，禁用项仍在列表展示可恢复） */
+    suspend fun setSkillEnabled(name: String, enabled: Boolean): Result<Unit>
+
+    /** [Core已有] 对应 `AiCore.installSkill`（下载 zip → 解压 → 按根目录动态解析安装） */
+    suspend fun installSkill(url: String): Result<Unit>
+
+    /** 技能元数据无推送流：成功写操作后递增 revision，让 [observeSkills] 重发快照。 */
+    fun refreshSkills()
 
     /** [Core已有] 对应 `AiCore.stopBackgroundTask` */
     suspend fun stopBackgroundTask(taskId: String): Result<Unit>

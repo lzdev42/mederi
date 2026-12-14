@@ -41,6 +41,7 @@ import xyz.mederi.ui.aeroui.ArMcpItem
 import xyz.mederi.ui.aeroui.ArMessageItem
 import xyz.mederi.ui.aeroui.ArRequirementItem
 import xyz.mederi.ui.aeroui.ArRequirementReport
+import xyz.mederi.ui.aeroui.ArRequirementSessionRecord
 import xyz.mederi.ui.aeroui.ArRequirementReview
 import xyz.mederi.ui.aeroui.ArRequirementRevision
 import xyz.mederi.ui.aeroui.ArRequirementStatus
@@ -79,8 +80,8 @@ import xyz.mederi.core.contract.dto.UpdateConversationSettingsInput
  *   dismissConversationFeedback（core 无下沉契约，本地抑制）/ observeSessionOverview /
  *   compressHistory（core 靠事件通知跳过原因，适配层收敛为显式结果）；
  * - 概览域（部分，直通 [AiCore]）：setMcpServerEnabled / uninstallSkill / stopBackgroundTask /
- *   getPlanAcceptanceReport / getUsageStatistics 直通；observeMcpServers / observeSkills /
- *   observeSkillsRoot 为冷流首版一次性拉取（core 无变更推送流，重新订阅才刷新，后续 core 加流再升级）；
+ *   getPlanAcceptanceReport / getUsageStatistics 直通；observeMcpServers / observeSkills
+ *   为冷流首版一次性拉取（core 无变更推送流，重新订阅才刷新，后续 core 加流再升级）；
  * - 需求看板域（D06，直通 [AiCore] 看板契约）：observeRequirements（observeProjectRequirements 冷流投影，
  *   概要不携带修订记录）/ addRequirement / updateRequirement（携 revisionNote）/ updateRequirementStatus（携
  *   revisionNote）/ deleteRequirement / getRequirementDetail（携修订记录）/ listDoneRequirements（onlyDone 分页）/
@@ -100,6 +101,8 @@ internal class ArCoreRepository(
 
     private val settingsRepository = ArCoreSettingsRepository(aiCore, appPreferences, remoteHost)
     private val sessionRepository = ArCoreSessionRepository(aiCore)
+    /** 技能无 core 变更流；写成功后自增，触发 observeSkills 的 map 重拉一次。 */
+    private val skillsRevision = MutableStateFlow(0)
 
     // ───── ArSettingsRepository 域：真实现（透传 [settingsRepository]） ─────
 
@@ -512,6 +515,14 @@ internal class ArCoreRepository(
                     sessionId = report.sessionId,
                 )
             },
+            sessionRecords = sessionRecords.map { record ->
+                ArRequirementSessionRecord(
+                    sessionId = record.sessionId,
+                    title = record.title,
+                    roles = record.roles,
+                    updatedAt = record.updatedAt,
+                )
+            },
             revisions = revisions.map { r ->
                 ArRequirementRevision(
                     revisionNote = r.revisionNote,
@@ -564,20 +575,30 @@ internal class ArCoreRepository(
     override suspend fun setMcpServerEnabled(name: String, enabled: Boolean): Result<Unit> =
         aiCore.setMcpServerEnabled(name, enabled)
 
-    /** Skill 列表：冷流首版一次性拉取（同 [observeMcpServers] 的限制），失败按空列表降级。 */
-    override fun observeSkills(): Flow<List<ArSkillItem>> = flow {
-        emit(aiCore.listSkills().getOrDefault(emptyList()).map { item ->
-            ArSkillItem(name = item.name, desc = item.description)
-        })
+    /** Skill 列表：读侧每次由 [skillsRevision] 触发拉取，失败按空列表降级（写操作后显式 refresh）。 */
+    override fun observeSkills(): Flow<List<ArSkillItem>> = skillsRevision.map {
+        aiCore.listSkills().getOrDefault(emptyList()).map { item ->
+            ArSkillItem(
+                name = item.name,
+                desc = item.description,
+                enabled = item.enabled,
+                builtin = item.builtin,
+            )
+        }
     }
 
-    /** Skills 根目录：冷流首版一次性拉取（同上），失败按空串降级。 */
-    override fun observeSkillsRoot(): Flow<String> = flow {
-        emit(aiCore.getSkillsRoot().getOrDefault(""))
+    override fun refreshSkills() {
+        skillsRevision.value++
     }
 
     override suspend fun uninstallSkill(name: String): Result<Unit> =
-        aiCore.uninstallSkill(name)
+        aiCore.uninstallSkill(name).also { if (it.isSuccess) refreshSkills() }
+
+    override suspend fun setSkillEnabled(name: String, enabled: Boolean): Result<Unit> =
+        aiCore.setSkillEnabled(name, enabled).also { if (it.isSuccess) refreshSkills() }
+
+    override suspend fun installSkill(url: String): Result<Unit> =
+        aiCore.installSkill(url).map { Unit }.also { if (it.isSuccess) refreshSkills() }
 
     override suspend fun stopBackgroundTask(taskId: String): Result<Unit> =
         aiCore.stopBackgroundTask(taskId)

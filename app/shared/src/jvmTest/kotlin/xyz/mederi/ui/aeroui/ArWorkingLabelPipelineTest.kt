@@ -134,8 +134,7 @@ class ArWorkingLabelPipelineTest {
                             onSelectBranch = {},
                             onSelectSandbox = {},
                             onSelectApproval = {},
-                            onSelectModel = {},
-                            onSelectReasoning = {},
+                            onConfirmModelReasoning = { _, _ -> },
                             reducedMotion = true,
                         )
                     }
@@ -162,7 +161,6 @@ class ArWorkingLabelPipelineTest {
                             todos = emptyList(),
                             mcps = emptyList(),
                             skills = emptyList(),
-                            skillsRoot = "",
                             rawMessages = emptyList(),
                             expandedRawSeqs = emptySet(),
                             onToggleRow = {},

@@ -98,6 +98,13 @@
     <string name="ar_overview_mcp_item_summary">%1$d 工具 · %2$s</string>
     <string name="ar_overview_skills_title">Skill 技能清单</string>
     <string name="ar_overview_skills_count">%1$d 项</string>
+    <string name="ar_skill_builtin_badge">内置</string>
+    <string name="ar_skill_enable">启用技能</string>
+    <string name="ar_skill_disable">禁用技能</string>
+    <string name="ar_skill_install_title">安装技能</string>
+    <string name="ar_skill_install_hint">下载地址（zip）</string>
+    <string name="ar_skill_install_action">安装</string>
+    <string name="ar_skill_refresh">刷新技能</string>
     <string name="ar_overview_raw_title">原始消息与审计</string>
 
     <string name="ar_composer_sandbox_full">沙盒: 完全访问</string>
@@ -108,7 +115,6 @@
     <string name="ar_composer_approval_custom">计划审批: %1$s</string>
     <string name="ar_composer_placeholder_assistant">输入消息向助理提问或交流思路…（按 Enter 发送）</string>
     <string name="ar_composer_placeholder_work">输入消息或下一步指令…（按 Enter 发送）</string>
-    <string name="ar_composer_reasoning">推理: %1$s</string>
     <string name="ar_composer_attach_file">添加文件附件</string>
     <string name="ar_composer_attach_image">添加图片附件</string>
     <string name="ar_conversation_assistant_ready">助理 · 模型 %1$s 就绪</string>
@@ -129,6 +135,7 @@
     <string name="ar_req_status_blocked">受阻</string>
     <string name="ar_req_status_failed">失败</string>
     <string name="ar_req_status_done">已完成</string>
+    <string name="ar_req_status_none">无状态</string>
 
     <string name="ar_task_drawer_eyebrow">REQUIREMENT / 需求详情</string>
     <string name="ar_task_drawer_timestamps">创建 %1$s · 更新 %2$s</string>
@@ -141,6 +148,12 @@
     <string name="ar_task_drawer_revision_history">修订记录</string>
     <string name="ar_task_drawer_revision_empty">暂无修订记录</string>
     <string name="ar_task_drawer_revision_note">修订说明（必填）</string>
+    <string name="ar_task_drawer_session_records">关联会话</string>
+    <string name="ar_task_drawer_session_record_active">正在处理</string>
+    <string name="ar_task_drawer_session_record_processed">处理过任务</string>
+    <string name="ar_task_drawer_session_record_maintained">维护过信息</string>
+    <string name="ar_task_drawer_session_record_deleted_suffix">(已删除)</string>
+    <string name="ar_task_drawer_session_records_empty">暂无关联会话记录</string>
     <string name="ar_task_drawer_save">保存修改</string>
     <string name="ar_task_drawer_review_title">人工验收</string>
     <string name="ar_task_drawer_review_rejected_reason">驳回原因：%1$s</string>
@@ -190,6 +203,8 @@
     <string name="ar_popup_select_model">选择大语言模型</string>
     <string name="ar_popup_model_recommended">%1$s (推荐)</string>
     <string name="ar_popup_reasoning_title">推理档位</string>
+    <string name="ar_popup_no_reasoning">该模型不支持推理档位</string>
+    <string name="ar_popup_model_reasoning_hint">选择档位后，模型与推理一起应用</string>
     <string name="ar_popup_requirement_eyebrow">REQUIREMENT / 记录需求</string>
     <string name="ar_popup_requirement_title">新建需求看板条目</string>
     <string name="ar_popup_requirement_title_hint">需求标题，例如：优化三端通信链路</string>

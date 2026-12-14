@@ -8,6 +8,12 @@ import xyz.mederi.store.ProjectStore
 import xyz.mederi.store.ProviderStore
 import xyz.mederi.store.SessionStore
 import xyz.mederi.store.SettingsStore
+import xyz.mederi.skills.GitHubArchiveDownloader
+import xyz.mederi.skills.GitHubOfficialSkillResolver
+import xyz.mederi.skills.OfficialSkillArchiveDownloader
+import xyz.mederi.skills.OfficialSkillRefResolver
+import xyz.mederi.skills.OfficialSkillSource
+import xyz.mederi.skills.OfficialSkillSources
 
 /**
  * Mederi 核心配置。
@@ -36,6 +42,15 @@ class MederiConfig {
      * 首次启动自动落位（建目录 + 持久化键）。纯内存模式（无 configDir）忽略此值。
      */
     var workingDirectory: String? = null
+
+    /** 官方 skill 仓库来源（启动同步扫描的仓库清单）。 */
+    var officialSkillSources: List<OfficialSkillSource> = OfficialSkillSources.DEFAULT
+
+    /** 官方 skill 最新引用解析器（release tag / commit 兜底），测试可注入假实现。 */
+    var officialSkillRefResolver: OfficialSkillRefResolver = GitHubOfficialSkillResolver
+
+    /** 官方 skill 压缩包下载器，测试可注入假实现。 */
+    var officialSkillArchiveDownloader: OfficialSkillArchiveDownloader = GitHubArchiveDownloader
 
     /**
      * 旧版存储文件清理审批器。

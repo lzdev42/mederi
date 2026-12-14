@@ -7,6 +7,7 @@ import xyz.mederi.core.contract.models.ImageAttachment
 import xyz.mederi.core.contract.models.ModelOption
 import xyz.mederi.core.contract.models.PastedTextAttachment
 import xyz.mederi.core.contract.models.PlanApprovalRequest
+import xyz.mederi.core.contract.models.ReasoningMenu
 import xyz.mederi.core.contract.models.ProjectPlanItem
 import xyz.mederi.core.contract.models.ProviderConfig
 import xyz.mederi.core.contract.models.SubagentConfigItem
@@ -27,6 +28,7 @@ import xyz.mederi.ui.aeroui.ArInstallStage
 import xyz.mederi.ui.aeroui.ArMcpItem
 import xyz.mederi.ui.aeroui.ArPlanOverviewItem
 import xyz.mederi.ui.aeroui.ArRawMessageItem
+import xyz.mederi.ui.aeroui.ArMessageItem
 import xyz.mederi.ui.aeroui.ArRequirementItem
 import xyz.mederi.ui.aeroui.ArRequirementStatus
 import xyz.mederi.ui.aeroui.ArRequirementType
@@ -200,7 +202,6 @@ data class ArWorkspaceUiState(
     val planDetail: ArPlanDetailUi? = null,
     val todos: List<ArTodoItem> = emptyList(),
     val mcps: List<ArMcpItem> = emptyList(),
-    val skillsRoot: String = "~/.mederi/skills",
     val skills: List<ArSkillItem> = emptyList(),
     val rawMessages: List<ArRawMessageItem> = emptyList(),
     val expandedRawSeqs: Set<Int> = emptySet(),
@@ -238,6 +239,13 @@ data class ArWorkspaceUiState(
      * 本地补一条输入框上方可关错误条（与 toast 并存，可经 DismissConversationFeedback 清除）。
      */
     val localSendFeedbacks: Map<String, ArConversationFeedback> = emptyMap(),
+    /**
+     * 乐观用户气泡（首页「新建会话首发」专用）：发送瞬间本地插入、不等 core 快照。
+     * key = 会话 ID；[timeline] 只在当前会话匹配时并入，core 快照出现同一消息 ID 后由
+     * [settledOptimisticIds] 对齐撤下（发送失败同样撤下，绝不冒充已接纳）。
+     * 已接真的普通会话发送仍只由 core 快照驱动，不进本表。
+     */
+    val optimisticUserMessages: Map<String, List<ArMessageItem>> = emptyMap(),
     val openDiagnostic: ArInteractionKey? = null,
     val resuming: Set<ArInteractionKey> = emptySet(),
 
@@ -248,11 +256,29 @@ data class ArWorkspaceUiState(
     val isInstallingTools: Boolean = false,
     val isWelcomeModalOpen: Boolean = false
 ) {
+    /** 当前会话待对齐的乐观用户气泡（已按 core 快照里的同 ID 消息过滤，显示层零重复）。 */
+    private val activeOptimisticMessages: List<ArMessageItem>
+        get() {
+            val sessionId = currentSession?.id ?: return emptyList()
+            val pending = optimisticUserMessages[sessionId].orEmpty()
+            if (pending.isEmpty()) return emptyList()
+            val coreItems = sessionTimeline?.takeIf { it.sessionId == sessionId }?.items.orEmpty()
+            return pending.filterNot { candidate -> coreItems.any { it.hasMessageId(candidate.id) } }
+        }
+
     val timeline: List<ArTimelineItem>
-        get() = sessionTimeline?.takeIf { it.sessionId == currentSession?.id }?.items.orEmpty()
-    /** 当前会话的历史消息是否已到达（骨架屏挂载信号；sessionTimeline 为 null = 未到达，与空会话区分）。 */
+        get() {
+            val base = sessionTimeline?.takeIf { it.sessionId == currentSession?.id }?.items.orEmpty()
+            val optimistic = activeOptimisticMessages
+            return if (optimistic.isEmpty()) base else base + optimistic.map { ArTimelineItem.Message(it) }
+        }
+    /**
+     * 当前会话的历史消息是否已到达（骨架屏挂载信号；sessionTimeline 为 null = 未到达，与空会话区分）。
+     * 存在乐观气泡时视为已就绪：新会话本无历史，骨架屏会把刚发出的气泡盖住。
+     */
     val isTimelineLoaded: Boolean
-        get() = sessionTimeline?.sessionId == currentSession?.id
+        get() = sessionTimeline?.sessionId == currentSession?.id ||
+            currentSession?.id?.let { optimisticUserMessages[it].orEmpty().isNotEmpty() } == true
     val rollbackDraft: ArRollbackDraft?
         get() = currentSession?.id?.let(rollbackDrafts::get)
     val run: ArConversationRun
@@ -481,7 +507,12 @@ sealed interface ArWorkspaceIntent {
     data class ChangePlanApproval(val approval: String) : ArWorkspaceIntent
     data class ChangeApiKey(val apiKeyId: String?) : ArWorkspaceIntent
     data class ChangeModel(val model: String) : ArWorkspaceIntent
-    data class ChangeReasoning(val reasoning: String) : ArWorkspaceIntent
+    /**
+     * 模型 + 推理档位一起应用（合并选择器确认；单次落库，避免分两次写覆盖）。
+     * [reasoning] null = 该模型没有推理档位（档位清空，发送侧按关闭处理）；
+     * 非 null = 用户显式选择的档位（仍需按目标模型菜单校验，失效回落默认档）。
+     */
+    data class ChangeModelAndReasoning(val model: String, val reasoning: String?) : ArWorkspaceIntent
     data class UpdateComposerDraft(val text: String) : ArWorkspaceIntent
     /**
      * UI 本地草稿防抖落库 / 冲刷专用（350ms debounce / 切会话、离开屏幕 onDispose 冲刷时发）。
@@ -542,6 +573,10 @@ sealed interface ArWorkspaceIntent {
     // 4. 消息交互
     data class SendMessage(val text: String) : ArWorkspaceIntent
     data class SubmitHomePrompt(val prompt: String) : ArWorkspaceIntent
+    /** VM 内部：首页新建会话首发的乐观用户气泡入栈（纯状态转换，副作用在 VM）。 */
+    data class PostOptimisticUserMessage(val sessionId: String, val message: ArMessageItem) : ArWorkspaceIntent
+    /** VM 内部：撤下乐观气泡（core 快照已确认同 ID，或发送失败撤回；幂等）。 */
+    data class SettleOptimisticUserMessage(val sessionId: String, val messageId: String) : ArWorkspaceIntent
 
     // 5. 需求看板交互
     object OpenBoard : ArWorkspaceIntent
@@ -592,6 +627,9 @@ sealed interface ArWorkspaceIntent {
     object ConfirmCompact : ArWorkspaceIntent
     data class ToggleMcp(val index: Int) : ArWorkspaceIntent
     data class RemoveSkill(val index: Int) : ArWorkspaceIntent
+    data class SetSkillEnabled(val name: String, val enabled: Boolean) : ArWorkspaceIntent
+    data class InstallSkill(val url: String) : ArWorkspaceIntent
+    object RefreshSkills : ArWorkspaceIntent
     data class ToggleRawMessage(val seq: Int) : ArWorkspaceIntent
     data class StopBgTask(val taskId: String) : ArWorkspaceIntent
     data class CancelAgentJob(val jobId: String) : ArWorkspaceIntent
@@ -655,6 +693,23 @@ internal fun resolveArModelOption(modelIdOrName: String, providers: List<Provide
         .firstOrNull { it.id == modelIdOrName || it.providerModelId == modelIdOrName || it.name == modelIdOrName }
 
 /**
+ * 全部启用模型的推理档位菜单（模型 ID → [ReasoningMenu.derive] 结果）——合并选择器右列数据源。
+ * 与 [resolveReasoningForModel] 同口径：供应商参数优先，未配置时用模型自身勾选（小写同名）；
+ * 推导为空 = 该模型没有推理档位（选择器右列显示「不支持」，不展示假选项）。
+ */
+internal fun resolveArReasoningMenus(providers: List<ProviderConfig>): Map<String, List<String>> =
+    buildMap {
+        providers.filter { it.isConnected }.forEach { provider ->
+            provider.models.filter { it.isEnabled }.forEach { model ->
+                val providerLevels = provider.reasoningLevels.ifEmpty {
+                    model.reasoningLevels.associateWith { it.lowercase() }
+                }
+                put(model.id, ReasoningMenu.derive(providerLevels, model.reasoningLevels))
+            }
+        }
+    }
+
+/**
  * 解析「当前模型对应的 API Key 选择」（纯函数，Reducer 切模型联动 / ViewModel hydrate / uiState 标签聚合共用唯一口径）：
  * 1) [persistedKey]（会话落库 key / 当前态 key）归属该模型的供应商 → 优先（含 [API_KEY_ROTATION_ID] 轮询哨兵）；
  * 2) 否则 [remembered] 命中该供应商（value null = 显式默认密钥）→ 用它；
@@ -683,6 +738,29 @@ internal fun resolveArApiKeyName(keyId: String?, providers: List<ProviderConfig>
     keyId?.let { id ->
         providers.firstNotNullOfOrNull { p -> p.apiKeys.firstOrNull { it.id == id }?.name }
     }
+
+/**
+ * 时间线条目是否承载指定 core 消息 ID（用户消息条目 id == message.id，且 [ArMessageItem.messageId] 同值；
+ * 工具/过程条目按内部消息递归）。乐观气泡对齐与显示层去重共用本判据，保证「同 ID 只出现一次」。
+ */
+internal fun ArTimelineItem.hasMessageId(id: String): Boolean = when (this) {
+    is ArTimelineItem.Message -> message.id == id || message.messageId == id
+    is ArTimelineItem.Tools -> messages.any { it.id == id || it.messageId == id }
+    is ArTimelineItem.Process -> items.any { it.hasMessageId(id) }
+}
+
+/**
+ * 当前会话中已被 core 快照确认的乐观气泡消息 ID（出现即可从本地态撤下，信息零残留）。
+ * 纯函数：只读 [ArWorkspaceUiState.optimisticUserMessages] 与当前会话的 core 时间线，
+ * 由 ViewModel 据此下发 `SettleOptimisticUserMessage`（对齐本身无副作用）。
+ */
+internal fun ArWorkspaceUiState.settledOptimisticIds(): List<String> {
+    val sessionId = currentSession?.id ?: return emptyList()
+    val pending = optimisticUserMessages[sessionId].orEmpty()
+    if (pending.isEmpty()) return emptyList()
+    val coreItems = sessionTimeline?.takeIf { it.sessionId == sessionId }?.items.orEmpty()
+    return pending.map { it.id }.filter { id -> coreItems.any { it.hasMessageId(id) } }
+}
 
 /**
  * Aero UI 单次副作用事件。

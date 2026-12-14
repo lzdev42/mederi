@@ -51,15 +51,18 @@ import xyz.mederi.core.contract.models.PlanDetail
 import xyz.mederi.core.contract.models.ProjectPlanItem
 import xyz.mederi.core.contract.models.SandboxSettings
 import xyz.mederi.core.contract.models.UpdateSubagentGlobalSettingsInput
+import xyz.mederi.currentTimeMillis
 import xyz.mederi.ui.aeroui.ArAgentJob
 import xyz.mederi.ui.aeroui.ArAppMode
 import xyz.mederi.ui.aeroui.ArDocumentItem
 import xyz.mederi.ui.aeroui.ArMcpItem
+import xyz.mederi.ui.aeroui.ArMessageItem
 import xyz.mederi.ui.aeroui.ArRequirementItem
 import xyz.mederi.ui.aeroui.ArScreenRoute
 import xyz.mederi.ui.aeroui.ArSessionItem
 import xyz.mederi.ui.aeroui.ArSessionType
 import xyz.mederi.ui.aeroui.ArSkillItem
+import xyz.mederi.ui.aeroui.ArUserImageAttachment
 import xyz.mederi.ui.aeroui.ArWorkspaceItem
 import xyz.mederi.ui.aeroui.components.ArConversationFeedback
 import xyz.mederi.ui.aeroui.data.ArAssistantMemory
@@ -90,6 +93,8 @@ import xyz.mederi.ui.aeroui.mvi.ArWorkspaceUiState
 import xyz.mederi.ui.aeroui.mvi.resolveArApiKeyName
 import xyz.mederi.ui.aeroui.mvi.resolveArApiKeySelection
 import xyz.mederi.ui.aeroui.mvi.resolveArModelOption
+import xyz.mederi.ui.aeroui.mvi.resolveArReasoningMenus
+import xyz.mederi.ui.aeroui.mvi.settledOptimisticIds
 import xyz.mederi.ui.aeroui.projectArConversationTimeline
 import xyz.mederi.ui.aeroui.settings.ArSettingsCommand
 import xyz.mederi.ui.aeroui.settings.ArSettingsData
@@ -100,6 +105,7 @@ import xyz.mederi.ui.aeroui.settings.toExecutionPermissionMode
 import xyz.mederi.ui.aeroui.theme.ArThemeMode
 import xyz.mederi.ui.aeroui.tools.ArDockFile
 import xyz.mederi.util.PromptComposer
+import xyz.mederi.util.TimeFormatter
 import kotlin.concurrent.Volatile
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
@@ -201,9 +207,8 @@ class ArWorkspaceViewModel(
         repository.observeCompactionThresholdPercent().guardedRead().distinctUntilChanged(),
         repository.observeMcpServers().guardedRead().distinctUntilChanged(),
         repository.observeSkills().guardedRead().distinctUntilChanged(),
-        repository.observeSkillsRoot().guardedRead().distinctUntilChanged(),
-    ) { overview, thresholdPercent, mcps, skills, skillsRoot ->
-        OverviewSlice(overview, thresholdPercent, mcps, skills, skillsRoot)
+    ) { overview, thresholdPercent, mcps, skills ->
+        OverviewSlice(overview, thresholdPercent, mcps, skills)
     }
 
     private val environmentSliceFlow = combine(
@@ -392,7 +397,6 @@ class ArWorkspaceViewModel(
             rawMessages = ov.overview.rawMessages,
             mcps = ov.mcps,
             skills = ov.skills,
-            skillsRoot = ov.skillsRoot,
             runtimeTools = env.runtime.tools,
             installStage = env.runtime.installStage,
             terminalLogs = env.runtime.terminalLogs,
@@ -497,6 +501,25 @@ class ArWorkspaceViewModel(
                         repository.getSandboxSettings(workspaceId)
                     }
                 }
+        }
+
+        // 乐观气泡对齐：首页首发的用户气泡一旦在 core 快照里出现同一消息 ID，就从本地态撤下。
+        // 显示层已按 ID 去重（同一 ID 不会出现两次），这里负责清残留——否则用户回滚掉该消息后，
+        // 陈旧本地态会把气泡"复活"成一条 core 并不存在的消息。
+        viewModelScope.launch {
+            uiState.collect { state ->
+                val sessionId = state.currentSession?.id ?: return@collect
+                val settled = state.settledOptimisticIds()
+                if (settled.isEmpty()) return@collect
+                _localState.update { local ->
+                    settled.fold(local) { acc, messageId ->
+                        ArWorkspaceReducer.reduce(
+                            acc,
+                            ArWorkspaceIntent.SettleOptimisticUserMessage(sessionId, messageId),
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -956,7 +979,25 @@ class ArWorkspaceViewModel(
                     persistConversationSettings(sessionId, _localState.value.copy(settingsData = snapshot.settingsData))
                 }
             }
-            is ArWorkspaceIntent.ChangeReasoning,
+            // 合并选择器：模型 + 档位一次应用一次落库。Reducer 已写入两者；
+            // 显式档位仍需按目标模型菜单校验（配置变更后可能失效 → 回落默认档），
+            // null = 该模型无推理档位 → 空白档位（发送侧解析为关闭，不沿用旧模型档位）。
+            is ArWorkspaceIntent.ChangeModelAndReasoning -> {
+                val targetMenu = resolveArReasoningMenus(snapshot.settingsData.providers)[
+                    resolveArModelOption(intent.model, snapshot.settingsData.providers)?.id ?: intent.model
+                ].orEmpty()
+                val level = intent.reasoning
+                    ?.takeIf { picked -> targetMenu.any { it.equals(picked, ignoreCase = true) } }
+                    ?: ReasoningMenu.resolve(null, targetMenu)
+                    ?: ""
+                if (level != _localState.value.currentReasoning) {
+                    _localState.update { it.copy(currentReasoning = level) }
+                }
+                val sessionId = snapshot.currentSession?.id ?: return true
+                viewModelScope.launch {
+                    persistConversationSettings(sessionId, _localState.value.copy(settingsData = snapshot.settingsData))
+                }
+            }
             is ArWorkspaceIntent.ChangeApiKey -> {
                 val sessionId = snapshot.currentSession?.id ?: return true
                 viewModelScope.launch {
@@ -998,6 +1039,13 @@ class ArWorkspaceViewModel(
                 val skill = snapshot.skills.getOrNull(intent.index) ?: return true
                 launchWithFailureToast { repository.uninstallSkill(skill.name) }
             }
+            is ArWorkspaceIntent.SetSkillEnabled -> launchWithFailureToast {
+                repository.setSkillEnabled(intent.name, intent.enabled)
+            }
+            is ArWorkspaceIntent.InstallSkill -> launchWithFailureToast {
+                repository.installSkill(intent.url)
+            }
+            ArWorkspaceIntent.RefreshSkills -> repository.refreshSkills()
             is ArWorkspaceIntent.StopBgTask -> launchWithFailureToast {
                 repository.stopBackgroundTask(intent.taskId)
             }
@@ -1488,6 +1536,7 @@ class ArWorkspaceViewModel(
         return true
     }
 
+    @OptIn(ExperimentalUuidApi::class)
     private fun submitHomePrompt(prompt: String, snapshot: ArWorkspaceUiState) {
         val promptText = prompt.trim()
         val pastedTexts = snapshot.pendingPastedTexts
@@ -1505,6 +1554,9 @@ class ArWorkspaceViewModel(
             )
         }
         val appMode = snapshot.appMode
+        // 首发乐观回显：稳定消息 ID 发送时即定（core 落库沿用该 ID），发送链路（建会话 → 工作区解析
+        // → 落库 → 快照回查）未返回前气泡已在界面上；core 快照出现同 ID 后由对齐器撤下本地副本。
+        val messageId = "msg_${Uuid.random()}"
         if (appMode == ArAppMode.CHAT) {
             // 助理旁聊：core createAssistantConversation 要求非空标题，沿用回退链
             // 正文前 18 字 → 首条粘贴文本首行前 18 字 → 首图名 → 会话标题/工作区名
@@ -1524,7 +1576,11 @@ class ArWorkspaceViewModel(
                                 appMode = ArAppMode.CHAT,
                             )
                         }
-                        sendConversationMessage(newSideChat.id, promptText, snapshot, attachments, pastedTexts, images)
+                        postOptimisticUserMessage(newSideChat.id, messageId, promptText, pastedTexts, images)
+                        sendConversationMessage(
+                            newSideChat.id, promptText, snapshot, attachments, pastedTexts, images,
+                            messageId = messageId,
+                        )
                     }
                     .onFailure { emitErrorToast(it) }
             }
@@ -1541,10 +1597,42 @@ class ArWorkspaceViewModel(
                                 appMode = ArAppMode.AGENT,
                             )
                         }
-                        sendConversationMessage(newSession.id, promptText, snapshot, attachments, pastedTexts, images)
+                        postOptimisticUserMessage(newSession.id, messageId, promptText, pastedTexts, images)
+                        sendConversationMessage(
+                            newSession.id, promptText, snapshot, attachments, pastedTexts, images,
+                            messageId = messageId,
+                        )
                     }
                     .onFailure { emitErrorToast(it) }
             }
+        }
+    }
+
+    /**
+     * 首页首发乐观气泡：与 core 落库后 `projectUserMessage` 的投影口径一致——
+     * 正文取 `PromptComposer.parse(compose(text, pastedTexts))` 的主指令（卡片化粘贴文本原样回填），
+     * 图片走缩略图模型。只做显示，不参与任何持久化（[messageId] 是 core 的落库 ID）。
+     */
+    private fun postOptimisticUserMessage(
+        sessionId: String,
+        messageId: String,
+        text: String,
+        pastedTexts: List<PastedTextAttachment>,
+        images: List<ImageAttachment>,
+    ) {
+        val parsed = PromptComposer.parse(PromptComposer.compose(text, pastedTexts))
+        val optimistic = ArMessageItem(
+            id = messageId,
+            isUser = true,
+            authorName = "You",
+            content = parsed.instruction,
+            timestamp = TimeFormatter.formatShortTime(currentTimeMillis()),
+            messageId = messageId,
+            userImages = images.map { ArUserImageAttachment(name = it.name, url = it.base64DataUrl) },
+            userPastedTexts = parsed.pastedTexts,
+        )
+        _localState.update {
+            ArWorkspaceReducer.reduce(it, ArWorkspaceIntent.PostOptimisticUserMessage(sessionId, optimistic))
         }
     }
 
@@ -1587,6 +1675,13 @@ class ArWorkspaceViewModel(
         try {
             repository.sendMessage(conversationId, promptInput).onFailure { failure ->
                 emitErrorToast(failure)
+                // 首发乐观气泡在发送失败时必须撤下：core 没有接纳这条消息，留着就是假成功
+                // （错误条 + toast 已给出失败反馈，气泡只剩误导）。
+                messageId?.let { failedId ->
+                    _localState.update {
+                        ArWorkspaceReducer.reduce(it, ArWorkspaceIntent.SettleOptimisticUserMessage(conversationId, failedId))
+                    }
+                }
                 // 直发失败：core 快照无 errorMessage（turn 未启动），本地补一条输入框上方可关错误条
                 // （与 toast 并存，可经 DismissConversationFeedback 清除；会话重启 / 重发成功自然清零）
                 _localState.update { cur ->
@@ -1721,6 +1816,9 @@ class ArWorkspaceViewModel(
             model.reasoningLevels.associateWith { it.lowercase() }
         }
         val menu = ReasoningMenu.derive(providerLevels, model.reasoningLevels)
+        // 该模型没有推理档位 → 返回空白：发送侧 omit reasoning（不把上一个模型的档位名字带过去，
+        // 也不编造 "NONE" 作为假档位；会话落库 thinkingLevel 随之为 null）
+        if (menu.isEmpty()) return ""
         return ReasoningMenu.resolve(memoryLevel, menu) ?: memoryLevel ?: "NONE"
     }
 
@@ -1853,7 +1951,6 @@ private data class OverviewSlice(
     val thresholdPercent: Int,
     val mcps: List<ArMcpItem>,
     val skills: List<ArSkillItem>,
-    val skillsRoot: String,
 )
 
 private data class EnvironmentSlice(

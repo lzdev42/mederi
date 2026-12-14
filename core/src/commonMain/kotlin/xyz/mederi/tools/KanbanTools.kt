@@ -54,7 +54,7 @@ class KanbanTools(
         val summary: String? = null,
         @LLMDescription("Full detail content (spec / repro steps). Never shown in lists. Optional for add/update.")
         val detail: String? = null,
-        @LLMDescription("Status: BACKLOG | IN_PROGRESS | IN_REVIEW | BLOCKED | FAILED | DONE (uppercase).")
+        @LLMDescription("Status: NONE | BACKLOG | IN_PROGRESS | IN_REVIEW | BLOCKED | FAILED | DONE (uppercase). REQUIRED for add; optional for update (null = unchanged).")
         val status: String? = null,
         @LLMDescription("Type: REQUIREMENT | BUG (uppercase). Defaults to REQUIREMENT for add.")
         val type: String? = null,
@@ -173,11 +173,15 @@ class KanbanTools(
         }.getOrElse { "Error: failed to list done kanban items: ${it.message}" }
     }
 
-    /** add：title 必填；type 缺省 REQUIREMENT，status 缺省 BACKLOG；返回新建概要（含 id）。 */
+    /** add：title 与 status 必填（status 不再静默缺省 BACKLOG）；type 缺省 REQUIREMENT；返回新建概要（含 id）。 */
     private suspend fun doAdd(args: KanbanToolArgs): String {
         val title = args.title?.trim().orEmpty()
         if (title.isEmpty()) {
             return "Error: add requires a non-blank title."
+        }
+        // 状态必填：AI 忘填时报错自纠，不静默落 BACKLOG（卡是真理源，初始状态必须由调用方决定）。
+        if (args.status.isNullOrBlank()) {
+            return "Error: add requires a non-blank status. Valid values: ${RequirementStatus.entries.joinToString(", ") { it.name }}."
         }
         val typeError = validateType(args.type) ?: validateStatus(args.status)
         if (typeError != null) return typeError
@@ -188,7 +192,7 @@ class KanbanTools(
                 title = title,
                 summary = args.summary.orEmpty(),
                 detail = args.detail.orEmpty(),
-                status = parseStatus(args.status) ?: RequirementStatus.BACKLOG,
+                status = parseStatus(args.status)!!,
                 sessionId = "",
             )
         }.getOrElse { return "Error: failed to create kanban item: ${it.message}" }
@@ -246,6 +250,7 @@ class KanbanTools(
     private fun parseType(raw: String?): RequirementType? =
         raw?.trim()?.uppercase()?.let { v -> RequirementType.entries.firstOrNull { it.name == v } }
 
+    /** 解析状态枚举名（含 NONE）；非法/未提供返回 null，由 validateStatus / 调用点决定错误策略。 */
     private fun parseStatus(raw: String?): RequirementStatus? =
         raw?.trim()?.uppercase()?.let { v -> RequirementStatus.entries.firstOrNull { it.name == v } }
 
@@ -254,7 +259,7 @@ class KanbanTools(
         raw?.takeIf { parseType(it) == null }
             ?.let { "Error: invalid type '$it'. Valid values: ${RequirementType.entries.joinToString(", ") { it.name }}." }
 
-    /** 非 null 且非法时返回错误说明；null（未提供）或合法返回 null。 */
+    /** 非 null 且不在七枚举（含 NONE）内时返回错误说明；null（未提供）或合法返回 null。 */
     private fun validateStatus(raw: String?): String? =
         raw?.takeIf { parseStatus(it) == null }
             ?.let { "Error: invalid status '$it'. Valid values: ${RequirementStatus.entries.joinToString(", ") { it.name }}." }

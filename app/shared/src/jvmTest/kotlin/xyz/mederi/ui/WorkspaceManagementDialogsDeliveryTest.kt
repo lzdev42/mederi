@@ -77,20 +77,6 @@ class WorkspaceManagementDialogsDeliveryTest {
     }
 
     @Test
-    fun skillDirectoryTrimsSubmissionAndCancelDoesNotSave() = runComposeUiTest {
-        val submitted = mutableListOf<String>(); var dismisses = 0; var save = ""; var cancel = ""
-        setContent { AppTheme {
-            save = stringResource(Res.string.skill_save); cancel = stringResource(Res.string.cancel)
-            SetSkillRootDialog("/original/directory", { dismisses++ }, { path -> submitted += path; Result.failure(IllegalStateException("fixture directory error")) }, LocalMederiColors.current)
-        } }
-        onNode(hasSetTextAction()).assertTextContains("/original/directory").performTextReplacement("  /new/path with spaces  ")
-        onNodeWithText(save).performScrollTo().performClick()
-        onNodeWithText("fixture directory error").assertExists()
-        onNodeWithText(cancel).performScrollTo().performClick()
-        runOnIdle { assertEquals(listOf("/new/path with spaces"), submitted); assertEquals(1, dismisses) }
-    }
-
-    @Test
     fun uninstallUsesCommonConfirmationRetainsFailureAndPreventsRepeatedRemoval() = runComposeUiTest {
         val results = Channel<Result<Unit>>(Channel.UNLIMITED); var removes = 0; var dismisses = 0
         val open = mutableStateOf(true); var remove = ""; var busy = ""; var cancel = ""; var message = ""

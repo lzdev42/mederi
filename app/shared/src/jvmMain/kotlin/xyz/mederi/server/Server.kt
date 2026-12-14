@@ -74,9 +74,8 @@ import xyz.mederi.core.contract.dto.InstallMcpServerInput
 import xyz.mederi.core.contract.dto.InstallSkillInput
 import xyz.mederi.core.contract.dto.McpServerJsonResponse
 import xyz.mederi.core.contract.dto.SetMcpServerEnabledInput
-import xyz.mederi.core.contract.dto.SetSkillsRootInput
+import xyz.mederi.core.contract.dto.SetSkillEnabledInput
 import xyz.mederi.core.contract.dto.SetWorkingDirectoryInput
-import xyz.mederi.core.contract.dto.SkillsRootResponse
 import xyz.mederi.core.contract.dto.WorkingDirectoryResponse
 import xyz.mederi.core.contract.dto.UpdateConversationSettingsInput
 import xyz.mederi.core.contract.dto.UpdateMcpServerInput
@@ -489,6 +488,7 @@ fun Route.v1Routes(aiCore: AiCore) {
             )
         )
     }
+    // 看板详情：薄转调 AiCore；sessionRecords 已由 MederiAiCore 的 DTO 映射带出，路由不二次构造 DTO。
     get("/v1/requirements/{id}") {
         call.respondResult(aiCore.getRequirementDetail(call.parameters["id"]!!))
     }
@@ -714,16 +714,13 @@ fun Route.v1Routes(aiCore: AiCore) {
     get("/v1/skills") {
         call.respondResult(aiCore.listSkills())
     }
-    get("/v1/skills/root") {
-        call.respondResult(aiCore.getSkillsRoot().map { SkillsRootResponse(it) })
-    }
-    post("/v1/skills/root") {
-        val input = call.receive<SetSkillsRootInput>()
-        call.respondResult(aiCore.setSkillsRoot(input.path))
-    }
     post("/v1/skills/install") {
         val input = call.receive<InstallSkillInput>()
         call.respondResult(aiCore.installSkill(input.url))
+    }
+    post("/v1/skills/{name}/enabled") {
+        val input = call.receive<SetSkillEnabledInput>()
+        call.respondResult(aiCore.setSkillEnabled(call.parameters["name"]!!, input.enabled))
     }
     delete("/v1/skills/{name}") {
         call.respondResult(aiCore.uninstallSkill(call.parameters["name"]!!))

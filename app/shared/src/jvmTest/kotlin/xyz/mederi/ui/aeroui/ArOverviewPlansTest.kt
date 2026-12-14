@@ -50,7 +50,6 @@ class ArOverviewPlansTest {
                                 todos = emptyList(),
                                 mcps = emptyList(),
                                 skills = emptyList(),
-                                skillsRoot = "",
                                 rawMessages = emptyList(),
                                 expandedRawSeqs = emptySet(),
                                 onToggleRow = {},

@@ -92,7 +92,6 @@ import xyz.mederi.ui.aeroui.ArSessionType
 import xyz.mederi.ui.aeroui.ArSkillItem
 import xyz.mederi.ui.aeroui.ArWorkspaceItem
 import xyz.mederi.ui.aeroui.components.ArIconButton
-import xyz.mederi.ui.aeroui.components.ArReasoningOptionKeys
 import xyz.mederi.ui.aeroui.components.ArSelectableRow
 import xyz.mederi.ui.aeroui.components.arSessionDisplayTitle
 import xyz.mederi.ui.aeroui.theme.ArDimens
@@ -135,8 +134,7 @@ fun ArHomeScreen(
     onSelectBranch: (String) -> Unit,
     onSelectSandbox: (String) -> Unit,
     onSelectApproval: (String) -> Unit,
-    onSelectModel: (String) -> Unit,
-    onSelectReasoning: (String) -> Unit,
+    onConfirmModelReasoning: (modelId: String, reasoning: String?) -> Unit,
     modifier: Modifier = Modifier,
     containerColor: Color = Color.Transparent,
     draftText: String? = null,
@@ -145,7 +143,7 @@ fun ArHomeScreen(
     onPersistHomeDraft: (String) -> Unit = {},
     models: List<ModelOption> = emptyList(),
     providerNames: Map<String, String> = emptyMap(),
-    reasoningOptions: List<String> = ArReasoningOptionKeys,
+    reasoningMenus: Map<String, List<String>> = emptyMap(),
     apiKeys: List<ApiKeyOption> = emptyList(),
     currentApiKeyId: String? = null,
     currentApiKeyLabel: String = currentWorkspace.apiKey,
@@ -306,15 +304,14 @@ fun ArHomeScreen(
                         onSelectBranch = onSelectBranch,
                         onSelectSandbox = onSelectSandbox,
                         onSelectApproval = onSelectApproval,
-                        onSelectModel = onSelectModel,
-                        onSelectReasoning = onSelectReasoning,
+                        onConfirmModelReasoning = onConfirmModelReasoning,
                         isAssistantMode = isChat,
                         placeholder = stringResource(if (isChat) Res.string.ar_home_placeholder_chat else Res.string.ar_home_placeholder_work),
                         inputMinHeight = 68.dp,
                         modifier = Modifier.fillMaxWidth(),
                         models = models,
                         providerNames = providerNames,
-                        reasoningOptions = reasoningOptions,
+                        reasoningMenus = reasoningMenus,
                         apiKeys = apiKeys,
                         currentApiKeyId = currentApiKeyId,
                         currentApiKeyLabel = currentApiKeyLabel,

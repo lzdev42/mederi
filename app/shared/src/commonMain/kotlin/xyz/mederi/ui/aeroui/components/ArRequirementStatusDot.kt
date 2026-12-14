@@ -29,6 +29,7 @@ fun ArRequirementStatusDot(
         ArRequirementStatus.BLOCKED -> colors.purple
         ArRequirementStatus.FAILED -> colors.dotError
         ArRequirementStatus.DONE -> colors.dotDone
+        ArRequirementStatus.NONE -> colors.textMuted
     }
 
     Box(
