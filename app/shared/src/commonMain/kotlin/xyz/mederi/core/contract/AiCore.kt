@@ -181,6 +181,14 @@ interface AiCore {
         Result.failure(UnsupportedOperationException("Requirement plans unavailable"))
 
     /**
+     * 标记该计划的完成汇报已读（幂等）；不改计划状态与正文，只写宿主的项目级已读表。
+     * 桌面经 [xyz.mederi.core.bridge.MederiAiCore] 写计划存储；遥控端经
+     * [xyz.mederi.core.bridge.ServerAiCore] POST 路由。默认失败 = 宿主不支持。
+     */
+    suspend fun markPlanReportRead(projectId: String, planId: String): Result<Unit> =
+        Result.failure(UnsupportedOperationException("Plan report read unavailable"))
+
+    /**
      * 项目级计划观察流：首帧全量列表，此后 PLAN_PROGRESS / PLAN_APPROVAL_REQUESTED /
      * PLAN_APPROVAL_RESOLVED 事件到达即整表重拉（不按项目精确过滤，聚合本身按 projectId 收集）。
      * MederiAiCore 进程内订阅会话事件总线；ServerAiCore 经 `GET /v1/projects/{id}/plans/stream`

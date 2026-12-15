@@ -225,6 +225,10 @@
     <string name="settings_remote_state_running">已开启 · 手机/浏览器遥控本机</string>
     <string name="settings_remote_state_failed">启动失败</string>
     <string name="settings_remote_port_fallback">上次使用的端口被占用，已自动改用 %1$d</string>
+    <string name="settings_remote_port_label">监听端口</string>
+    <string name="settings_remote_port_note">范围 1-65535；运行中修改会立即以新端口重启服务</string>
+    <string name="settings_remote_port_invalid">端口必须是 1-65535 之间的数字</string>
+    <string name="settings_remote_port_save">保存端口</string>
     <string name="settings_remote_lan_address">局域网地址：http://%1$s:%2$d</string>
     <string name="settings_remote_no_lan">未检测到局域网地址</string>
     <string name="settings_remote_password_label">遥控密码（可留空）</string>
@@ -1198,4 +1202,8 @@
     <string name="ar_delete_session_title">删除会话</string>
     <string name="ar_delete_session_message">确定删除会话「%1$s」吗？此操作不可撤销。</string>
     <string name="ar_session_untitled">未命名会话</string>
+    <!-- 关闭窗口时的退出确认 -->
+    <string name="app_close_confirm_title">确认退出</string>
+    <string name="app_close_confirm_message">确定要退出 Mederi 吗？未完成的任务将被中断。</string>
+    <string name="app_close_confirm_exit">退出</string>
 </resources>

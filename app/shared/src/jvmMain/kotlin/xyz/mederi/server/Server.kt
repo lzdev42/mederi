@@ -444,6 +444,11 @@ fun Route.v1Routes(aiCore: AiCore) {
         call.respondResult(aiCore.getProjectPlans(call.parameters["projectId"]!!))
     }
 
+    // 汇报已读：幂等写项目级读表，不改计划状态；桌面/遥控共用同一契约语义
+    post("/v1/projects/{projectId}/plans/{planId}/report-read") {
+        call.respondResult(aiCore.markPlanReportRead(call.parameters["projectId"]!!, call.parameters["planId"]!!))
+    }
+
     // 项目计划观察流：AiCore.observeProjectPlans 的首帧 + 事件重拉结果，整表快照逐帧下发
     sse("/v1/projects/{projectId}/plans/stream") {
         heartbeat {

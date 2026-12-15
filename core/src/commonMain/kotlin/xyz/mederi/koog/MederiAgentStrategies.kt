@@ -382,8 +382,14 @@ private suspend fun ai.koog.agents.core.agent.session.AIAgentLLMWriteSession.col
 ): Message.Assistant {
     val startNs = System.nanoTime()
     val responseId = persister?.beginResponse()
-    val response = requestTurnStreaming()
-        .collectAssistantPreservingPartial(persister, responseId, tools, recoveryState)
+    // 只在此入口标记模型响应数据非法；半截正文/推理已由 collectAssistantPreservingPartial 先落库再 rethrow，
+    // 取消与工具参数失败经 wrapModelResponseDataFailure 原样上抛，压缩策略不经过这里。
+    val response = try {
+        requestTurnStreaming()
+            .collectAssistantPreservingPartial(persister, responseId, tools, recoveryState)
+    } catch (error: Throwable) {
+        throw wrapModelResponseDataFailure(error)
+    }
         .let { if (responseId != null) it.copy(id = responseId) else it }
     val durationMs = (System.nanoTime() - startNs) / 1_000_000
     // requestLLMStreaming() 不会自动追加响应。空响应只保留在历史诊断中。

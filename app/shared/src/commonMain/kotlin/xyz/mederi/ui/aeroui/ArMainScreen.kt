@@ -1,5 +1,10 @@
 package xyz.mederi.ui.aeroui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -40,7 +45,7 @@ import xyz.mederi.isMacPlatform
 import xyz.mederi.ui.aeroui.board.ArBoardView
 import xyz.mederi.ui.aeroui.board.ArDocCreateModal
 import xyz.mederi.ui.aeroui.board.ArDocDrawer
-import xyz.mederi.ui.aeroui.board.ArTaskDrawer
+import xyz.mederi.ui.aeroui.board.ArRequirementDetailPage
 import xyz.mederi.ui.aeroui.components.ArAddTaskModal
 import xyz.mederi.ui.aeroui.components.ArAmbientGlow
 import xyz.mederi.ui.aeroui.components.ArCompactConfirmModal
@@ -48,8 +53,9 @@ import xyz.mederi.ui.aeroui.components.ArItemActionKind
 import xyz.mederi.ui.aeroui.components.ArItemActionModals
 import xyz.mederi.ui.aeroui.settings.ArSessionAgentSettingsDialog
 import xyz.mederi.ui.aeroui.components.ArConversationDiagnosticDialog
-import xyz.mederi.ui.aeroui.components.ArPlanDocumentDialog
 import xyz.mederi.ui.aeroui.components.ArPlanDetailDialog
+import xyz.mederi.ui.aeroui.components.ArReaderDialog
+import xyz.mederi.ui.aeroui.components.ArReaderDrawer
 import xyz.mederi.ui.aeroui.components.ArWorkspaceModal
 import xyz.mederi.ui.aeroui.components.arSessionDisplayTitle
 import xyz.mederi.ui.aeroui.data.AppStateArPreferencesSource
@@ -57,6 +63,8 @@ import xyz.mederi.ui.aeroui.data.ArCoreRepository
 import xyz.mederi.ui.aeroui.data.AppStateArRemoteHost
 import xyz.mederi.ui.aeroui.home.ArHomeScreen
 import xyz.mederi.ui.aeroui.mvi.ArWorkspaceEffect
+import xyz.mederi.ui.aeroui.mvi.ArReaderShell
+import xyz.mederi.ui.aeroui.mvi.ArReaderRequest
 import xyz.mederi.ui.aeroui.mvi.resolveArReasoningMenus
 import xyz.mederi.ui.aeroui.mvi.ArWorkspaceIntent
 import xyz.mederi.ui.aeroui.settings.ArSettingsScreen
@@ -381,6 +389,19 @@ private fun ArMainScreenContent(
                                 bgTasks = uiState.bgTasks,
                                 plans = uiState.plans,
                                  projectPlans = uiState.projectPlans,
+                                 onOpenPlanReport = { plan ->
+                                     viewModel.processIntent(
+                                         ArWorkspaceIntent.OpenReader(
+                                             ArReaderRequest.PlanReport(
+                                                 projectId = uiState.currentWorkspace.id,
+                                                 planId = plan.id,
+                                                 sessionId = plan.sessionId,
+                                                 title = plan.title,
+                                             ),
+                                             ArReaderShell.MODAL,
+                                         ),
+                                     )
+                                 },
                                 todos = uiState.todos,
                                 mcps = uiState.mcps,
                                 skills = uiState.skills,
@@ -434,50 +455,169 @@ private fun ArMainScreenContent(
                 }
             }
 
-    // 全局需求详情滑出抽屉
-            ArTaskDrawer(
-                requirement = uiState.activeRequirementDrawer,
-                detail = uiState.activeRequirementDetail,
-                onClose = {
-                    viewModel.processIntent(ArWorkspaceIntent.CloseRequirementDetail)
-                },
-                onUpdateRequirement = { req, note ->
-                    viewModel.processIntent(ArWorkspaceIntent.UpdateRequirement(req, note))
-                },
-                onDeleteRequirement = { id ->
-                    viewModel.processIntent(ArWorkspaceIntent.DeleteRequirement(id))
-                },
-                onLoadDetail = { id ->
-                    viewModel.processIntent(ArWorkspaceIntent.LoadRequirementDetail(id))
-                },
-                reviewSubmitting = uiState.activeRequirementDrawer?.id?.let { id ->
-                    id in uiState.reviewSubmittingRequirementIds
-                } ?: false,
-                requirementPlans = uiState.activeRequirementPlans.takeIf {
-                    uiState.activeRequirementPlansForId == uiState.activeRequirementDrawer?.id
-                }.orEmpty(),
-                planReport = uiState.activeRequirementPlanReport,
-                 // 当前项目工作会话流：抽屉内「正在处理」由 RUNNING 实时派生，不落库
-                 sessions = uiState.sessions,
-                onApproveRequirement = { id ->
-                    viewModel.processIntent(ArWorkspaceIntent.ApproveRequirement(id))
-                },
-                onRejectRequirement = { id, reason ->
-                    viewModel.processIntent(ArWorkspaceIntent.RejectRequirement(id, reason))
-                },
-                onLoadRequirementPlans = { id ->
-                    viewModel.processIntent(ArWorkspaceIntent.LoadRequirementPlans(id))
-                },
-                onOpenPlanDetail = { projectId, planId ->
-                    viewModel.processIntent(ArWorkspaceIntent.OpenPlanDetail(projectId, planId))
-                },
-                onOpenPlanReport = { plan ->
-                    viewModel.processIntent(ArWorkspaceIntent.OpenRequirementPlanReport(plan))
-                },
-                onClosePlanReport = {
-                    viewModel.processIntent(ArWorkspaceIntent.CloseRequirementPlanReport)
-                },
-            )
+            // 全局需求详情整窗推入页：保留上一张卡作为退出动画帧
+            var detailPageCard by remember { mutableStateOf<ArRequirementItem?>(null) }
+            val openCard = uiState.activeRequirementDrawer
+            if (openCard != null) detailPageCard = openCard
+            if (uiState.settingsData.reducedMotion) {
+                if (openCard != null) {
+                    ArRequirementDetailPage(
+                        requirement = openCard,
+                        detail = uiState.activeRequirementDetail,
+                        onClose = {
+                            viewModel.processIntent(ArWorkspaceIntent.CloseRequirementDetail)
+                        },
+                        onDeleteRequirement = { id ->
+                            viewModel.processIntent(ArWorkspaceIntent.DeleteRequirement(id))
+                        },
+                        onLoadDetail = { id ->
+                            viewModel.processIntent(ArWorkspaceIntent.LoadRequirementDetail(id))
+                        },
+                        reviewSubmitting = uiState.activeRequirementDrawer?.id?.let { id ->
+                            id in uiState.reviewSubmittingRequirementIds
+                        } ?: false,
+                        requirementPlans = uiState.activeRequirementPlans.takeIf {
+                            uiState.activeRequirementPlansForId == uiState.activeRequirementDrawer?.id
+                        }.orEmpty(),
+                        // 当前项目工作会话流：页面内「正在处理」由 RUNNING 实时派生，不落库
+                        sessions = uiState.sessions,
+                        onSaveChanges = { staged, note, decision ->
+                            viewModel.processIntent(
+                                ArWorkspaceIntent.SaveRequirementChanges(
+                                    requirementId = openCard.id,
+                                    staged = staged,
+                                    revisionNote = note,
+                                    reviewDecision = decision,
+                                ),
+                            )
+                        },
+                        onLoadRequirementPlans = { id ->
+                            viewModel.processIntent(ArWorkspaceIntent.LoadRequirementPlans(id))
+                        },
+                        onOpenPlanDocument = { plan ->
+                            viewModel.processIntent(
+                                ArWorkspaceIntent.OpenReader(
+                                    ArReaderRequest.PlanDocument(
+                                        projectId = uiState.currentWorkspace.id,
+                                        planId = plan.id,
+                                        sessionId = plan.sessionId,
+                                        title = plan.title,
+                                    ),
+                                    ArReaderShell.DRAWER,
+                                ),
+                            )
+                        },
+                        onOpenPlanReport = { plan ->
+                            viewModel.processIntent(
+                                ArWorkspaceIntent.OpenReader(
+                                    ArReaderRequest.PlanReport(
+                                        projectId = uiState.currentWorkspace.id,
+                                        planId = plan.id,
+                                        sessionId = plan.sessionId,
+                                        title = plan.title,
+                                    ),
+                                    ArReaderShell.DRAWER,
+                                ),
+                            )
+                        },
+                        onOpenInlineReport = { report ->
+                            viewModel.processIntent(
+                                ArWorkspaceIntent.OpenReader(
+                                    ArReaderRequest.Inline(
+                                        id = "req-report:${report.createdAt}:${report.title}",
+                                        title = report.title,
+                                        markdown = report.content,
+                                    ),
+                                    ArReaderShell.DRAWER,
+                                ),
+                            )
+                        },
+                        topInset = titleBarInset,
+                    )
+                }
+            } else {
+                AnimatedVisibility(
+                    visible = openCard != null,
+                    enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
+                    exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(),
+                ) {
+                    detailPageCard?.let { card ->
+                        ArRequirementDetailPage(
+                            requirement = card,
+                            detail = uiState.activeRequirementDetail,
+                            onClose = {
+                                viewModel.processIntent(ArWorkspaceIntent.CloseRequirementDetail)
+                            },
+                            onDeleteRequirement = { id ->
+                                viewModel.processIntent(ArWorkspaceIntent.DeleteRequirement(id))
+                            },
+                            onLoadDetail = { id ->
+                                viewModel.processIntent(ArWorkspaceIntent.LoadRequirementDetail(id))
+                            },
+                            reviewSubmitting = uiState.activeRequirementDrawer?.id?.let { id ->
+                                id in uiState.reviewSubmittingRequirementIds
+                            } ?: false,
+                            requirementPlans = uiState.activeRequirementPlans.takeIf {
+                                uiState.activeRequirementPlansForId == uiState.activeRequirementDrawer?.id
+                            }.orEmpty(),
+                            // 当前项目工作会话流：页面内「正在处理」由 RUNNING 实时派生，不落库
+                            sessions = uiState.sessions,
+                            onSaveChanges = { staged, note, decision ->
+                                viewModel.processIntent(
+                                    ArWorkspaceIntent.SaveRequirementChanges(
+                                        requirementId = card.id,
+                                        staged = staged,
+                                        revisionNote = note,
+                                        reviewDecision = decision,
+                                    ),
+                                )
+                            },
+                            onLoadRequirementPlans = { id ->
+                                viewModel.processIntent(ArWorkspaceIntent.LoadRequirementPlans(id))
+                            },
+                            onOpenPlanDocument = { plan ->
+                                viewModel.processIntent(
+                                    ArWorkspaceIntent.OpenReader(
+                                        ArReaderRequest.PlanDocument(
+                                            projectId = uiState.currentWorkspace.id,
+                                            planId = plan.id,
+                                            sessionId = plan.sessionId,
+                                            title = plan.title,
+                                        ),
+                                        ArReaderShell.DRAWER,
+                                    ),
+                                )
+                            },
+                            onOpenPlanReport = { plan ->
+                                viewModel.processIntent(
+                                    ArWorkspaceIntent.OpenReader(
+                                        ArReaderRequest.PlanReport(
+                                            projectId = uiState.currentWorkspace.id,
+                                            planId = plan.id,
+                                            sessionId = plan.sessionId,
+                                            title = plan.title,
+                                        ),
+                                        ArReaderShell.DRAWER,
+                                    ),
+                                )
+                            },
+                            onOpenInlineReport = { report ->
+                                viewModel.processIntent(
+                                    ArWorkspaceIntent.OpenReader(
+                                        ArReaderRequest.Inline(
+                                            id = "req-report:${report.createdAt}:${report.title}",
+                                            title = report.title,
+                                            markdown = report.content,
+                                        ),
+                                        ArReaderShell.DRAWER,
+                                    ),
+                                )
+                            },
+                            topInset = titleBarInset,
+                        )
+                    }
+                }
+            }
 
             // 全局文档阅读滑出抽屉（顶栏：删除 / 关闭；正文 + 修订记录 + 修订编辑 + 附录）
             ArDocDrawer(
@@ -493,23 +633,18 @@ private fun ArMainScreenContent(
                 }
             )
 
-            uiState.interactions.planDocument?.let { document ->
-                ArPlanDocumentDialog(
-                    title = document.displayTitle,
-                    markdown = document.markdown,
-                    failed = document.failed,
-                    onRetry = {
-                        viewModel.processIntent(
-                            ArWorkspaceIntent.OpenPlanDocument(
-                                request = document.request,
-                                subtaskIndex = document.subtaskIndex,
-                                isAcceptanceReport = document.isAcceptanceReport,
-                                displayTitle = document.displayTitle,
-                            )
-                        )
-                    },
-                    onClose = { viewModel.processIntent(ArWorkspaceIntent.ClosePlanDocument) },
-                )
+            // 统一阅读外壳：抽屉位于需求详情页之后（绘制在其上），模态位置不限
+            uiState.reader?.let { reader ->
+                val close = { viewModel.processIntent(ArWorkspaceIntent.CloseReader) }
+                val retry = { viewModel.processIntent(ArWorkspaceIntent.RetryReader) }
+                val openSession: ((String) -> Unit)? = { sid ->
+                    viewModel.processIntent(ArWorkspaceIntent.CloseReader)
+                    viewModel.processIntent(ArWorkspaceIntent.SelectSession(sid))
+                }
+                when (reader.shell) {
+                    ArReaderShell.MODAL -> ArReaderDialog(reader, close, retry, openSession)
+                    ArReaderShell.DRAWER -> ArReaderDrawer(reader, close, retry, openSession)
+                }
             }
 
             uiState.planDetail?.let { detail ->
@@ -517,6 +652,21 @@ private fun ArMainScreenContent(
                     detail = detail,
                     onClose = { viewModel.processIntent(ArWorkspaceIntent.ClosePlanDetail) },
                     onOpenFull = { viewModel.processIntent(ArWorkspaceIntent.OpenPlanDetailDocument) },
+                    onOpenReport = {
+                        uiState.planDetail?.let { d ->
+                            viewModel.processIntent(
+                                ArWorkspaceIntent.OpenReader(
+                                    ArReaderRequest.PlanReport(
+                                        projectId = d.projectId,
+                                        planId = d.planId,
+                                        sessionId = d.sessionId,
+                                        title = d.title,
+                                    ),
+                                    ArReaderShell.MODAL,
+                                ),
+                            )
+                        }
+                    },
                 )
             }
 

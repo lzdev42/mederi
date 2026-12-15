@@ -862,4 +862,96 @@ break"}""")) {
         }
         assertFalse(message("stop", "").isCompleteDeliverable())
     }
+
+    @Test
+    fun writtenFileAppearsInFinalDeliveryDiffSummary() = runBlocking {
+        val fixture = Fixture { _, call ->
+            if (call == 1) {
+                emit(StreamFrame.ToolCallComplete("write", "write_file",
+                    buildJsonObject { put("path", "edited.txt"); put("content", "hello diff") }.toString()))
+                emit(StreamFrame.End("tool_calls", ResponseMetaInfo.create(KoogClock.System)))
+            } else {
+                answer("file written")
+            }
+        }
+        try {
+            fixture.initialize()
+            fixture.send("request", "write edited.txt")
+            fixture.completed()
+            val final = fixture.history.load("session").last { it.role == MessageRole.ASSISTANT && it.isFinalAnswer == true }
+            val summary = kotlin.test.assertNotNull(final.turnDiffSummary, "最终交付必须带文件 Diff 摘要")
+            assertTrue(summary.files.any { it.path == "edited.txt" }, "write_file 改过的文件必须进 Diff：${summary.files}")
+        } finally { fixture.close() }
+    }
+
+    @Test
+    fun subagentChangesFinishedWhileParentInactiveAppearInWakeDeliveryDiff() = runBlocking {
+        val fixture = Fixture { _, _ -> answer("acknowledged") }
+        try {
+            fixture.initialize()
+            fixture.send("request", "work")
+            fixture.completed()
+            // 模拟后台子代理在父 turn 收尾后完成编辑：父 tracker 已注销，改动先暂存。
+            xyz.mederi.tools.diff.ParentDiffRegistry.mergeInto(
+                parentSessionId = "session",
+                changes = listOf(xyz.mederi.tools.diff.FileChange(
+                    path = "subagent.txt",
+                    status = xyz.mederi.tools.diff.FileChangeStatus.ADDED,
+                    before = null,
+                    after = "from subagent",
+                )),
+                originWorkspaceId = null,
+            )
+            fixture.bus.emit(MederiEvent(
+                type = EventType.SUBAGENT_COMPLETED,
+                sessionId = "session",
+                timestamp = java.time.Instant.now().toString(),
+                payload = mapOf(
+                    "agentId" to "child",
+                    "status" to "COMPLETED",
+                    "role" to "EXECUTOR",
+                    "summary" to "edited subagent.txt",
+                ),
+            ))
+            withTimeout(15_000) {
+                while (fixture.history.load("session").none { message ->
+                        message.role == MessageRole.ASSISTANT &&
+                            message.turnDiffSummary?.files?.any { it.path == "subagent.txt" } == true
+                    }) {
+                    delay(10)
+                }
+            }
+            val final = fixture.history.load("session").last { it.role == MessageRole.ASSISTANT }
+            assertTrue(final.turnDiffSummary?.files?.any { it.path == "subagent.txt" } == true,
+                "子代理改动必须进入主对话唤醒交付的 Diff：${final.turnDiffSummary}")
+        } finally { fixture.close() }
+    }
+
+    @Test
+    fun cancelledTurnStillKeepsChangedFilesInDiff() = runBlocking {
+        val secondCallStarted = CompletableDeferred<Unit>()
+        val fixture = Fixture { _, call ->
+            if (call == 1) {
+                emit(StreamFrame.ToolCallComplete("write", "write_file",
+                    buildJsonObject { put("path", "cancelled.txt"); put("content", "still recorded") }.toString()))
+                emit(StreamFrame.End("tool_calls", ResponseMetaInfo.create(KoogClock.System)))
+            } else {
+                secondCallStarted.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        try {
+            fixture.initialize()
+            fixture.send("request", "write cancelled.txt")
+            withTimeout(10_000) { secondCallStarted.await() }
+            withTimeout(10_000) { fixture.executor.abortAndJoin("session") }
+            withTimeout(10_000) { while (fixture.events.none { it.type == EventType.MESSAGE_ERROR }) delay(10) }
+            val withDiff = fixture.history.load("session")
+                .filter { it.role == MessageRole.ASSISTANT }
+                .lastOrNull { it.turnDiffSummary != null }
+            assertNotNull(withDiff, "中止的轮次也必须把已发生的文件改动挂成 Diff")
+            assertTrue(withDiff.turnDiffSummary!!.files.any { it.path == "cancelled.txt" },
+                "取消前 write_file 改过的文件必须出现在 Diff：${withDiff.turnDiffSummary}")
+        } finally { fixture.close() }
+    }
 }

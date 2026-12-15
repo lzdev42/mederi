@@ -123,3 +123,15 @@ fun quantizeDockWidth(currentWidth: Dp, delta: Dp, min: Dp, max: Dp, step: Dp = 
     val steps = (target / step.value).roundToInt()
     return (steps * step.value).dp.coerceIn(min, max)
 }
+
+/**
+ * 拖拽期宽度推进：严格 1:1 跟随指针（只做边界钳制，**不量化**）。
+ *
+ * 量化若在拖拽期逐帧做，小于一个步进的 delta 会被丢弃（或跨步时一次跳多格），
+ * 拖得越久手柄/边缘与指针偏离越大——用户感知就是「不跟手、飘逸」。
+ * 规则：拖动期用本函数推进原始宽度，松手时才 [quantizeDockWidth] 一次并落库。
+ */
+fun advanceDragWidth(currentWidth: Dp, delta: Dp, min: Dp, max: Dp): Dp {
+    if (min > max) return max
+    return (currentWidth + delta).coerceIn(min, max)
+}

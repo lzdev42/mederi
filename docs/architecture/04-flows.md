@@ -110,7 +110,7 @@ sequenceDiagram
     rect rgb(235, 244, 255)
         note over TE,LLM: runTurn（后台协程）
         TE->>TE: ApiKeyResolver.resolve(provider, activeApiKeyId)<br/>命中轮询哨兵(API_KEY_ROTATION_ID="__rotate__")?<br/>→ listKeys 全量明文建 RotatingLLMClient(getCounter(rotationSessionId))<br/>→ retryWrapped 包 RetryableLLMClient<br/>未命中 → 单 key client + RetryableLLMClient<br/>(哨兵不校验归属: 记忆/默认 key 兜底链另见 01-core §9.1;<br/>compressOnce 同源哨兵感知, 与 runTurn 共用同一计数器)
-        TE->>TE: preflightCompressionIfNeeded<br/>(contextUsedTokens > 70% 窗口 → compressOnce，带 apiKeyId)
+        TE->>TE: preflightCompressionIfNeeded<br/>(contextUsedTokens > 可配置阈值（默认 20%）窗口 → compressOnce，带 apiKeyId)
         TE->>TE: CustomToolRegistry.buildAll() 收集 UI 层注册的自定义工具
         TE->>TE: MCP 目录只读 store(mcpConnector.catalog) 给 # MCP Servers 段; 每 turn 建 McpLazyTools(连接按服务名首用才开, turn 末 closeAll), 不再预连所有 server、不整包并入工具表
         TE->>TE: ToolFactory.build(工具集, agentMode/role裁剪, customTools 旁路合并; MCP 仅 mcp_catalog/mcp_call 两固定工具经 mcpLazyTools 注入)<br/>透传 AgentsSubtreeDiscovery: read/list 工具访问路径上<br/>发现未注入过的 AGENTS.md 时追加进工具返回文本(会话级去重)
@@ -235,7 +235,7 @@ flowchart TD
     SP --> CFG["解析 effectiveModel + effectiveReasoningLevel<br/>回写 sessionStore.updateAgentConfig"]
     CFG --> DF["durable-first: buildUserMessage()<br/>historyStore.append → SESSION_UPDATED → RUNNING"]
     DF --> BG["scope.launch runTurn"]
-    BG --> PF{"usedTokens > 70% 窗口?"}
+    BG --> PF{"usedTokens > 可配置阈值（默认 20%）窗口?"}
     PF -- "是" --> COMP["compressOnce(mini agent maxAgentIterations=10, compressOnlyStrategy)<br/>失败不阻塞"]
     PF -- "否" --> BUILD
     COMP --> BUILD["ToolFactory.build → buildTurnAgent"]
@@ -369,7 +369,7 @@ flowchart TD
 
 证据与因果推理是三个 turn 角色共享的提示词引导，同样适用于无 Plan 路径；不规定调查次数/工作量阈值或固定替代解释数量。Spec 派发前自检由父代理完成，基于真实来源和前序实际交付，不把猜测下发成事实。这些提示词不新增审批或执行门禁。主代理静态提示词不按浏览器可用性分支，能力由工具注册声明。
 
-**并行执行（2026-09，2026-09-14 异步化，2026-09 并发上限硬门禁）**：工具执行节点 `nodeExecuteTools(parallel=true)`——同一条消息的多个工具调用并行执行；**子代理单会话并发受限**（设置页可配，默认 2，见下述并发门禁），同父会话内 EXECUTOR 与 RESEARCHER 同池计数，达到上限时 spawn 工具返回指导文案让模型结束 turn 等待唤醒；浏览器任务不经 SubagentManager，天然排除在外。约束：`write_plan` 单独发；`write_plan` 支持同 ID 修订路径：planId 非空时修订已有非终态计划（不新建，必填 revisionSummary，空字段保留原值；正文实质变化 version+1 → PENDING_APPROVAL 并落时间戳修订档）；**禁止同消息混发 generate_spec 与 subagent(SPAWN)**（并行无序，spawn 可能读到未写入的 spec）；同文件并发写已由 `FileWriteRegistry` 代码级硬拒绝（write_file/edit_file try-lock，占用即 Error，AI 下轮重试），不得重复执行同一命令仍靠 AI 自律。plan 状态写入一律走 `PlanStore.updatePlan`（原子读改写），防止并行 subagent(SPAWN)/generate_spec/verify 互相覆盖。**子代理异步化（2026-09-14）+ 主动上报（2026-09-25）**：子代理统一为单一 `subagent` 工具 action 分流（SPAWN/SPAWN_RESEARCHER/STATUS/STOP，原 6 个独立工具封装合并；`agent_status`/`stop_agent` 工具类保留但不向 AI 注册）。`subagent(SPAWN)` 支持 planId 可选：有 planId 走计划流程（spec 硬校验+IN_PROGRESS），无 planId 走 ad-hoc 路径（task+briefing 直接派 executor，跳过 spec/IN_PROGRESS）。派工异步（立即返回 agentId，后台协程跑子代理），父代理 turn 不再被阻塞，可继续对话；子代理终态经主 eventBus 发 `SUBAGENT_COMPLETED/ERROR/STOPPED` 事件（NonCancellable emit），父 TurnExecutor 订阅后 `handleSubagentTerminalEvent` 合成 `<event_message>` 入 `pendingEventMessages` 队列，父 turn 空闲时 `dispatchPendingEventMessages` 批量合并成一条内部消息自动唤起新 turn（同会话多个完成合并成一次 turn；竞态（父会话正忙）时放回队列等 turn 收尾 finally 冲刷；abortAndJoin 清空该会话队列）。agent 丢失/归档（不在内存表）时 `subagent(STATUS)` 返回 NOT_FOUND + `AgentRecoveryInfo`（retired 记录：末次状态/result/报告路径/touchedFiles 部分认知），父代理据此判断已改动文件（与 targetFiles 比对查越界）再决定重跑或接受部分成果。`wait_agent` 枚举值已删，父代理不再阻塞拉取。**轮询拦截 + 返回值增强 + 冲刷延后（2026-10）**：`subagent(STATUS)` 先查 `SubagentManager.runningCountForSession(parentSessionId)`——本会话仍有 RUNNING 子代理时返回合成引导文案（"Subagents are still running. Do NOT poll — end your turn now..."）而非实际状态，杜绝父代理 STATUS 轮询；`SPAWN/SPAWN_RESEARCHER` 成功返回在 JSON 后追加 `\nSubagent dispatched. N subagent(s) running. End your turn... Do NOT call subagent(STATUS) to poll.`（N = 派工后的 runningCount，含刚派出的这个；Error 原样透传）；`dispatchPendingEventMessages` 冲刷前查 runningCount>0 则延后派发（不加定时器/轮询——最后一个子代理终态事件触发再次冲刷，此时 runningCount=0 才真正唤醒），使同会话多个并发子代理完成只唤醒父代理一次、父代理拿到的是一次性聚合结果。**diff 合并子代理改动（2026-09-23）**：主 turn runTurn 开头 `ParentDiffRegistry.register`，子代理 turn 结束时把文件改动经 `onTurnDiff` 回调 + `ParentDiffRegistry.mergeInto` 合并进父 turn 的 `TurnDiffTracker`（`mergeChanges`），finally 里 `unregister`——修复"turn 改动摘要不含子代理改动"的 bug。子代理自身 diff 仍独立落库（其临时 InMemory store），合并只影响父 turn 的 TurnDiff 聚合。**walkthrough 自动生成（2026-09-23）**：计划全部子任务 COMPLETED 时，`PlanStore.writeWalkthrough(plan)` 自动装配 walkthrough 文档写至 `plans/{planId}/walkthrough.md`（archive 时随整个计划目录移到 `plans-done/{planId}/walkthrough.md`，内容由 `buildWalkthrough` 聚合 plan/subtask/spec/cases 逐 case 判定（预期/实测/判定/参照来源）/baselines/changes，legacy 子任务保留原 verification 段；`verify_subtask` 全 PASS 文案亦指向该路径）。
+**并行执行（2026-09，2026-09-14 异步化，2026-09 并发上限硬门禁）**：工具执行节点 `nodeExecuteTools(parallel=true)`——同一条消息的多个工具调用并行执行；**子代理单会话并发受限**（设置页可配，默认 2，见下述并发门禁），同父会话内 EXECUTOR 与 RESEARCHER 同池计数，达到上限时 spawn 工具返回指导文案让模型结束 turn 等待唤醒；浏览器任务不经 SubagentManager，天然排除在外。约束：`write_plan` 单独发；`write_plan` 支持同 ID 修订路径：planId 非空时修订已有非终态计划（不新建，必填 revisionSummary，空字段保留原值；正文实质变化 version+1 → PENDING_APPROVAL 并落时间戳修订档）；**禁止同消息混发 generate_spec 与 subagent(SPAWN)**（并行无序，spawn 可能读到未写入的 spec）；同文件并发写已由 `FileWriteRegistry` 代码级硬拒绝（write_file/edit_file try-lock，占用即 Error，AI 下轮重试），不得重复执行同一命令仍靠 AI 自律。plan 状态写入一律走 `PlanStore.updatePlan`（原子读改写），防止并行 subagent(SPAWN)/generate_spec/verify 互相覆盖。**子代理异步化（2026-09-14）+ 主动上报（2026-09-25）**：子代理统一为单一 `subagent` 工具 action 分流（SPAWN/SPAWN_RESEARCHER/STATUS/STOP，原 6 个独立工具封装合并；`agent_status`/`stop_agent` 工具类保留但不向 AI 注册）。`subagent(SPAWN)` 支持 planId 可选：有 planId 走计划流程（spec 硬校验+IN_PROGRESS），无 planId 走 ad-hoc 路径（task+briefing 直接派 executor，跳过 spec/IN_PROGRESS）。派工异步（立即返回 agentId，后台协程跑子代理），父代理 turn 不再被阻塞，可继续对话；子代理终态经主 eventBus 发 `SUBAGENT_COMPLETED/ERROR/STOPPED` 事件（NonCancellable emit），父 TurnExecutor 订阅后 `handleSubagentTerminalEvent` 合成 `<event_message>` 入 `pendingEventMessages` 队列，父 turn 空闲时 `dispatchPendingEventMessages` 批量合并成一条内部消息自动唤起新 turn（同会话多个完成合并成一次 turn；竞态（父会话正忙）时放回队列等 turn 收尾 finally 冲刷；abortAndJoin 清空该会话队列）。agent 丢失/归档（不在内存表）时 `subagent(STATUS)` 返回 NOT_FOUND + `AgentRecoveryInfo`（retired 记录：末次状态/result/报告路径/touchedFiles 部分认知），父代理据此判断已改动文件（与 targetFiles 比对查越界）再决定重跑或接受部分成果。`wait_agent` 枚举值已删，父代理不再阻塞拉取。**轮询拦截 + 返回值增强 + 冲刷延后（2026-10）**：`subagent(STATUS)` 先查 `SubagentManager.runningCountForSession(parentSessionId)`——本会话仍有 RUNNING 子代理时返回合成引导文案（"Subagents are still running. Do NOT poll — end your turn now..."）而非实际状态，杜绝父代理 STATUS 轮询；`SPAWN/SPAWN_RESEARCHER` 成功返回在 JSON 后追加 `\nSubagent dispatched. N subagent(s) running. End your turn... Do NOT call subagent(STATUS) to poll.`（N = 派工后的 runningCount，含刚派出的这个；Error 原样透传）；`dispatchPendingEventMessages` 冲刷前查 runningCount>0 则延后派发（不加定时器/轮询——最后一个子代理终态事件触发再次冲刷，此时 runningCount=0 才真正唤醒），使同会话多个并发子代理完成只唤醒父代理一次、父代理拿到的是一次性聚合结果。**diff 合并子代理改动（2026-09-23；2026-12 修复跨轮丢失/累计）**：主 turn 按会话复用当前工作轮次的 `TurnDiffTracker`（`turnDiffTrackers`，跨断流续写与子代理唤醒续跑累计全部编辑/写入补丁改动），runTurn 开头 `ParentDiffRegistry.register`；tracker 不在单次 runTurn finally 注销，而是随工作轮次真正结束（无待续子代理的交付 / 中止 / 异常收尾）才 `clearTurnDiffTracking` 注销。子代理 turn 结束时把文件改动经 `onTurnDiff` 回调 + `ParentDiffRegistry.mergeInto` 合并进父 turn tracker（`mergeChanges` 规范化路径）；父 tracker 当下缺席（如后台子代理在父 turn 收尾后才完成）时 `mergeInto` 把改动暂存到父会话待合并队列，下次父 tracker register 时按工作区校验并补并进来——修复"turn 改动摘要不含子代理改动 / 经常没有 Diff"。子代理自身 diff 仍独立落库（其临时 InMemory store），合并只影响父 turn 的 TurnDiff 聚合。**walkthrough 自动生成（2026-09-23）**：计划全部子任务 COMPLETED 时，`PlanStore.writeWalkthrough(plan)` 自动装配 walkthrough 文档写至 `plans/{planId}/walkthrough.md`（archive 时随整个计划目录移到 `plans-done/{planId}/walkthrough.md`，内容由 `buildWalkthrough` 聚合 plan/subtask/spec/cases 逐 case 判定（预期/实测/判定/参照来源）/baselines/changes，legacy 子任务保留原 verification 段；`verify_subtask` 全 PASS 文案亦指向该路径）。
 
 **Plan 审批时序（APPROVAL 模式）**：
 
@@ -476,8 +476,8 @@ sequenceDiagram
 
 ```mermaid
 flowchart TD
-    A["触发1: runTurn 前 preflight<br/>aiViewContextUsedTokens > 70% 窗口(与 UI 同源)"]
-    B["触发2: graphStrategy 节点内<br/>isHistoryTooBig(prompt) > 70%"]
+    A["触发1: runTurn 前 preflight<br/>aiViewContextUsedTokens > 可配置阈值（默认 20%）窗口(与 UI 同源)"]
+    B["触发2: graphStrategy 节点内<br/>isHistoryTooBig(prompt) > 可配置阈值（默认 20%）"]
     C["触发3: 用户手动 compressHistory()"]
     A --> P1["preflight 压缩: compressOnce(keepLastMessages=null)<br/>失败/超限直接阻断本轮(抛错走 MESSAGE_ERROR, 不带超限上下文继续对话)"]
     B --> D["MederiCompressionStrategy.compress(llmSession, memory)<br/>(图策略内 nodeCompressHistory 直连 nodeSendToolResult, 保证工具结果与引导不丢失)"]
@@ -488,11 +488,13 @@ flowchart TD
     S -- "是 low_tokens / too_few" --> X["emit STATUS{scope=compaction, code=SKIPPED, reason} 后直接 return<br/>不翻 RUNNING、不发 SESSION_UPDATED / MESSAGE_COMPLETED → UI 无闪屏"]
     X -. 裸事件旁路.-> U["WorkspaceViewModel.init 收集器(仿 BROWSER_TASK_STARTED, 不经快照)<br/>filter: STATUS && payload.scope==compaction && sessionId==当前会话<br/>→ 清 sessionCache.turnStartByConv 锚点(StatusBar 计时不留'已耗时 0')<br/>→ trySend(UiEffect.ShowCompactionNotice(code, reason))"]
     U -.-> V["MainScreen effects.collect → 本地 compactionNotice 状态 → 模态<br/>文案 composeResources: compaction_skipped_title +<br/>compaction_skipped_low_tokens / _too_few(values/ 与 values-en/ 双份)"]
-    D --> D1["STATUS{scope=compaction, code=RUNNING} + 加入 compactingSessions 互斥保护<br/>(onCompactionStart / compressOnce 登记; 拦截新消息/事件唤醒/AutoContinue, 引导消息入队暂存)"]
-    D1 --> E["压缩源 = llmSession.prompt.messages<br/>CompressionPlanner(自动模式): 保留段≤窗口×0.3 / 旧消息按窗口×0.5 分批 / 单条超窗口×0.9 head-trim<br/>CompressionPlanner(手动模式 keepLastMessages): 保留段 = 最后 3 条消息原文, 其余全部旧消息压成 TLDR"]
+    D --> D0{"先按同一 recentKeepRatio 规划<br/>olderBatches 为空或旧消息少于 2 条?"}
+    D0 -- 是 --> N["静默 no-op: 不发 RUNNING/IDLE<br/>不触发 onCompactionStart/onCompactionEnd"]
+    D0 -- 否 --> D1["STATUS{scope=compaction, code=RUNNING} + 加入 compactingSessions 互斥保护<br/>(onCompactionStart / compressOnce 登记; 拦截新消息/事件唤醒/AutoContinue, 引导消息入队暂存)"]
+    D1 --> E["压缩源 = llmSession.prompt.messages<br/>CompressionPlanner(自动模式): 保留段≤窗口×min(30%, 阈值/2, 4%)（默认 4%，压缩后总占用低于 5%） / 旧消息按窗口×0.5 分批 / 单条超窗口×0.9 head-trim<br/>CompressionPlanner(手动模式 keepLastMessages): 保留段 = 最后 3 条消息原文, 其余全部旧消息压成 TLDR"]
     E --> F["逐批 requestLLMStreaming(toolChoice=null) 生成小结 → combineBatchSummaries 合并为单条 TLDR:(五节)<br/>(流式——与主 turn 统一走 executeStreaming，复用 SSE 空闲超时；非流式无超时保护，慢模型上被代理/网关超时杀连接)"]
     F --> G["新历史 = system + TLDR:... + recent<br/>(head-trim 仅影响 AI 视图, HistoryStore 全量不删)"]
-    G --> H1["STATUS{scope=compaction, code=IDLE} + 移出 compactingSessions 互斥保护<br/>(try-finally 兜底: 正常/异常/早退一律发, 并触发冲刷积压的事件消息)"]
+    G --> H1["STATUS{scope=compaction, code=IDLE} + 移出 compactingSessions 互斥保护<br/>(try-finally 兜底: 正常/异常一律发; 规划后空转早退不发, 并触发冲刷积压的事件消息)"]
     H1 --> H["ChatMemory 回写 store → HistoryStoreChatHistoryProvider.reconcile<br/>检测首条 TLDR 未落库 → TLDR 之后的保留段与库尾指纹对齐(用 id 过滤前的全量 incoming)<br/>→ SUMMARY 插在保留段起点(压缩点)之前, 不删任何已有消息"]
     H --> I["效果: message_history 全量保留(UI 可见/回滚可用)<br/>aiViewWindow = SUMMARY + 保留段原文 + 之后新消息 → AI 视图变小"]
 ```
@@ -506,14 +508,14 @@ flowchart TD
   2. `steerMessage`：用户插话在压缩期间直接进入 `pendingSteerings` 等待队列，不打断压缩，待压缩完成进入下一个工具边界时消费；
   3. `dispatchPendingEventMessages`：子代理/后台任务终态事件在压缩期间暂缓唤醒，压缩 finally 移出 `compactingSessions` 时自动冲刷唤醒；
   4. `WorkspaceViewModel.checkAndTriggerAutoContinue`：流式断流续跑检测到 `isCompacting` 时直接 return，严禁并发打断压缩；
-- **预检压缩阻断（废除过度兜底）**：`preflightCompressionIfNeeded` 在上下文 > 70% 触发时执行 `compressOnce(keepLastMessages = null)`（自动走 token 预算规划）。若压缩失败或压缩后上下文仍超过模型窗口硬上限，**直接抛出异常阻断本轮**，由 `runTurn` 统一发射 `MESSAGE_ERROR` 并置会话 `IDLE`，严禁带着超限上下文盲目向 LLM 发送请求；
+- **预检压缩阻断（废除过度兜底）**：`preflightCompressionIfNeeded` 在上下文 > 可配置阈值（默认 20%）触发时执行 `compressOnce(keepLastMessages = null)`（自动走 token 预算规划）。若压缩失败或压缩后上下文仍超过模型窗口硬上限，**直接抛出异常阻断本轮**，由 `runTurn` 统一发射 `MESSAGE_ERROR` 并置会话 `IDLE`，严禁带着超限上下文盲目向 LLM 发送请求；
 - **图策略直连**：`mederiSingleRunStrategyWithCompression` 中，`nodeCompressHistory` 直接连接 `nodeSendToolResult`，消除旧的 `nodeSendCompressedHistory` 丢失工具结果回传、持久化与引导注入的缺陷。
 
 **手动压缩预检（2026-09，"无需压缩"提醒，触发3 专属）**：手动 `compressHistory` 在**翻状态机之前**先用 `manualCompactionSkipReason(aiViewWindow → KoogMessages, model.contextWindow)` 预检，判定口径为：
 - a. `aiViewWindow` 估算总 tokens 低于 **16k 绝对门槛** → `low_tokens`（手动是"按需一次压到位"，不跟随窗口大小浮动）；
 - b. 按 `keepLastMessages=3` 条数切分后 `olderBatches` 为空 → `low_tokens`；旧消息总条数 < 2 → `too_few`；
 - 与 `MederiCompressionStrategy`（`keepLastMessages` 模式）共用 `planCompression` 同一口径——手动与自动的"切分/保留"逻辑同源，**但手动不再与自动共用窗口×30% 保留预算**（手动只受 16k 绝对门槛约束）；
-- **自动路径仍为窗口相对口径**（70% 触发 preflight / 保留段 ≤ 窗口×0.3），不受手动改动影响。
+- **自动路径仍为窗口相对口径**（可配置阈值（默认 20%）触发 preflight / 自动保留段 ≤ 窗口×min(30%, 阈值/2, 4%)，默认 4% 使压缩后总占用低于窗口 5%），不受手动改动影响。
 
 窗口取 `HistoryStoreChatHistoryProvider.aiViewWindow`（即"最后一条 SUMMARY 及其后"，与实际压缩所见一致），图片按当前模型 `supportsImages` 能力剔除。
 
@@ -522,7 +524,7 @@ flowchart TD
 **SUMMARY 插入位置与 AI 视图（2026-10 修复）**：压缩回写时 SUMMARY 标记插在**保留段（recent）起点之前**——库里顺序为 `...被压掉的旧消息 | SUMMARY | 保留段原文 | 之后新消息`，AI 视图 = SUMMARY + 保留段 + 新消息，模型既看到摘要又看到压缩点前保留的最后几句原文。对齐必须用 **id 过滤前的完整 incoming**：Koog ChatMemory 在 strategy 完成时把压缩后的历史 `[TLDR, recent...]` 整体交给 store，recent 携带与库中一致的 id，若先按 id 过滤（`existingIds`）再对齐，recent 会被全部剔除、k 恒为 0，SUMMARY 会追加到历史末尾、保留段退出 AI 视图（压缩后模型只看到摘要、看不到保留原文——历史上该 bug 真实存在，修复 + 回归测试见 `CompressionSummaryPositionTest`）。
 
 - **命中空转**（`low_tokens` / `too_few`）：只发一条机器码事实 `STATUS{scope=compaction, code=SKIPPED, reason}` 后直接 `return`——**不翻 RUNNING、不发 SESSION_UPDATED / MESSAGE_COMPLETED**，UI 完全不闪屏（老行为会 Working→Idle 闪一下再说明失败）；
-- **未命中**：照旧 `compressOnce` 全流程（session RUNNING → compressOnce → IDLE）——`MederiCompressionStrategy.compress` 进入发 `STATUS{scope=compaction, code=RUNNING}`、try-finally 结束（含异常/早退）发 `code=IDLE`（三种触发的手动/自动构造均注入 eventBus+sessionId）；结尾 `MESSAGE_COMPLETED` 触发的 `refreshPage` 取到的 `contextUsedTokens` 即为压缩后窗口口径（`aiViewContextUsedTokens`），概览「上下文占用」当场下降，不用等下一轮回复。
+- **未命中**：照旧 `compressOnce` 全流程（session RUNNING → compressOnce → IDLE）——`MederiCompressionStrategy.compress` 先按实际压缩所用比例规划；只有 olderBatches 非空且旧消息 ≥ 2 条才触发 `onCompactionStart` 并发 `STATUS{scope=compaction, code=RUNNING}`，异常由 try-finally 发 `code=IDLE`；空转跳过不发 RUNNING/IDLE，也不调用 onCompactionStart/End（三种触发的手动/自动构造均注入 eventBus+sessionId）；结尾 `MESSAGE_COMPLETED` 触发的 `refreshPage` 取到的 `contextUsedTokens` 即为压缩后窗口口径（`aiViewContextUsedTokens`），概览「上下文占用」当场下降，不用等下一轮回复。
 
 **快照直读 + 裸事件旁路并存**：`ConversationStateReducer` 现在对 `STATUS{scope=compaction, code=RUNNING/IDLE/SKIPPED}` 只写 `ConversationState.compactionRunning`（`RUNNING→true`、`IDLE→false` 且同时清 `awaitingModelResponse`、`SKIPPED→false`），不碰会话状态机与 statusHint —— ArUI 与遥控端经快照直接消费；旧 UI 的裸事件旁路（`WorkspaceViewModel` 本地 `isCompacting` / SKIPPED 模态）仍保留，两套消费互不影响。UI 侧走**裸事件旁路**（core 只发事实，不认识模态）：`WorkspaceViewModel.init` 里仿 `BROWSER_TASK_STARTED` 的收集器直接订阅 `aiCore.events()`，按 `type==STATUS && payload["scope"]=="compaction" && sessionId==当前会话` 过滤（按会话过滤防串台）——**`code=RUNNING` → 置本地 `isCompacting=true`（压缩中 StatusBar 覆盖为"压缩中"，见下）、`code=IDLE` → `isCompacting=false`（压缩结束复位，不清 turnStart 锚点）**；命中 `SKIPPED` 时先清 `sessionCache.turnStartByConv` 里 `requestCompaction` 事先设的锚点（否则 StatusBar 计时挂着一个"已耗时 0"），再 `trySend(UiEffect.ShowCompactionNotice(code, reason))`；`MainScreen` 的 `effects.collect` 收该 effect 落成本地 `compactionNotice` 状态渲染**本地化模态**（`compaction_skipped_title` + 按 `reason` 选 `compaction_skipped_low_tokens` / `compaction_skipped_too_few`，values/ 与 values-en/ 双份），"确定"关闭是纯本地 UI 动作不走效果通道。
 
@@ -1549,6 +1551,24 @@ OpenAI Chat/Responses 按原始行重置，Google 原生接口按 SSE 事件重�
 
 Google 原生 SSE 正常结束却没有 End 时，适配器补充观察到的分块数和可用的响应 ID。ErrorCollector 将缺帧归为可恢复断流，TurnExecutor 即使未收到首帧也可消耗同一个一次性 Continue 预算。若 Google 已返回 promptFeedback 拦截或流内 error，直接保留原始错误体并按供应商错误处理。
 
+### 模型响应数据非法：Harness 反馈 + 自动重试一次（2026-12）
+
+```mermaid
+flowchart TD
+    REQ["对话模型流式请求（首轮或工具结果后的后续请求）"] --> DECODED{"响应数据解码失败?"}
+    DECODED -->|否| NORMAL["正常继续"]
+    DECODED -->|是，SSE 事件或响应体类型| MARK["策略采集入口包装为模型响应数据错误"]
+    DECODED -->|是，工具参数或压缩等辅助调用| OTHER["保持现状：工具参数自纠循环或如实报错"]
+    MARK --> BUDGET{"本轮数据重试预算（独立 1 次）尚可用?"}
+    BUDGET -->|是，首次| DIAG["记录首次失败诊断（ErrorCollector）+ 保留已流出的半截回复"]
+    DIAG --> FEEDBACK["追加英文 Harness notice 反馈消息（明确非用户消息、不含原始响应值）"]
+    FEEDBACK --> RERUN["自动重跑本轮一次"]
+    RERUN --> REQ
+    BUDGET -->|否，第二次失败| ERROR["会话 ERROR + MESSAGE_ERROR，保留原始完整诊断"]
+```
+
+该恢复只覆盖主代理/子代理对话轮次内的模型响应数据解析失败；工具参数坏 JSON 沿用既有同轮自纠机制，压缩、自动改名等辅助调用仍按原有错误出口处理。重试成功时不向用户报错，但首次失败保留诊断记录；重试耗尽才如实报错。与断流/空回复的 `Continue` 续写预算各自独立。
+
 ### stop 但没有有效正文的恢复（2026-11-05）
 
 ```mermaid
@@ -1599,6 +1619,8 @@ sequenceDiagram
 
     alt 手动关闭（窗口关闭 / Cmd+Q → QuitHandler → requestClose）
         U->>UI: 关闭
+        UI->>U: 退出确认对话框（取消 / 退出）
+        U->>UI: 确认退出
         UI->>UI: stopRemoteControl / terminal / browser shutdown
         UI->>UI: flushAll（草稿/compose state）
         UI->>AC: (aiCore as? MederiAiCore)?.shutdown()
@@ -1613,7 +1635,7 @@ sequenceDiagram
     AC->>B: drainAndClose(2000)——排干单写队列 + 幂等拒绝后续写
 ```
 
-**语义**：写穿透（每次写 commit 成功才确认）+ WAL busy_timeout——已提交数据在 kill -9 / 断电下都存活；关闭钩子只做善后（abort 在飞 turn + drain 写队列），不承担"保存"。流式中的半截正文由取消路径的 persist-then-rethrow 落库（"手动关闭一定保存"）。SIGTERM 下 UI 草稿 flush 不经此路径（AppState 层持有，手动关闭已覆盖）。
+**语义**：窗口关闭按钮与 macOS Cmd+Q 共用退出确认对话框（展示当前主题与语言，确认后才执行关闭善后；取消/点击外部/Esc 保持窗口打开）。写穿透（每次写 commit 成功才确认）+ WAL busy_timeout——已提交数据在 kill -9 / 断电下都存活；关闭钩子只做善后（abort 在飞 turn + drain 写队列），不承担"保存"。流式中的半截正文由取消路径的 persist-then-rethrow 落库（"手动关闭一定保存"）。SIGTERM 下 UI 草稿 flush 不经此路径（AppState 层持有，手动关闭已覆盖）。
 
 
 ### ArUI 顶栏与设置交互（2026-11）

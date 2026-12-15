@@ -29,7 +29,11 @@ internal enum class JsonRecordKind(val label: String) {
     SSE_EVENT("receive / SSE event"),
 }
 
-internal class JsonRecordException(message: String, val record: String) : SerializationException(message)
+internal class JsonRecordException(
+    message: String,
+    val record: String,
+    val kind: JsonRecordKind,
+) : SerializationException(message)
 
 internal sealed interface InboundToolArgumentsResult {
     data class Valid(val arguments: String) : InboundToolArgumentsResult
@@ -391,7 +395,7 @@ internal fun jsonRecordException(
             append("Syntax detail: ${issue.redactedReason}")
         }
     }
-    return JsonRecordException(message, details)
+    return JsonRecordException(message, details, kind)
 }
 
 /** 回喂给模型自纠的精简诊断（工具名、精确行列号、错误原因与修复指令，不落参数值本身）。 */

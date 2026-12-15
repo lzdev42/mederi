@@ -84,6 +84,9 @@ import xyz.mederi.ui.aeroui.mvi.ArSessionRun
 import xyz.mederi.ui.aeroui.mvi.ArSessionAgentDialogState
 import xyz.mederi.ui.aeroui.mvi.ArSessionTimeline
 import xyz.mederi.ui.aeroui.mvi.ArPlanDetailUi
+import xyz.mederi.ui.aeroui.mvi.ArReaderRequest
+import xyz.mederi.ui.aeroui.mvi.ArReaderShell
+import xyz.mederi.ui.aeroui.mvi.ArReviewDecision
 import xyz.mederi.ui.aeroui.mvi.UiMessage
 import xyz.mederi.ui.aeroui.mvi.ArSubagentPanel
 import xyz.mederi.ui.aeroui.mvi.ArWorkspaceEffect
@@ -417,10 +420,10 @@ class ArWorkspaceViewModel(
     private val _effects = Channel<ArWorkspaceEffect>(Channel.BUFFERED)
     val effects: Flow<ArWorkspaceEffect> = _effects.receiveAsFlow()
 
-    private var planDocumentJob: Job? = null
+    /** 统一阅读外壳当前读取 Job：重开 / 重试 / 关闭取消在飞请求，防旧结果覆盖新请求。 */
+    private var readerJob: Job? = null
     /** 文档 reader 当前读取 Job：重开/切卡取消在飞请求，防旧结果覆盖新卡。 */
     private var documentReaderJob: Job? = null
-    private var requirementPlanReportJob: Job? = null
     private var draftPersistJob: Job? = null
 
     /**
@@ -558,6 +561,7 @@ class ArWorkspaceViewModel(
         when {
             handleConversationIntent(intent, snapshot) -> Unit
             handleInteractionIntent(intent) -> Unit
+            handleReaderIntent(intent) -> Unit
             handlePlanDetailIntent(intent, snapshot) -> Unit
             handleWorkspaceAndSessionIntent(intent, snapshot) -> Unit
             handleOverviewIntent(intent, snapshot) -> Unit
@@ -671,38 +675,92 @@ class ArWorkspaceViewModel(
                 repository.resolveExecutionApproval(intent.key.conversationId, intent.key.requestId, intent.approved)
             }
             is ArWorkspaceIntent.OpenPlanDocument -> {
-                planDocumentJob?.cancel()
-                val key = ArInteractionKey(intent.request.conversationId, intent.request.id)
-                planDocumentJob = viewModelScope.launch {
-                    val result = if (intent.isAcceptanceReport) {
-                        repository.getPlanAcceptanceReport(key.conversationId, key.requestId)
-                    } else {
-                        repository.getPlanDocument(key.conversationId, key.requestId, intent.subtaskIndex)
-                    }
-                    _localState.update {
-                        ArWorkspaceReducer.reduce(it, ArWorkspaceIntent.PlanDocumentLoaded(key, result.getOrNull()))
-                    }
+                // 旧审批卡入口只做翻译：正文/错误全走统一 reader，不再写旧计划文档视图
+                val request = if (intent.isAcceptanceReport) {
+                    ArReaderRequest.PlanReport(
+                        projectId = uiState.value.currentWorkspace.id,
+                        planId = intent.request.id,
+                        sessionId = intent.request.conversationId,
+                        title = intent.displayTitle,
+                    )
+                } else {
+                    ArReaderRequest.PlanDocument(
+                        projectId = uiState.value.currentWorkspace.id,
+                        planId = intent.request.id,
+                        sessionId = intent.request.conversationId,
+                        title = intent.displayTitle,
+                    )
                 }
+                processIntent(ArWorkspaceIntent.OpenReader(request, ArReaderShell.DRAWER))
             }
-            is ArWorkspaceIntent.OpenOverviewPlanDocument -> {
-                val sessionId = uiState.value.currentSession?.id ?: return true
-                planDocumentJob?.cancel()
-                val key = ArInteractionKey(sessionId, intent.plan.id)
-                planDocumentJob = viewModelScope.launch {
-                    val result = if (intent.isAcceptanceReport) {
-                        repository.getPlanAcceptanceReport(sessionId, intent.plan.id)
-                    } else {
-                        repository.getPlanDocument(sessionId, intent.plan.id, intent.subtaskIndex)
-                    }
-                    _localState.update {
-                        ArWorkspaceReducer.reduce(it, ArWorkspaceIntent.PlanDocumentLoaded(key, result.getOrNull()))
-                    }
-                }
-            }
-            ArWorkspaceIntent.ClosePlanDocument -> planDocumentJob?.cancel()
             else -> return false
         }
         return true
+    }
+
+    /** 统一阅读取数：按请求 kind 选仓储，回包按 request.key 交给 Reducer 防陈旧。 */
+    private fun handleReaderIntent(intent: ArWorkspaceIntent): Boolean {
+        when (intent) {
+            is ArWorkspaceIntent.OpenReader -> {
+                readerJob?.cancel()
+                val request = intent.request
+                // Inline 自带正文，Reducer 已写入 loading=false 状态，无取数副作用
+                if (request is ArReaderRequest.Inline) return true
+                readerJob = viewModelScope.launch {
+                    val result = runCatching {
+                        when (request) {
+                            is ArReaderRequest.PlanDocument ->
+                                repository.getPlanDocument(request.sessionId, request.planId).getOrThrow()
+                            is ArReaderRequest.PlanReport ->
+                                repository.getPlanAcceptanceReport(request.sessionId, request.planId).getOrThrow()
+                            is ArReaderRequest.Document ->
+                                repository.readProjectDocument(request.projectId, request.docId).getOrThrow()
+                            is ArReaderRequest.Inline -> return@launch
+                        }
+                    }
+                    result.fold(
+                        onSuccess = { markdown ->
+                            // 走 processIntent：ReaderLoaded 的已读副作用只在汇报真正加载成功时触发
+                            processIntent(ArWorkspaceIntent.ReaderLoaded(request, markdown))
+                        },
+                        onFailure = { failure ->
+                            if (failure is CancellationException) throw failure
+                            val message = failure.message.orEmpty()
+                            val missing = message.contains("404") ||
+                                message.contains("NotFound", ignoreCase = true)
+                            _localState.update {
+                                ArWorkspaceReducer.reduce(it, ArWorkspaceIntent.ReaderFailed(request, message, missing))
+                            }
+                            if (!missing) emitErrorToast(failure)
+                        },
+                    )
+                }
+            }
+            is ArWorkspaceIntent.ReaderLoaded -> markPlanReportReadOnLoaded(intent.request)
+            is ArWorkspaceIntent.ReaderFailed -> Unit // VM 内部回写，Reducer 已处理
+            ArWorkspaceIntent.RetryReader -> {
+                val current = uiState.value.reader ?: return true
+                // 等价再发一次 OpenReader：Reducer 先清错置 loading，这里重新取数
+                processIntent(ArWorkspaceIntent.OpenReader(current.request, current.shell))
+            }
+            ArWorkspaceIntent.CloseReader -> readerJob?.cancel()
+            else -> return false
+        }
+        return true
+    }
+
+    /**
+     * 已读唯一触发点：验收汇报加载成功。摘要 / 失败 / 空态均不标记；
+     * 只有项目计划列表里已完成且本机未读的计划写项目级读表，写失败只 Toast、不写本地假已读。
+     */
+    private fun markPlanReportReadOnLoaded(request: ArReaderRequest) {
+        if (request !is ArReaderRequest.PlanReport) return
+        val plan = uiState.value.projectPlans.firstOrNull { it.id == request.planId } ?: return
+        if (!plan.status.equals("COMPLETED", ignoreCase = true) || plan.reportRead) return
+        viewModelScope.launch {
+            repository.markPlanReportRead(request.projectId, request.planId)
+                .onFailure { emitErrorToast(it) }
+        }
     }
 
     /**
@@ -714,23 +772,20 @@ class ArWorkspaceViewModel(
             is ArWorkspaceIntent.OpenPlanDetail -> loadPlanDetail(intent.projectId, intent.planId)
             ArWorkspaceIntent.ClosePlanDetail -> Unit // 纯本地态，Reducer 已处理
             ArWorkspaceIntent.OpenPlanDetailDocument -> {
-                val detail = snapshot.planDetail ?: return true
-                planDocumentJob?.cancel()
-                planDocumentJob = viewModelScope.launch {
-                    val result = runCatching {
-                        repository.getPlanDocument(detail.sessionId, detail.planId).getOrThrow()
-                    }
-                    _localState.update {
-                        ArWorkspaceReducer.reduce(
-                            it,
-                            ArWorkspaceIntent.PlanDocumentLoaded(
-                                ArInteractionKey(detail.sessionId, detail.planId),
-                                result.getOrNull(),
-                            ),
-                        )
-                    }
-                    result.onFailure { emitErrorToast(it) }
-                }
+                // 详情「查看全文」只做翻译：加载态 / 失败态由统一 reader 承接
+                val detail = snapshot.planDetail?.takeIf { !it.loading && it.sessionId.isNotBlank() }
+                    ?: return true
+                processIntent(
+                    ArWorkspaceIntent.OpenReader(
+                        request = ArReaderRequest.PlanDocument(
+                            projectId = detail.projectId,
+                            planId = detail.planId,
+                            sessionId = detail.sessionId,
+                            title = detail.title,
+                        ),
+                        shell = ArReaderShell.MODAL,
+                    ),
+                )
             }
             is ArWorkspaceIntent.PlanDetailReceived,
             is ArWorkspaceIntent.PlanDetailReadFailed -> Unit // VM 内部纯状态意图
@@ -1374,6 +1429,46 @@ class ArWorkspaceViewModel(
                         .onFailure { emitErrorToast(it) }
                 }
             }
+            is ArWorkspaceIntent.SaveRequirementChanges -> {
+                viewModelScope.launch {
+                    // ① 字段修订：只有字段草稿非空才提交；此时才要求修订说明。失败即中止，不继续验收。
+                    if (intent.staged != null) {
+                        repository.updateRequirement(intent.staged, intent.revisionNote)
+                            .onSuccess {
+                                _localState.update { state ->
+                                    if (state.activeRequirementDrawer?.id == intent.staged.id) {
+                                        state.copy(activeRequirementDrawer = intent.staged)
+                                    } else state
+                                }
+                                loadRequirementDetail(intent.staged.id)
+                            }
+                            .onFailure {
+                                emitErrorToast(it)
+                                return@launch
+                            }
+                    }
+                    // ② 验收决定：必须在字段落库之后提交，卡此时才处于 DONE；core 自带修订行，不需要用户说明。
+                    when (val decision = intent.reviewDecision) {
+                        null -> Unit
+                        is ArReviewDecision.Approved ->
+                            repository.approveRequirement(intent.requirementId, LOCAL_REVIEWER)
+                                .onSuccess { applyReviewResult(it) }
+                                .onFailure { emitErrorToast(it) }
+                        is ArReviewDecision.Rejected -> {
+                            if (decision.reason.isBlank()) {
+                                // VM 防御层：UI 弹窗已禁空提交，这里仍拦一次，绝不发无原因驳回。
+                                emitErrorToast(
+                                    IllegalArgumentException(getString(Res.string.ar_task_drawer_reject_reason_required)),
+                                )
+                            } else {
+                                repository.rejectRequirement(intent.requirementId, LOCAL_REVIEWER, decision.reason.trim())
+                                    .onSuccess { applyReviewResult(it) }
+                                    .onFailure { emitErrorToast(it) }
+                            }
+                        }
+                    }
+                }
+            }
             is ArWorkspaceIntent.LoadRequirementDetail -> {
                 loadRequirementDetail(intent.requirementId)
             }
@@ -1417,23 +1512,6 @@ class ArWorkspaceViewModel(
                     result.onFailure { emitErrorToast(it) }
                 }
             }
-            is ArWorkspaceIntent.OpenRequirementPlanReport -> {
-                requirementPlanReportJob?.cancel()
-                requirementPlanReportJob = viewModelScope.launch {
-                    // 报告按计划自身 sessionId 定位；无会话 / 读取失败（未完成计划常无报告）都据实显示空态。
-                    val plan = intent.plan
-                    val content = if (plan.sessionId.isBlank()) {
-                        null
-                    } else {
-                        repository.getPlanAcceptanceReport(plan.sessionId, plan.id)
-                            .getOrNull()?.takeIf { it.isNotBlank() }
-                    }
-                    _localState.update {
-                        ArWorkspaceReducer.reduce(it, ArWorkspaceIntent.RequirementPlanReportLoaded(plan.id, content))
-                    }
-                }
-            }
-            ArWorkspaceIntent.CloseRequirementPlanReport -> requirementPlanReportJob?.cancel()
             is ArWorkspaceIntent.DeleteRequirement -> {
                 viewModelScope.launch {
                     repository.deleteRequirement(intent.requirementId)
@@ -1470,6 +1548,9 @@ class ArWorkspaceViewModel(
                         } else it
                     }
                 }
+                // 详情页要等这份完整内容才能保存（缺失时禁止保存以免覆盖长文）：读取失败必须说清楚，
+                // 否则用户面对「正在读取完整内容」的常驻提示只会一直重试。
+                .onFailure { emitErrorToast(it) }
         }
     }
 

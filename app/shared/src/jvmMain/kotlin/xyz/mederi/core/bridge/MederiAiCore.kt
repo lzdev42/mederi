@@ -13,11 +13,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -226,7 +228,7 @@ class MederiAiCore(
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val stateMutex = Mutex()
 
-    private val _compactionThresholdPercent = MutableStateFlow(70)
+    private val _compactionThresholdPercent = MutableStateFlow(20)
     override val compactionThresholdPercent: StateFlow<Int> = _compactionThresholdPercent.asStateFlow()
 
     /**
@@ -465,7 +467,7 @@ class MederiAiCore(
                 .onFailure { DebugLog.event("AiCore", "Workspace crash recovery scan failed: ${it.message}") }
             syncBuiltinProviders()
             refreshGlobalState()
-            // 自动压缩阈值回填：config.db settings 里存过的值优先于内存默认 70
+            // 自动压缩阈值回填：config.db settings 里存过的值优先于内存默认 20
             // （读取/解析失败静默用默认值——首开行为不变，不因坏数据挡启动）
             runCatching { mederi.settingsStore.get(COMPACTION_THRESHOLD_KEY)?.toIntOrNull() }
                 .getOrNull()?.let { _compactionThresholdPercent.value = it.coerceIn(1, 100) }
@@ -1443,12 +1445,34 @@ class MederiAiCore(
             }
         }
 
+    /** 汇报已读 revision：每次成功标记 +1，本地触发计划观察流整表重拉（不新增事件类型）。 */
+    private val planReportReadRevision = MutableStateFlow(0L)
+
+    /**
+     * 幂等标记计划汇报已读：只写项目级读表（plans-reports-read.json），不改 plan.json/plan.md；
+     * 计划不存在时 Result 失败。成功后 revision +1 让 [observeProjectPlans] 立即重拉列表。
+     */
+    override suspend fun markPlanReportRead(projectId: String, planId: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val paths = requireNotNull(mederi.paths) { "未配置工作目录，无法读取计划" }
+                val store = xyz.mederi.plan.PlanStore(projectId, paths.projectPlansRoot(projectId))
+                if (store.allPlansIncludingArchived().none { it.id == planId }) {
+                    error("Plan not found: $planId")
+                }
+                store.markPlanReportRead(planId)
+                planReportReadRevision.value += 1
+                Unit
+            }
+        }
+
     /** 项目计划 → (契约投影, 绑定卡片 ID)；仅作为两个公开查询的共用读取路径。 */
     private suspend fun loadProjectPlansWithCardIds(
         projectId: String,
     ): List<Pair<xyz.mederi.core.contract.models.ProjectPlanItem, String?>> {
         val paths = requireNotNull(mederi.paths) { "未配置工作目录，无法读取计划" }
         val store = xyz.mederi.plan.PlanStore(projectId, paths.projectPlansRoot(projectId))
+        val readReports = store.readPlanReports()
         return mederi.sessions.list()
             .filter { it.projectId == projectId }
             .flatMap { session -> store.listBySession(session.id) }
@@ -1475,6 +1499,7 @@ class MederiAiCore(
                         )
                     },
                     sessionId = plan.sessionId,
+                    reportRead = plan.id in readReports,
                 ) to plan.kanbanCardId
             }
             .sortedByDescending { it.first.updatedAt }
@@ -1482,15 +1507,19 @@ class MederiAiCore(
 
     /**
      * 项目计划全量观察流：首帧 current value，此后计划相关事件（不精确过滤 projectId，
-     * 重拉取 [getProjectPlans] 自身按 projectId 聚合）到达即以 collectLatest 整表重拉。
+     * 与本桥成功标记汇报已读的 revision 变化；重拉取 [getProjectPlans] 自身按 projectId 聚合）
+     * 到达即以 collectLatest 整表重拉。
      * 冷流门禁与看板流一致——mederi 是 lateinit，解引用推迟到收集期。
      */
     override fun observeProjectPlans(projectId: String): Flow<List<xyz.mederi.core.contract.models.ProjectPlanItem>> =
         channelFlow {
             _isReady.first { it }
-            mederi.sessions.events()
-                .filter { isProjectPlansRelevantEvent(it.type) }
-                .map { Unit }
+            merge(
+                mederi.sessions.events()
+                    .filter { isProjectPlansRelevantEvent(it.type) }
+                    .map { Unit },
+                planReportReadRevision.drop(1).map { Unit },
+            )
                 .onStart { emit(Unit) }
                 // collectLatest 的变换体运行在子协程，必须用线程安全的 send（flow{emit} 会违反流不变式）
                 .collectLatest { send(getProjectPlans(projectId).getOrThrow()) }

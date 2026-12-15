@@ -597,7 +597,7 @@ class PlanTools(
     }
 
     private fun executionGuidance(plan: Plan, status: String) = buildString {
-        append("$status Plan ID: ${plan.id}. ")
+        append("$status Plan: ${plan.title} (planId=${plan.id}). ")
         append("Use subagent(SPAWN, planId=..., subtaskIndex=...) to execute subtasks.")
     }
 

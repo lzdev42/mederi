@@ -61,13 +61,14 @@
     <string name="ar_project_sessions_count">%1$d</string>
     <string name="ar_project_active_sessions_empty">No active running sessions</string>
 
-    <!-- Project pane "Executing plans": project-level todo of unfinished plans; status labels map raw core PlanStatus -->
+    <!-- Project pane "Executing plans": hides voided and read completed plans; unread completion has its own badge; no status labels elsewhere -->
     <string name="ar_project_executing_plans">Executing plans</string>
     <string name="ar_project_executing_plans_count">%1$d</string>
     <string name="ar_project_executing_plans_empty">No executing plans</string>
     <string name="ar_project_executing_plans_subtasks">Completed %1$d/%2$d</string>
     <string name="ar_project_executing_plans_toggle">Expand or collapse subtasks</string>
     <string name="ar_project_plan_version">v%1$d</string>
+    <string name="ar_project_plan_report_unread">Completed, report unread</string>
     <string name="ar_project_plan_status_pending">Pending approval</string>
     <string name="ar_project_plan_status_approved">Approved</string>
     <string name="ar_project_plan_status_in_progress">In progress</string>
@@ -138,6 +139,12 @@
     <string name="ar_req_status_none">No status</string>
 
     <string name="ar_task_drawer_eyebrow">REQUIREMENT / DETAILS</string>
+    <string name="ar_requirement_detail_back">Back</string>
+    <string name="ar_reader_loading">Loading…</string>
+    <string name="ar_reader_retry">Retry</string>
+    <string name="ar_reader_error_title">Failed to load</string>
+    <string name="ar_reader_open_session">Open session</string>
+    <string name="ar_reader_missing">Document deleted or missing</string>
     <string name="ar_task_drawer_timestamps">Created %1$s · Updated %2$s</string>
     <string name="ar_task_drawer_summary">One-line summary</string>
     <string name="ar_task_drawer_summary_hint">Shown on cards and the prompt overview (optional)</string>
@@ -148,6 +155,7 @@
     <string name="ar_task_drawer_revision_history">Revision history</string>
     <string name="ar_task_drawer_revision_empty">No revisions yet</string>
     <string name="ar_task_drawer_revision_note">Revision note (required)</string>
+    <string name="ar_task_drawer_revision_note_optional_hint">Revision note (required when content changed)</string>
     <string name="ar_task_drawer_session_records">Linked sessions</string>
     <string name="ar_task_drawer_session_record_active">Processing</string>
     <string name="ar_task_drawer_session_record_processed">Handled tasks</string>
@@ -155,7 +163,14 @@
     <string name="ar_task_drawer_session_record_deleted_suffix">(deleted)</string>
     <string name="ar_task_drawer_session_records_empty">No linked session history yet</string>
     <string name="ar_task_drawer_save">Save changes</string>
+    <string name="ar_task_drawer_save_state_ready">Changed — ready to save</string>
+    <string name="ar_task_drawer_save_state_no_change">Nothing changed yet (edit title, type, status, summary or details to save)</string>
+    <string name="ar_task_drawer_save_state_need_note">Missing revision note: describe what changed and why below</string>
+    <string name="ar_task_drawer_save_state_loading">Loading the full content; saving is blocked until it arrives</string>
     <string name="ar_task_drawer_review_title">Manual review</string>
+    <string name="ar_task_drawer_review_pending_approve">Review: approve (pending save)</string>
+    <string name="ar_task_drawer_review_pending_reject">Review: reject (pending save)</string>
+    <string name="ar_task_drawer_review_will_reset">Saving will clear the approval; re-review required</string>
     <string name="ar_task_drawer_review_rejected_reason">Rejection reason: %1$s</string>
     <string name="ar_task_drawer_approve">Approve</string>
     <string name="ar_task_drawer_reject">Reject</string>
@@ -172,6 +187,11 @@
     <string name="ar_task_drawer_reports">Reports</string>
     <string name="ar_task_drawer_report_title">Report details</string>
     <string name="ar_task_drawer_plan_version">v%1$d</string>
+    <string name="ar_turn_artifacts_title">Artifacts · %1$d</string>
+    <string name="ar_turn_artifact_kind_plan">Plan</string>
+    <string name="ar_turn_artifact_kind_document">Document</string>
+    <string name="ar_turn_artifact_missing">Deleted</string>
+    <string name="ar_turn_artifact_doc_meta">%1$d lines · %2$d chars</string>
     <string name="ar_doc_drawer_eyebrow">DOCUMENT / PROJECT DOC</string>
     <string name="ar_doc_add">Add document</string>
     <string name="ar_doc_delete">Delete document</string>
@@ -352,4 +372,5 @@
     <string name="ar_plan_detail_criteria">Success criteria: %1$s</string>
     <string name="ar_plan_detail_check_id">Check %1$s</string>
     <string name="ar_plan_detail_open_full">Open full plan</string>
+    <string name="ar_plan_detail_view_report">View report</string>
 </resources>

@@ -19,6 +19,10 @@
 遥控端口由 `appState` 持久化（`remote.port`，默认 8081）：`startRemoteControl()` 用已保存端口起，
 成功（含端口回退）后回写实际端口。UI 展示 `remoteServerState`（Idle/Starting/Running(port, portFallback)/Failed）。
 
+ArUI 设置页（`ArRemoteSettings`）提供「监听端口」输入 + 保存：`AppState.setRemotePort(port)` 校验 1..65535
+（非法忽略不落盘），落 `remote.port`；服务运行中改端口自动 stop→start 立即以新端口生效。非法输入在
+UI 层显示红字错误且不提交。Failed 状态显示失败原因 + 重试按钮（宿主 `startRemoteControl()`）。
+
 ### 密码门（app/shared/wasmJsMain）
 
 `RemoteGate` 在 wasm 遥控端的 `MederiApp` 外层包裹，密码未验证时不创建 AiCore：

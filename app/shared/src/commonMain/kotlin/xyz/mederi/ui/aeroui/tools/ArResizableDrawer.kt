@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import xyz.mederi.ui.aeroui.theme.ArDimens
 import xyz.mederi.ui.aeroui.theme.LocalArColors
+import xyz.mederi.ui.aeroui.theme.advanceDragWidth
 import xyz.mederi.ui.aeroui.theme.quantizeDockWidth
 
 /**
@@ -79,6 +80,9 @@ fun ArResizableDrawer(
 
     var internalWidth by rememberSaveable(widthKey) { mutableStateOf<Float?>(null) }
     var resizing by remember { mutableStateOf(false) }
+    // 拖拽期原始宽度（未量化）：拖动中宽度只跟指针走，松手才量化提交，
+    // 否则每帧量化会吞掉亚步进 delta，手柄越拖越偏离指针（不跟手/飘逸）。
+    var dragWidth by remember { mutableStateOf<Dp?>(null) }
     val effectiveDragging = resizing || dragging
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
@@ -90,8 +94,9 @@ fun ArResizableDrawer(
             maxWidth
         }
         val effectiveMinWidth = minWidth.coerceAtMost(effectiveMaxWidth)
-        val currentWidth = (hostedWidth ?: internalWidth?.dp ?: initialWidth)
+        val committedWidth = (hostedWidth ?: internalWidth?.dp ?: initialWidth)
             .coerceIn(effectiveMinWidth, effectiveMaxWidth)
+        val currentWidth = dragWidth ?: committedWidth
         val animatedWidth by animateDpAsState(
             targetValue = currentWidth,
             animationSpec = if (effectiveDragging || reducedMotion) snap() else spring(
@@ -100,17 +105,40 @@ fun ArResizableDrawer(
             ),
             label = "ArResizableDrawer width",
         )
+        // 拖动中直接取原始宽度：动画即使在 snap 下也占一帧，跟手路径不经过它。
+        val renderedWidth = dragWidth ?: animatedWidth
 
         val onResize: (Dp) -> Unit = { change ->
-            val nextWidth = quantizeDockWidth(currentWidth, change, effectiveMinWidth, effectiveMaxWidth)
-            if (hostedWidth != null) {
-                onWidthChange?.invoke(nextWidth)
+            val activeDragWidth = dragWidth
+            if (activeDragWidth != null) {
+                dragWidth = advanceDragWidth(activeDragWidth, change, effectiveMinWidth, effectiveMaxWidth)
             } else {
-                internalWidth = nextWidth.value
+                // 非拖动路径（键盘步进等）：直接量化提交。
+                val nextWidth = quantizeDockWidth(committedWidth, change, effectiveMinWidth, effectiveMaxWidth)
+                if (hostedWidth != null) {
+                    onWidthChange?.invoke(nextWidth)
+                } else {
+                    internalWidth = nextWidth.value
+                }
             }
         }
         val onDragState: (Boolean) -> Unit = { isDragging ->
-            resizing = isDragging
+            if (isDragging) {
+                if (dragWidth == null) dragWidth = committedWidth
+                resizing = true
+            } else {
+                val raw = dragWidth
+                if (raw != null) {
+                    val committed = quantizeDockWidth(raw, 0.dp, effectiveMinWidth, effectiveMaxWidth)
+                    if (hostedWidth != null) {
+                        onWidthChange?.invoke(committed)
+                    } else {
+                        internalWidth = committed.value
+                    }
+                }
+                dragWidth = null
+                resizing = false
+            }
             onDraggingChange?.invoke(isDragging)
         }
 
@@ -153,7 +181,7 @@ fun ArResizableDrawer(
             Box(
                 modifier = Modifier
                     .fillMaxHeight()
-                    .width(animatedWidth)
+                    .width(renderedWidth)
                     .clip(shape)
                     .background(colors.bgSurfaceStrong, shape)
                     .border(

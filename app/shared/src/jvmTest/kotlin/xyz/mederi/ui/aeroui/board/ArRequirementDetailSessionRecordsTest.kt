@@ -26,14 +26,14 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 /**
- * ST4 卡片详情「关联会话」区契约：直接装配真 [ArTaskDrawer]（中文 Locale，无假 UI 组件），
+ * ST4 卡片详情「关联会话」区契约：直接装配真 [ArRequirementDetailPage]（中文 Locale，无假 UI 组件），
  * 会话状态来自当前项目会话流的快照；观测写 `app/shared/build/ar-drawer-sessions-observations.json`。
  *
  * 观测角色格式：`sessionId:派生角色`，多条按记录顺序 `|` 拼接；
  * DELETED 不是角色，而是标题后缀（由 UI 语义树实际文本取证）。
  */
 @OptIn(ExperimentalTestApi::class)
-class ArTaskDrawerSessionRecordsTest {
+class ArRequirementDetailSessionRecordsTest {
 
     private companion object {
         val observationFile = File("build/ar-drawer-sessions-observations.json")
@@ -104,7 +104,7 @@ class ArTaskDrawerSessionRecordsTest {
                             Modifier.size(900.dp, 900.dp)
                                 .background(LocalArColors.current.bgBase)
                         ) {
-                            ArTaskDrawer(
+                            ArRequirementDetailPage(
                                 requirement = card(records),
                                 sessions = sessions,
                                 onClose = {},
@@ -147,7 +147,7 @@ class ArTaskDrawerSessionRecordsTest {
                             Modifier.size(900.dp, 900.dp)
                                 .background(LocalArColors.current.bgBase)
                         ) {
-                            ArTaskDrawer(
+                            ArRequirementDetailPage(
                                 requirement = card(records),
                                 sessions = sessions,
                                 onClose = {},
@@ -180,7 +180,7 @@ class ArTaskDrawerSessionRecordsTest {
                             Modifier.size(900.dp, 900.dp)
                                 .background(LocalArColors.current.bgBase)
                         ) {
-                            ArTaskDrawer(
+                            ArRequirementDetailPage(
                                 requirement = card(records),
                                 sessions = sessions,
                                 onClose = {},

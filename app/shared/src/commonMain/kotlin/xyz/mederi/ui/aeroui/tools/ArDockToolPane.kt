@@ -11,10 +11,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
@@ -40,7 +38,6 @@ import mederi.app.shared.generated.resources.ar_dock_file_view
 import mederi.app.shared.generated.resources.ar_dock_reader
 import mederi.app.shared.generated.resources.dock_copy_full
 import org.jetbrains.compose.resources.stringResource
-import xyz.emuci.inkcompose.RenderStyle
 import xyz.mederi.ui.aeroui.ArArtifactItem
 import xyz.mederi.ui.aeroui.ArDocumentRef
 import xyz.mederi.ui.aeroui.mvi.ArDocumentReaderState
@@ -48,7 +45,7 @@ import xyz.mederi.ui.aeroui.components.ArButton
 import xyz.mederi.ui.aeroui.components.ArButtonVariant
 import xyz.mederi.ui.aeroui.components.ArChip
 import xyz.mederi.ui.aeroui.components.ArIconButton
-import xyz.mederi.ui.aeroui.components.ArMarkdown
+import xyz.mederi.ui.aeroui.components.ArReaderContent
 import xyz.mederi.ui.aeroui.components.ArSurface
 import xyz.mederi.ui.aeroui.mvi.ArWorkspaceIntent
 import xyz.mederi.ui.aeroui.theme.ArDimens
@@ -188,79 +185,42 @@ private fun ArDocumentReaderPane(
     onRetry: (ArDocumentRef) -> Unit,
     onClose: () -> Unit,
 ) {
-    val colors = LocalArColors.current
     when (val state = documentState) {
         null -> ArArtifactReaderView(artifact)
-        is ArDocumentReaderState.Loading -> Box(
-            Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(ArDimens.SpacingSm),
-            ) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(16.dp),
-                    strokeWidth = 1.5.dp,
-                    color = colors.accentStrong,
-                )
-                Text("正在加载文档…", color = colors.textSecondary, fontSize = 12.sp)
-            }
-        }
-        is ArDocumentReaderState.Error -> Column(
-            Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(ArDimens.SpacingSm),
-        ) {
+        is ArDocumentReaderState.Loading -> ArReaderContent(
+            markdown = null,
+            loading = true,
+            loadingText = "正在加载文档…",
+        )
+        is ArDocumentReaderState.Error -> {
             val isMissing = state.message == "文档已删除/不存在"
-            Text(
-                text = if (isMissing) "文档已删除/不存在" else "文档加载失败",
-                color = colors.textPrimary,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-            )
             val detail = state.message.removePrefix("文档加载失败：").trim()
-            if (!isMissing && detail.isNotBlank()) {
-                Text(text = detail, color = colors.textSecondary, fontSize = 11.sp)
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(ArDimens.SpacingSm)) {
-                ArButton(onClick = { onRetry(state.document) }, variant = ArButtonVariant.OUTLINE, text = "重新打开")
-                ArButton(onClick = onClose, variant = ArButtonVariant.GHOST, text = "关闭")
-            }
-        }
-        is ArDocumentReaderState.Content -> Box(
-            Modifier.fillMaxSize().padding(ArDimens.SpacingMd),
-        ) {
-            ArMarkdown(
-                content = state.markdown,
-                style = RenderStyle.Document,
-                sessionKey = state.document.docId,
-                enableScrollOverride = true,
-                modifier = Modifier.fillMaxSize(),
+            ArReaderContent(
+                markdown = null,
+                errorTitle = if (isMissing) "文档已删除/不存在" else "文档加载失败",
+                error = if (isMissing) "" else detail,
+                onRetry = { onRetry(state.document) },
+                retryText = "重新打开",
+                trailingAction = {
+                    ArButton(onClick = onClose, variant = ArButtonVariant.GHOST, text = "关闭")
+                },
             )
         }
+        is ArDocumentReaderState.Content -> ArReaderContent(
+            markdown = state.markdown,
+            contentKey = state.document.docId,
+        )
     }
 }
 
-/** 文档产物阅读器：null 走空态，非 null 用文档样式渲染 markdown（与 ArDockFilePreview markdown 分支同款用法）。
- * enableScrollOverride=true → InkCompose 内部 LazyColumn 虚拟化，重测成本 O(可见块数)；padding 留在外层 Box。 */
+/** 文档产物阅读器：null 走空态，非 null 复用唯一阅读渲染件（文档样式 Markdown）。 */
 @Composable
 private fun ArArtifactReaderView(artifact: ArArtifactItem?) {
     if (artifact == null) {
         ArDockEmptyFileView(showChanges = false, modifier = Modifier.fillMaxSize())
         return
     }
-    Box(
-        Modifier.fillMaxSize()
-            .padding(ArDimens.SpacingMd),
-    ) {
-        ArMarkdown(
-            content = artifact.content,
-            style = RenderStyle.Document,
-            sessionKey = artifact.identifier,
-            enableScrollOverride = true,
-            modifier = Modifier.fillMaxSize(),
-        )
-    }
+    ArReaderContent(markdown = artifact.content, contentKey = artifact.identifier)
 }
 
 @Composable

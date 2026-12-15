@@ -119,10 +119,11 @@ class TurnDiffTracker(
     @Synchronized
     fun mergeChanges(changes: List<FileChange>) {
         for (change in changes) {
+            val normalized = normalizePath(change.path)
             when (change.status) {
-                FileChangeStatus.ADDED -> applyAdd(change.path, change.after ?: "")
-                FileChangeStatus.DELETED -> applyDelete(change.path, change.before ?: "")
-                FileChangeStatus.MODIFIED -> applyUpdate(change.path, change.before ?: "", change.after ?: "")
+                FileChangeStatus.ADDED -> applyAdd(normalized, change.after ?: "")
+                FileChangeStatus.DELETED -> applyDelete(normalized, change.before ?: "")
+                FileChangeStatus.MODIFIED -> applyUpdate(normalized, change.before ?: "", change.after ?: "")
             }
         }
         if (changes.isNotEmpty()) {
@@ -243,29 +244,55 @@ class TurnDiffTracker(
  */
 object ParentDiffRegistry {
     private val trackers = java.util.concurrent.ConcurrentHashMap<String, TurnDiffTracker>()
+    /** 父 turn 当前没有活跃 tracker 时（例如后台子代理在父 turn 收尾后才完成），先把子代理改动暂存到父会话。 */
+    private val pending = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.ConcurrentLinkedQueue<PendingMerge>>()
+
+    private data class PendingMerge(
+        val changes: List<FileChange>,
+        val originWorkspaceId: String?,
+    )
 
     /** 主 turn 开始时注册；同会话新 turn 覆盖旧注册（旧 turn 必然已 unregister，兜底而已）。 */
+    @Synchronized
     fun register(sessionId: String, tracker: TurnDiffTracker) {
         trackers[sessionId] = tracker
+        // 子代理在父 tracker 缺席期间完成的改动，在父会话重新挂上 tracker 时补并进来。
+        val queue = pending.remove(sessionId) ?: return
+        while (true) {
+            val item = queue.poll() ?: break
+            applyMerge(sessionId, tracker, item.changes, item.originWorkspaceId)
+        }
     }
 
     /** turn 结束（含异常/取消路径）注销，防止泄漏与误归并。 */
+    @Synchronized
     fun unregister(sessionId: String) {
         trackers.remove(sessionId)
     }
 
     /** 子代理 turn 结束时调用：把其文件改动合并进父会话当前活跃 turn 的 tracker。跨工作区改动不予合并。 */
+    @Synchronized
     fun mergeInto(parentSessionId: String, changes: List<FileChange>, originWorkspaceId: String? = null) {
+        if (changes.isEmpty()) return
         val parent = trackers[parentSessionId]
         if (parent == null) {
-            if (changes.isNotEmpty()) {
-                DebugLog.event(
-                    "ParentDiffRegistry",
-                    "parent turn not active, drop ${changes.size} sub-agent file changes (parentSessionId=$parentSessionId)"
-                )
-            }
+            pending.computeIfAbsent(parentSessionId) { java.util.concurrent.ConcurrentLinkedQueue() }
+                .offer(PendingMerge(changes, originWorkspaceId))
+            DebugLog.event(
+                "ParentDiffRegistry",
+                "parent turn not active, queued ${changes.size} sub-agent file changes (parentSessionId=$parentSessionId)"
+            )
             return
         }
+        applyMerge(parentSessionId, parent, changes, originWorkspaceId)
+    }
+
+    private fun applyMerge(
+        parentSessionId: String,
+        parent: TurnDiffTracker,
+        changes: List<FileChange>,
+        originWorkspaceId: String?,
+    ) {
         if (originWorkspaceId != null && parent.workspaceId != null && originWorkspaceId != parent.workspaceId) {
             DebugLog.event(
                 "ParentDiffRegistry",
@@ -274,5 +301,12 @@ object ParentDiffRegistry {
             return
         }
         parent.mergeChanges(changes)
+    }
+
+    /** 仅测试使用：清空注册表与待合并队列。 */
+    @Synchronized
+    internal fun resetForTest() {
+        trackers.clear()
+        pending.clear()
     }
 }

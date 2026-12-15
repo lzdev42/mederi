@@ -33,6 +33,7 @@ import mederi.app.shared.generated.resources.ar_plan_detail_load_failed
 import mederi.app.shared.generated.resources.ar_plan_detail_loading
 import mederi.app.shared.generated.resources.ar_plan_detail_open_full
 import mederi.app.shared.generated.resources.ar_plan_detail_version
+import mederi.app.shared.generated.resources.ar_plan_detail_view_report
 import mederi.app.shared.generated.resources.close
 import org.jetbrains.compose.resources.stringResource
 import xyz.mederi.ui.aeroui.mvi.ArPlanDetailUi
@@ -43,12 +44,14 @@ import xyz.mederi.ui.aeroui.theme.LocalArColors
  * 计划详情弹窗：像员工给老板的工作汇报——一句话说明完成到哪、已完成清单。
  * 不展示 JSON / 命令 / 机器字段名；2026-12-12 用户终裁：签认退役，人工验收归看板，
  * 弹窗只读汇报 + 查看计划全文，不再提供计划层签认入口。
+ * 「查看汇报」用同一计划的 sessionId 打开统一阅读外壳的验收汇报（模态）。
  */
 @Composable
 internal fun ArPlanDetailDialog(
     detail: ArPlanDetailUi,
     onClose: () -> Unit,
     onOpenFull: () -> Unit,
+    onOpenReport: () -> Unit = {},
 ) {
     val colors = LocalArColors.current
 
@@ -138,6 +141,14 @@ internal fun ArPlanDetailDialog(
                         horizontalArrangement = Arrangement.End,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        ArButton(
+                            onClick = onOpenReport,
+                            enabled = !detail.loading && detail.loadError == null && detail.sessionId.isNotBlank(),
+                            variant = ArButtonVariant.OUTLINE,
+                            text = stringResource(Res.string.ar_plan_detail_view_report),
+                            modifier = Modifier.testTag("ar-plan-detail-view-report"),
+                        )
+                        Spacer(Modifier.width(8.dp))
                         ArButton(
                             onClick = onOpenFull,
                             enabled = !detail.loading && detail.loadError == null && detail.sessionId.isNotBlank(),

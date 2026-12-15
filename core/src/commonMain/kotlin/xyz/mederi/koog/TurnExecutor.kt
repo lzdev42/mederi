@@ -29,6 +29,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
 import xyz.mederi.api.AgentConfig
 import xyz.mederi.api.SendMessageRequest
 import xyz.mederi.api.exception.MederiWorkspaceException
@@ -62,6 +64,7 @@ import xyz.mederi.domain.model.SessionType
 import xyz.mederi.domain.model.SubagentRole
 import xyz.mederi.question.PendingQuestion
 import xyz.mederi.koog.MANUAL_KEEP_LAST_MESSAGES
+import xyz.mederi.koog.autoRecentKeepRatio
 import xyz.mederi.koog.manualCompactionSkipReason
 import xyz.mederi.project.ProjectManager
 import xyz.mederi.prompt.EnvironmentInfoProvider
@@ -84,6 +87,7 @@ import xyz.mederi.store.ModelRequestStore
 import xyz.mederi.store.SessionStore
 import xyz.mederi.skills.SkillManager
 import xyz.mederi.tools.CustomToolRegistry
+import xyz.mederi.tools.AgentTools
 import xyz.mederi.tools.McpLazyTools
 import xyz.mederi.tools.ToolFactory
 import xyz.mederi.tools.diff.TurnDiffTracker
@@ -180,7 +184,7 @@ class TurnExecutor(
      */
     private val onTurnDiff: ((xyz.mederi.tools.diff.TurnDiff) -> Unit)? = null,
     private val subagentConfigManager: SubagentConfigManager? = null,
-    private val compactionThresholdPercent: () -> Int = { 70 },
+    private val compactionThresholdPercent: () -> Int = { 20 },
     /**
      * 宿主可注入每项浏览器任务的报告与配方目录。
      */
@@ -270,6 +274,18 @@ class TurnExecutor(
     private fun inputLockFor(sessionId: String): Mutex = inputLocks.computeIfAbsent(sessionId) { Mutex() }
     private val preparingWorkspaceInputs = ConcurrentHashMap.newKeySet<String>()
     private val activeTurnIds = ConcurrentHashMap<String, String>()
+    /**
+     * 会话当前工作轮次（activeTurnIds 存活期间）共用的文件变更追踪器。
+     * 同一轮里的断流续写、子代理唤醒续跑会重跑 runTurn，必须继续累计此前的改动，
+     * 否则最终交付消息上的 Diff 只含最后一段的改动、甚至为空。
+     */
+    private val turnDiffTrackers = ConcurrentHashMap<String, TurnDiffTracker>()
+
+    /** 工作轮次真正结束（交付且无待续子代理 / 中止 / 异常收尾）时注销 diff 追踪，防止跨轮误归并。 */
+    private fun clearTurnDiffTracking(sessionId: String) {
+        turnDiffTrackers.remove(sessionId)
+        xyz.mederi.tools.diff.ParentDiffRegistry.unregister(sessionId)
+    }
     private data class WorkClock(val turnId: String, val startedAt: Long, val completedAt: Long? = null)
     private val workClocks = ConcurrentHashMap<String, WorkClock>()
 
@@ -287,9 +303,19 @@ class TurnExecutor(
         val continueWithoutOutput: Boolean = false,
     ) : RuntimeException(cause)
 
+    /** 模型响应数据非法：携带脱敏反馈与原始失败，交给外层循环注入反馈并有限重试。 */
+    private class TurnModelDataSignal(
+        val errorPayload: Map<String, String>,
+        val feedback: String,
+        val originalFailure: Throwable,
+    ) : RuntimeException(originalFailure)
+
     companion object {
         /** 断流自动续写最大重试次数（主代理与子代理共享此唯一真理源）。 */
         private const val AUTO_CONTINUE_MAX_RETRIES = 1
+
+        /** 模型响应数据非法自动重试次数（主代理与子代理共享）。 */
+        private const val MODEL_RESPONSE_DATA_MAX_RETRIES = 1
     }
 
     init {
@@ -862,6 +888,7 @@ class TurnExecutor(
 
         val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             var autoContinueAttempt = 0
+            var modelResponseDataRetryAttempt = 0
             var finalized = false
             var workspaceInputConsumed = userMessage.pendingWorkspaceInput == null
             try {
@@ -927,7 +954,10 @@ class TurnExecutor(
                             finalId?.let { payload["finalMessageId"] = it }
                             emit(sessionId, EventType.MESSAGE_COMPLETED, payload = payload)
                             activeJobs.remove(sessionId)
-                            if (!hasPendingSubagentWork(sessionId)) activeTurnIds.remove(sessionId)
+                            if (!hasPendingSubagentWork(sessionId)) {
+                                activeTurnIds.remove(sessionId)
+                                clearTurnDiffTracking(sessionId)
+                            }
                             finalized = true
                             false
                         }
@@ -952,6 +982,21 @@ class TurnExecutor(
                         emit(sessionId, EventType.MESSAGE_ERROR, payload = e.errorPayload)
                         break
                     }
+                } catch (e: TurnModelDataSignal) {
+                    if (modelResponseDataRetryAttempt < MODEL_RESPONSE_DATA_MAX_RETRIES) {
+                        modelResponseDataRetryAttempt++
+                        DebugLog.info("TurnExec", "模型响应数据非法自动重试第 $modelResponseDataRetryAttempt/$MODEL_RESPONSE_DATA_MAX_RETRIES 次 for session $sessionId")
+                        // 与断流续写同一机制：反馈作为 user 消息落库，下轮 agent 自然读到。
+                        val feedbackMsg = buildUserMessage(sessionId, listOf(MessagePart.Text(e.feedback)))
+                        historyStore.append(sessionId, feedbackMsg)
+                        sessionStore.update(sessionId, SessionStatus.RUNNING)
+                        continue // 重跑 runTurn（从 history 继续，反馈已可见）
+                    } else {
+                        DebugLog.info("TurnExec", "模型响应数据非法重试耗尽 for session $sessionId: attempt=$modelResponseDataRetryAttempt")
+                        sessionStore.update(sessionId, SessionStatus.ERROR)
+                        emit(sessionId, EventType.MESSAGE_ERROR, payload = e.errorPayload)
+                        break
+                    }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e // 协程规范：取消必须重抛
                 } catch (e: Throwable) {
@@ -970,6 +1015,7 @@ class TurnExecutor(
                     inputLock.withLock {
                         activeJobs.remove(sessionId)
                         activeTurnIds.remove(sessionId)
+                        clearTurnDiffTracking(sessionId)
                         // 错误收尾窗口中成功接收的新输入仍须处理；用户显式停止则保留但不自动续跑。
                         if (!wasCancelled) resumeInput = pendingSteerings[sessionId]?.peek()?.request
                     }
@@ -1030,6 +1076,7 @@ class TurnExecutor(
         val stoppedTurnId = activeTurnIds[sessionId]
         suppressedSubagentTerminals.addAll(subagentManager.listForSession(sessionId).map { it.agentId })
         activeTurnIds.remove(sessionId)
+        clearTurnDiffTracking(sessionId)
         job?.cancel()
         // 级联收割本会话的后台子代理：它们挂在全局 scope 上，不随父 turn job 取消而亡，
         // 不收割就成了继续写文件的孤儿（换模型"继续"后与重 spawn 的新代理并发写同一批文件）
@@ -1063,6 +1110,7 @@ class TurnExecutor(
         suppressedSubagentTerminals.addAll(subagentManager.listForSession(sessionId).map { it.agentId })
         activeTurnIds.remove(sessionId)
         activeJobs[sessionId]?.cancelAndJoin()
+        clearTurnDiffTracking(sessionId)
         // 与 abort 同语义：回滚 = 撤销到目标消息，其后发生的一切都不该继续——
         // 后台子代理一并收割（幂等，abort 路径已收过的这里是 0）
         subagentManager.stopAllForSession(sessionId)
@@ -1092,6 +1140,7 @@ class TurnExecutor(
         suppressedSubagentTerminals.addAll(subagentManager.listForSession(sessionId).map { it.agentId })
         activeTurnIds.remove(sessionId)
         activeJobs[sessionId]?.cancelAndJoin()
+        clearTurnDiffTracking(sessionId)
         // 丢弃在回滚目标消息时尚未创立的子 Agent（不发射 SUBAGENT_STOPPED，不进 pendingEventMessages）
         val discarded = subagentManager.rollbackSubagents(sessionId, keptAgentIds)
         if (discarded.isNotEmpty()) {
@@ -1121,7 +1170,95 @@ class TurnExecutor(
             "TurnExec",
             "resolveQuestion sessionId=$sessionId questionId=$questionId hasRequester=${requester != null} resolved=$resolved"
         )
-        return resolved
+        if (resolved) return true
+        // requester 存活但仍挂起 → questionId 不匹配，如实返回 false，绝不跨 turn 兜底。
+        if (requester?.hasPending() == true) return false
+        // requester 已亡故（旧 turn 结束/进程重启）或无挂起：按历史最新无结果 ask_user 收答案。
+        return resolveQuestionAcrossTurns(sessionId, answers)
+    }
+
+    /**
+     * 提问器亡故（重启/跨 turn）时的收答案兜底：按本会话最新一条无 ToolResult 的 ask_user
+     * 调用补写真实格式 ToolResult + QUESTION_RESOLVED，再以隐藏内部消息启动新 turn 续跑。
+     * 无挂起调用返回 false，不伪造成功。
+     *
+     * 答案落库即成功：工具结果已让下一轮 AI 视图拿到完整工具循环，续跑失败只记日志不向外抛，
+     * 否则会把用户的真实答复伪装成"未提交"，导致 UI 反复提示而历史里答案已存在。
+     */
+    private suspend fun resolveQuestionAcrossTurns(sessionId: String, answers: List<List<String>>): Boolean {
+        val session = sessionStore.get(sessionId) ?: return false
+        val history = historyStore.load(sessionId)
+        val answeredIds = history.flatMap { it.parts }.filterIsInstance<MessagePart.ToolResult>().mapNotNull { it.id }.toSet()
+        val call = history.asReversed().firstNotNullOfOrNull { msg ->
+            msg.parts.filterIsInstance<MessagePart.ToolCall>()
+                .firstOrNull { it.tool == "ask_user" && !it.id.isNullOrBlank() && it.id !in answeredIds }
+        } ?: return false
+        val callId = requireNotNull(call.id) // 上述过滤已保证非空
+
+        val json = Json { ignoreUnknownKeys = true }
+        val answersSerializer = ListSerializer(ListSerializer(String.serializer()))
+        val answersJson = json.encodeToString(answersSerializer, answers)
+        val resultText = if (answers.isEmpty()) {
+            "User declined to answer the questions."
+        } else {
+            // 与 AskUserTool.execute 同源：解码真实工具入参，按问题 id 逐项映射答案，禁止手拼 JSON。
+            runCatching { json.decodeFromString(AgentTools.AskUserArgs.serializer(), call.args) }
+                .map { args ->
+                    val askUserResult = AgentTools.AskUserResult(
+                        answers = args.questions.mapIndexedNotNull { i, q ->
+                            answers.getOrNull(i)?.let { AgentTools.AskUserAnswer(questionId = q.id, answers = it) }
+                        }
+                    )
+                    json.encodeToString(AgentTools.AskUserResult.serializer(), askUserResult)
+                }
+                .getOrElse { answersJson }
+        }
+
+        historyStore.append(sessionId, Message(
+            id = "msg_" + UUID.randomUUID().toString().take(8),
+            sessionId = sessionId,
+            role = MessageRole.USER,
+            parts = listOf(MessagePart.ToolResult(id = callId, tool = call.tool, output = resultText)),
+            status = MessageStatus.COMPLETED,
+            createdAt = Instant.now().toString()
+        ))
+        eventBus.emit(MederiEvent(
+            type = EventType.QUESTION_RESOLVED,
+            sessionId = sessionId,
+            payload = mapOf("questionId" to callId, "answers" to answersJson),
+            timestamp = Instant.now().toString()
+        ))
+        DebugLog.event("TurnExec", "cross-turn question answer resolved (callId=$callId, sessionId=$sessionId)")
+
+        try {
+            val inputLock = inputLockFor(sessionId)
+            inputLock.withLock {
+                val effectiveModel = session.aiModel
+                val providerId = effectiveModel?.let { model ->
+                    providerManager.listWithoutKeys().firstOrNull { p -> p.models.any { it.id == model.id } }?.id
+                }
+                sendMessageInternal(
+                    sessionId,
+                    inputLock,
+                    SendMessageRequest(
+                        agentConfig = AgentConfig(session.agentMode, session.aiModel, session.reasoningLevel),
+                        parts = listOf(MessagePart.Text(
+                            "The user has answered the pending questions (see the tool result above). " +
+                                "Continue with the task; do not ask the same questions again."
+                        )),
+                        // 内部消息轮沿用会话当前模型所属供应商记忆中的选定 key（无记忆则 null → 回落默认 key）
+                        apiKeyId = providerId?.let { apiKeyResolver.currentKeyId(it) }
+                    ),
+                    hiddenFromUi = true,
+                )
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            // 续跑失败只记日志：答案与事件已经落库，抛错只会让调用方误判成未答复。
+            DebugLog.error("TurnExec", "cross-turn question answer persisted but resume turn failed: ${t.message}", t)
+        }
+        return true
     }
 
     /** 会话当前挂起的提问（core 内存真相）；无挂起返回 null。纯内存读，不触发 IO。 */
@@ -1493,6 +1630,7 @@ class TurnExecutor(
                 .graphStrategy(compressOnlyStrategy(MederiCompressionStrategy(
                     contextWindow = model.contextWindow,
                     keepLastMessages = keepLastMessages,
+                    autoRecentKeepRatio = autoRecentKeepRatio(compactionThresholdPercent()),
                     eventBus = eventBus,
                     sessionId = session.id,
                     usagePersister = TurnIncrementalPersister(
@@ -1578,16 +1716,23 @@ class TurnExecutor(
             leaseManager?.acquireExecutionLease(ws.checkoutRoot)
         }
 
-        val diffTracker = TurnDiffTracker(
-            sessionId = sessionId,
-            projectDirectories = directories,
-            workspaceId = execWs?.workspaceId,
-            checkoutRoot = execWs?.checkoutRoot,
-            projectRelativePath = null,
-            workspaceGeneration = execWs?.generation
-        )
+        val diffTracker = turnDiffTrackers.compute(sessionId) { _, existing ->
+            if (existing != null && existing.workspaceId == execWs?.workspaceId) {
+                existing
+            } else {
+                TurnDiffTracker(
+                    sessionId = sessionId,
+                    projectDirectories = directories,
+                    workspaceId = execWs?.workspaceId,
+                    checkoutRoot = execWs?.checkoutRoot,
+                    projectRelativePath = null,
+                    workspaceGeneration = execWs?.generation
+                )
+            }
+        }!!
         // 注册进会话级注册表：本会话内子代理 turn 结束时把其文件改动合并进本 tracker
-        // （子代理 diffStore 为 null，唯一出口就是这里；见 ParentDiffRegistry）
+        // （子代理 diffStore 为 null，唯一出口就是这里；见 ParentDiffRegistry）。
+        // 同一工作轮次的后续 runTurn 继续复用 tracker，注册同时会把父 turn 缺席期间暂存的子代理改动并进来。
         xyz.mederi.tools.diff.ParentDiffRegistry.register(sessionId, diffTracker)
 
         // clientRef 在 buildTurnAgent 创建 client 后写入，streamConsumer 读 End 帧时取诊断
@@ -1784,22 +1929,7 @@ class TurnExecutor(
             // 子代理 turn：diffStore 为 null，TurnDiff 唯一出口——回传给父级合并进父 turn 的 tracker
             onTurnDiff?.invoke(turnDiff)
 
-            val turnDiffSummary: TurnDiffSummary? = if (turnDiff.changes.isNotEmpty()) {
-                val fileSummaries = turnDiff.changes.map { change ->
-                    val (add, del) = countChanges(change.before, change.after)
-                    FileDiffSummary(
-                        path = change.path,
-                        status = change.status,
-                        additions = add,
-                        deletions = del
-                    )
-                }
-                TurnDiffSummary(
-                    files = fileSummaries,
-                    totalAdditions = fileSummaries.sumOf { it.additions },
-                    totalDeletions = fileSummaries.sumOf { it.deletions }
-                )
-            } else null
+            val turnDiffSummary: TurnDiffSummary? = turnDiff.toSummaryOrNull()
 
             if (turnDiffSummary != null && lastMsgId != null) {
                 runCatching {
@@ -1869,11 +1999,35 @@ class TurnExecutor(
                 frameChannel.close(e)
                 streamConsumer.join()
                 sessionStore.update(sessionId, SessionStatus.IDLE)
+                // 取消/中止同样要把已经发生的文件改动留进 Diff：
+                // 挂到最后一条 assistant 消息并随 MESSAGE_ERROR（UI 回查落库数据）展示。
+                diffTracker.captureSnapshot()
+                val cancelledLastMsgId = historyStore.load(sessionId)
+                    .lastOrNull { it.role == MessageRole.ASSISTANT }?.id
+                val cancelledDiff = diffTracker.buildDiff(cancelledLastMsgId, Instant.now().toString())
+                val cancelledSummary = cancelledDiff.toSummaryOrNull()
+                if (cancelledSummary != null) {
+                    runCatching { diffStore?.save(cancelledDiff) }
+                        .onFailure { DebugLog.error("TurnExec", "cancelled diff save failed: ${it.message}", it) }
+                    onTurnDiff?.invoke(cancelledDiff)
+                    if (cancelledLastMsgId != null) {
+                        runCatching {
+                            historyStore.updateMessage(sessionId, cancelledLastMsgId) {
+                                it.copy(turnDiffSummary = cancelledSummary)
+                            }
+                        }.onFailure { DebugLog.error("TurnExec", "cancelled diff attach failed: ${it.message}", it) }
+                    }
+                }
                 val record = ErrorCollector.collect(
                     kotlinx.coroutines.CancellationException("用户中止了对话"),
                     ErrorContext(phase = "abort", sessionId = sessionId)
                 )
-                emit(sessionId, EventType.MESSAGE_ERROR, payload = record.toPayload())
+                val payload = record.toPayload().toMutableMap()
+                if (cancelledSummary != null) {
+                    payload["turnDiffSummary"] = Json.Default.encodeToString(TurnDiffSummary.serializer(), cancelledSummary)
+                    cancelledLastMsgId?.let { payload["diffMessageId"] = it }
+                }
+                emit(sessionId, EventType.MESSAGE_ERROR, payload = payload)
             }
             throw e
         } catch (e: TurnContinuationSignal) {
@@ -1890,6 +2044,31 @@ class TurnExecutor(
                 modelId = model.id,
                 modelName = model.name
             )
+            // 模型响应数据非法：沿 cause 链（有限层 + 引用防环）找标记，先记录首次失败诊断，
+            // 再把脱敏反馈与原始失败交给循环自动重试一次；此处不设状态、不 emit MESSAGE_ERROR。
+            val visited = ArrayList<Throwable>(8)
+            var current: Throwable? = e
+            var dataFailure: ModelResponseDataException? = null
+            while (current != null && visited.size < 8) {
+                val node = current
+                if (node is ModelResponseDataException) {
+                    dataFailure = node
+                    break
+                }
+                if (visited.any { it === node }) break
+                visited.add(node)
+                current = node.cause
+            }
+            if (dataFailure != null) {
+                val original = dataFailure.original
+                val record = ErrorCollector.collect(original, errorContext)
+                val errorPayload = record.toPayload().toMutableMap().apply {
+                    streamWarning.get()?.let { put("warning", it) }
+                }
+                val feedback = ModelResponseFeedback.forInvalidResponse(dataFailure.jsonRecord)
+                DebugLog.event("TurnExec", "模型响应数据非法（session $sessionId）：已注入 Harness 反馈并自动重试一次")
+                throw TurnModelDataSignal(errorPayload, feedback, original)
+            }
             val record = ErrorCollector.collect(e, errorContext)
             val errorPayload = record.toPayload().toMutableMap().apply {
                 streamWarning.get()?.let { put("warning", it) }
@@ -1918,8 +2097,8 @@ class TurnExecutor(
             sandboxManager.cancelExecution(sessionId)
             questionRequesters.remove(sessionId)?.cancelAll()
             planApprovalRequesters.remove(sessionId)?.cancelAll()
-            // 注销会话级 diff 注册（子代理改动合并入口），防止泄漏与跨 turn 误归并
-            xyz.mederi.tools.diff.ParentDiffRegistry.unregister(sessionId)
+            // diff 追踪注销统一放在工作轮次真正结束处（clearTurnDiffTracking）：
+            // 子代理仍在后台时本轮尚未结束，注册必须保留，子代理完成才能把改动合并进本轮 tracker。
             try {
                 mcpLazyTools.closeAll()
             } catch (e: Exception) {
@@ -2087,7 +2266,7 @@ class TurnExecutor(
     }
 
     /**
-     * 发送前压缩（pre-flight）：已占用上下文 > 阈值（默认 70%）窗口时，
+     * 发送前压缩（pre-flight）：已占用上下文 > 阈值（默认 20%）窗口时，
      * 先压缩（生成 TLDR、插标记）再发送。保证到达 AI 的第一个请求就不携带
      * 臃肿历史——压缩发生在请求之前，而不是超限请求发出之后。
      * durable-first 后用户消息已在 [HistoryStoreChatHistoryProvider.aiViewWindow] 窗口内，
@@ -2256,11 +2435,12 @@ class TurnExecutor(
                     // 与 UI 上下文百分比同源：API 报告的真实 prompt tokens 优先，
                     // 端点不报告 inputTokens 时才回退加权估算（统一在 TokenEstimator）
                     val usedTokens = contextUsedTokens(prompt.messages)
-                    // 70%：上下文越满注意力越分散，且留出发送前压缩的判定余量
+                    // 上下文越满注意力越分散，阈值留出发送前压缩的判定余量
                     usedTokens > (contextWindow * (compactionThresholdPercent() / 100.0)).toInt()
                 },
                 compressionStrategy = MederiCompressionStrategy(
                     contextWindow = contextWindow,
+                    autoRecentKeepRatio = autoRecentKeepRatio(compactionThresholdPercent()),
                     eventBus = eventBus,
                     sessionId = sessionId,
                     onCompactionStart = { compactingSessions.add(sessionId) },
@@ -2706,3 +2886,22 @@ internal fun Message.needsEmptyResponseContinuation(): Boolean =
     finishReason?.lowercase() in setOf("stop", "completed", "end_turn") &&
         parts.none { it is MessagePart.Text && it.text.isNotBlank() } &&
         parts.none { it is MessagePart.ToolCall }
+
+/** 把一次 TurnDiff 归约成 UI 摘要；无任何文件变更时返回 null（不出 Diff 卡）。 */
+private fun xyz.mederi.tools.diff.TurnDiff.toSummaryOrNull(): TurnDiffSummary? {
+    if (changes.isEmpty()) return null
+    val fileSummaries = changes.map { change ->
+        val (add, del) = countChanges(change.before, change.after)
+        FileDiffSummary(
+            path = change.path,
+            status = change.status,
+            additions = add,
+            deletions = del
+        )
+    }
+    return TurnDiffSummary(
+        files = fileSummaries,
+        totalAdditions = fileSummaries.sumOf { it.additions },
+        totalDeletions = fileSummaries.sumOf { it.deletions }
+    )
+}

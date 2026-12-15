@@ -41,6 +41,7 @@ import mederi.app.shared.generated.resources.ar_board_review_approved
 import mederi.app.shared.generated.resources.ar_board_review_pending
 import mederi.app.shared.generated.resources.ar_board_review_rejected
 import mederi.app.shared.generated.resources.ar_board_title
+import mederi.app.shared.generated.resources.ar_turn_artifact_missing
 import org.jetbrains.compose.resources.stringResource
 import xyz.mederi.ui.aeroui.ArRequirementItem
 import xyz.mederi.ui.aeroui.ArRequirementStatus
@@ -205,100 +206,127 @@ private fun BoardColumn(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(requirements, key = { it.id }) { req ->
-                val isBug = req.type == ArRequirementType.BUG
-                ArSurface(
-                    modifier = Modifier.fillMaxWidth(),
-                    color = colors.bgSurfaceStrong,
-                    borderColor = colors.borderSubtle,
-                    borderWidth = ArDimens.BorderThin,
-                    onClick = { onCardClick(req) }
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                ArBadge(
-                                    text = req.type.localizedLabel(),
-                                    color = if (isBug) colors.redTint else colors.accentTint,
-                                    textColor = if (isBug) colors.red else colors.accentStrong
-                                )
-                                // 人工验收徽标：只认 review 真值，不按状态猜测是否已验收。
-                                when {
-                                    req.status == ArRequirementStatus.DONE && req.review?.status == "APPROVED" -> ArBadge(
-                                        text = stringResource(Res.string.ar_board_review_approved),
-                                        color = colors.accentTint,
-                                        textColor = colors.dotDone,
-                                    )
-                                    req.status == ArRequirementStatus.DONE && req.review == null -> ArBadge(
-                                        text = stringResource(Res.string.ar_board_review_pending),
-                                        color = colors.bgSurface,
-                                        textColor = colors.textMuted,
-                                    )
-                                    req.status == ArRequirementStatus.BACKLOG && req.review?.status == "REJECTED" -> ArBadge(
-                                        text = stringResource(Res.string.ar_board_review_rejected),
-                                        color = colors.amberTint,
-                                        textColor = colors.amber,
-                                    )
-                                }
-                            }
-                            // 右上角状态徽章，与左上角类型徽标对称；NONE 表示无状态，不渲染以免误报。
-                            if (req.status != ArRequirementStatus.NONE) {
-                                val (badgeTint, badgeTextColor) = req.status.badgeColors()
-                                ArBadge(
-                                    text = req.status.localizedLabel(),
-                                    color = badgeTint,
-                                    textColor = badgeTextColor,
-                                    modifier = Modifier.testTag("ar-board-status-badge"),
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = req.title,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = colors.textPrimary,
-                            lineHeight = 16.sp,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (req.summary.isNotBlank()) {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = req.summary,
-                                fontSize = 10.sp,
-                                color = colors.textSecondary,
-                                lineHeight = 14.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = req.updatedAtLabel,
-                                fontSize = 9.5.sp,
-                                color = colors.textMuted
-                            )
-                        }
-                    }
-                }
+                ArBoardCard(requirement = req, onClick = { onCardClick(req) })
             }
         }
+        }
+    }
+}
+
+/**
+ * 看板卡的可复用主体：看板泳道与会话本轮生成物共用同一套徽标、文案与点击语义。
+ * [missing] 只置灰并去掉点击，不改写需求自身的标题或状态；[trailing] 供调用方追加尾部标记。
+ */
+@Composable
+internal fun ArBoardCard(
+    requirement: ArRequirementItem,
+    onClick: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    missing: Boolean = false,
+    trailing: @Composable (() -> Unit)? = null,
+) {
+    val colors = LocalArColors.current
+    val isBug = requirement.type == ArRequirementType.BUG
+    ArSurface(
+        modifier = modifier.fillMaxWidth(),
+        color = colors.bgSurfaceStrong,
+        borderColor = colors.borderSubtle,
+        borderWidth = ArDimens.BorderThin,
+        onClick = if (missing) null else onClick,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    ArBadge(
+                        text = requirement.type.localizedLabel(),
+                        color = if (isBug) colors.redTint else colors.accentTint,
+                        textColor = if (isBug) colors.red else colors.accentStrong
+                    )
+                    // 人工验收徽标：只认 review 真值，不按状态猜测是否已验收。
+                    when {
+                        requirement.status == ArRequirementStatus.DONE &&
+                            requirement.review?.status == "APPROVED" -> ArBadge(
+                            text = stringResource(Res.string.ar_board_review_approved),
+                            color = colors.accentTint,
+                            textColor = colors.dotDone,
+                        )
+                        requirement.status == ArRequirementStatus.DONE &&
+                            requirement.review == null -> ArBadge(
+                            text = stringResource(Res.string.ar_board_review_pending),
+                            color = colors.bgSurface,
+                            textColor = colors.textMuted,
+                        )
+                        requirement.status == ArRequirementStatus.BACKLOG &&
+                            requirement.review?.status == "REJECTED" -> ArBadge(
+                            text = stringResource(Res.string.ar_board_review_rejected),
+                            color = colors.amberTint,
+                            textColor = colors.amber,
+                        )
+                    }
+                }
+                // 右上角状态徽章，与左上角类型徽标对称；NONE 表示无状态，不渲染以免误报。
+                if (requirement.status != ArRequirementStatus.NONE) {
+                    val (badgeTint, badgeTextColor) = requirement.status.badgeColors()
+                    ArBadge(
+                        text = requirement.status.localizedLabel(),
+                        color = badgeTint,
+                        textColor = badgeTextColor,
+                        modifier = Modifier.testTag("ar-board-status-badge"),
+                    )
+                }
+                if (missing) {
+                    ArBadge(
+                        text = stringResource(Res.string.ar_turn_artifact_missing),
+                        color = colors.bgSurface,
+                        textColor = colors.textMuted,
+                    )
+                }
+                if (trailing != null) trailing()
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = requirement.title,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = colors.textPrimary,
+                lineHeight = 16.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (requirement.summary.isNotBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = requirement.summary,
+                    fontSize = 10.sp,
+                    color = colors.textSecondary,
+                    lineHeight = 14.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = requirement.updatedAtLabel,
+                    fontSize = 9.5.sp,
+                    color = colors.textMuted
+                )
+            }
         }
     }
 }

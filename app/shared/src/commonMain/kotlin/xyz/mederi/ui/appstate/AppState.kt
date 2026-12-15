@@ -211,8 +211,8 @@ class AppState(
     private val _tunnelDomain = MutableStateFlow("")
     val tunnelDomain: StateFlow<String> = _tunnelDomain.asStateFlow()
 
-    /** 自动压缩触发阈值百分比（默认 70，范围 30-95；写状态 + 持久化 + 透传 core 即时生效） */
-    private val _compactionThresholdPercent = MutableStateFlow(70)
+    /** 自动压缩触发阈值百分比（默认 20；写状态 + 持久化 + 透传 core 即时生效） */
+    private val _compactionThresholdPercent = MutableStateFlow(20)
     val compactionThresholdPercent: StateFlow<Int> = _compactionThresholdPercent.asStateFlow()
 
     private val _selectedProjectId = MutableStateFlow<String?>(null)
@@ -636,7 +636,7 @@ class AppState(
         _tunnelDomain.value = preferences.getString("tunnel.domain") ?: ""
         _remoteControlEnabled.value = preferences.getBoolean("remote.enabled")
 
-        _compactionThresholdPercent.value = preferences.getString("app.compaction.threshold")?.toIntOrNull() ?: 70
+        _compactionThresholdPercent.value = preferences.getString("app.compaction.threshold")?.toIntOrNull() ?: 20
 
         _selectedProjectId.value = preferences.getString("workspace.lastProjectId")
         _selectedConversationId.value = preferences.getString("workspace.lastConversationId")

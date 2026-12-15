@@ -3,8 +3,6 @@ package xyz.mederi.ui.aeroui.mvi
 import okio.ByteString.Companion.toByteString
 import xyz.mederi.core.contract.models.ImageAttachment
 import xyz.mederi.core.contract.models.PastedTextAttachment
-import xyz.mederi.core.contract.models.PlanApprovalRequest
-import xyz.mederi.core.contract.models.PlanSubtaskItem
 import xyz.mederi.core.contract.models.UpdateSubagentGlobalSettingsInput
 import xyz.mederi.currentTimeMillis
 import xyz.mederi.ui.aeroui.ArAppMode
@@ -12,7 +10,6 @@ import xyz.mederi.ui.aeroui.ArScreenRoute
 import xyz.mederi.ui.aeroui.ArSessionType
 import xyz.mederi.ui.aeroui.ArTimelineItem
 import xyz.mederi.ui.aeroui.interaction.ArInteractionKey
-import xyz.mederi.ui.aeroui.interaction.ArPlanDocumentView
 import xyz.mederi.ui.aeroui.interaction.ArRollbackDraft
 import xyz.mederi.ui.aeroui.settings.toArSandbox
 import xyz.mederi.ui.aeroui.theme.ArThemeMode
@@ -216,50 +213,34 @@ object ArWorkspaceReducer {
                 failureReasons = state.interactions.failureReasons - intent.key,
                 expired = state.interactions.expired + intent.key,
             ))
-            is ArWorkspaceIntent.OpenPlanDocument -> state.copy(interactions = state.interactions.copy(
-                planDocument = ArPlanDocumentView(
+            is ArWorkspaceIntent.OpenReader -> state.copy(
+                reader = ArReaderUiState(
                     request = intent.request,
-                    subtaskIndex = intent.subtaskIndex,
-                    isAcceptanceReport = intent.isAcceptanceReport,
-                    displayTitle = intent.displayTitle,
+                    shell = intent.shell,
+                    loading = intent.request !is ArReaderRequest.Inline,
+                    markdown = (intent.request as? ArReaderRequest.Inline)?.markdown,
                 ),
-            ))
-            is ArWorkspaceIntent.OpenOverviewPlanDocument -> {
-                val sessionId = state.currentSession?.id ?: return state
-                val syntheticRequest = PlanApprovalRequest(
-                    id = intent.plan.id,
-                    conversationId = sessionId,
-                    planPath = ".mederi/plans/${intent.plan.id}/plan.md",
-                    title = intent.plan.title,
-                    status = intent.plan.status.uppercase(),
-                    subtaskCount = intent.plan.subtasks.size,
-                    subtasks = intent.plan.subtasks.map {
-                        PlanSubtaskItem(it.index, it.name, it.status.uppercase(), it.hasSpec)
-                    },
+            )
+            is ArWorkspaceIntent.ReaderLoaded -> {
+                val reader = state.reader
+                if (reader == null || reader.request.key != intent.request.key) state else state.copy(
+                    reader = reader.copy(loading = false, markdown = intent.markdown, error = null),
                 )
-                val title = when {
-                    intent.isAcceptanceReport -> "${intent.plan.title} · 验收报告"
-                    intent.subtaskName != null -> "${intent.plan.title} · ${intent.subtaskName}"
-                    else -> intent.plan.title
-                }
-                state.copy(
-                    interactions = state.interactions.copy(
-                        planDocument = ArPlanDocumentView(
-                            request = syntheticRequest,
-                            subtaskIndex = intent.subtaskIndex,
-                            isAcceptanceReport = intent.isAcceptanceReport,
-                            displayTitle = title,
-                        ),
+            }
+            is ArWorkspaceIntent.ReaderFailed -> {
+                val reader = state.reader
+                if (reader == null || reader.request.key != intent.request.key) state else state.copy(
+                    reader = reader.copy(
+                        loading = false,
+                        error = intent.message,
+                        missing = intent.missing,
                     ),
                 )
             }
-            ArWorkspaceIntent.ClosePlanDocument -> state.copy(interactions = state.interactions.copy(planDocument = null))
-            is ArWorkspaceIntent.PlanDocumentLoaded -> {
-                val openDocument = state.interactions.planDocument
-                if (openDocument?.key != intent.key) state else state.copy(interactions = state.interactions.copy(
-                    planDocument = openDocument.copy(markdown = intent.markdown, failed = intent.markdown == null),
-                ))
-            }
+            ArWorkspaceIntent.RetryReader -> state.reader?.let { reader ->
+                state.copy(reader = reader.copy(loading = true, error = null, missing = false))
+            } ?: state
+            ArWorkspaceIntent.CloseReader -> state.copy(reader = null)
 
             is ArWorkspaceIntent.OpenPlanDetail -> state.copy(
                 planDetail = ArPlanDetailUi(
@@ -279,26 +260,7 @@ object ArWorkspaceReducer {
             } else {
                 state.copy(planDetail = state.planDetail.copy(loading = false, loadError = intent.message))
             }
-            ArWorkspaceIntent.OpenPlanDetailDocument -> {
-                val detail = state.planDetail?.takeIf { !it.loading && it.sessionId.isNotBlank() } ?: return state
-                state.copy(
-                    interactions = state.interactions.copy(
-                        planDocument = ArPlanDocumentView(
-                            request = PlanApprovalRequest(
-                                id = detail.planId,
-                                conversationId = detail.sessionId,
-                                planPath = "projects/${detail.projectId}/plans/${detail.planId}/plan.md",
-                                title = detail.title,
-                                summary = detail.summary,
-                                status = detail.status,
-                                version = detail.version,
-                            ),
-                            displayTitle = detail.title,
-                        ),
-                    ),
-                )
-            }
-
+            // OpenPlanDetailDocument / OpenPlanDocument 由 VM 翻译成 OpenReader，Reducer 无状态分支
             is ArWorkspaceIntent.OpenSettings -> state.copy(
                 settingsTab = intent.tab, settingsProviderId = null, settingsSaveFailed = false,
             )
@@ -512,7 +474,6 @@ object ArWorkspaceReducer {
                     activeRequirementDetail = null,
                     activeRequirementPlansForId = null,
                     activeRequirementPlans = emptyList(),
-                    activeRequirementPlanReport = null,
                 )
             is ArWorkspaceIntent.ApproveRequirement -> state.copy(
                 reviewSubmittingRequirementIds = state.reviewSubmittingRequirementIds + intent.requirementId,
@@ -533,23 +494,6 @@ object ArWorkspaceReducer {
             } else {
                 state.copy(activeRequirementPlans = intent.plans)
             }
-            is ArWorkspaceIntent.OpenRequirementPlanReport -> state.copy(
-                activeRequirementPlanReport = ArRequirementPlanReportUi(
-                    planId = intent.plan.id,
-                    title = intent.plan.title,
-                ),
-            )
-            is ArWorkspaceIntent.RequirementPlanReportLoaded -> if (state.activeRequirementPlanReport?.planId != intent.planId) {
-                state
-            } else {
-                state.copy(
-                    activeRequirementPlanReport = state.activeRequirementPlanReport.copy(
-                        content = intent.content,
-                        loading = false,
-                    ),
-                )
-            }
-            ArWorkspaceIntent.CloseRequirementPlanReport -> state.copy(activeRequirementPlanReport = null)
             is ArWorkspaceIntent.OpenAddTaskModal -> state.copy(isAddTaskModalOpen = true)
             is ArWorkspaceIntent.CloseAddTaskModal -> state.copy(isAddTaskModalOpen = false)
 

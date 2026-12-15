@@ -220,6 +220,9 @@ internal class ArCoreRepository(
     override suspend fun saveRemoteSettings(remote: ArRemoteSettingsData): Result<Unit> =
         settingsRepository.saveRemoteSettings(remote)
 
+    override suspend fun retryRemoteServer(): Result<Unit> =
+        settingsRepository.retryRemoteServer()
+
     override suspend fun dismissNotification(id: String): Result<Unit> =
         settingsRepository.dismissNotification(id)
 
@@ -380,6 +383,10 @@ internal class ArCoreRepository(
     override suspend fun getPlanDetail(projectId: String, planId: String): Result<xyz.mederi.core.contract.models.PlanDetail> =
         aiCore.getPlanDetail(projectId, planId)
 
+    /** 汇报已读：直通真 AiCore（只写项目级读表，不改 plan.json；不吞错，失败由 VM Toast）。 */
+    override suspend fun markPlanReportRead(projectId: String, planId: String): Result<Unit> =
+        aiCore.markPlanReportRead(projectId, planId)
+
     override suspend fun addRequirement(
         workspaceId: String,
         title: String,
@@ -461,7 +468,7 @@ internal class ArCoreRepository(
         } else {
             buildString {
                 open.sortedByDescending { it.updatedAt }.forEach { s ->
-                    appendLine("- [${s.type.toArRequirementType().label}] #${s.id} ${s.title} | ${s.status.toArRequirementStatus().label}")
+                    appendLine("- [${s.type.toArRequirementType().label}] ${s.title}(${s.id}) | ${s.status.toArRequirementStatus().label}")
                 }
                 if (done.isNotEmpty()) appendLine("另有 ${done.size} 个已完成条目（历史详情经 kanban_tool 查询）。")
             }

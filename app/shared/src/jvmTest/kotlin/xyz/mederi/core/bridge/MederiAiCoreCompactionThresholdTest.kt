@@ -10,11 +10,11 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 /**
- * 自动压缩阈值持久化回归（重启不回 70）：
+ * 自动压缩阈值持久化回归（重启不回默认 20）：
  * - [MederiAiCore.setCompactionThresholdPercent] 写 config.db settings
  *   （[MederiAiCore.COMPACTION_THRESHOLD_KEY]）；
  * - 新实例 [MederiAiCore.initialize] 回填该值；
- * - 未设置过的 config.db 首开仍为默认 70（首开行为不变）。
+ * - 未设置过的 config.db 首开仍为默认 20（首开行为不变）。
  *
  * 装配照抄 [MederiAiCoreAssistantTest]（真实 Mederi + MederiAiCore，临时 configDir）。
  * 阈值属于全局压缩配置（`TurnExecutor` 判定用），非会话级，不需要设工作目录。
@@ -44,13 +44,13 @@ class MederiAiCoreCompactionThresholdTest {
         val root = createTempDirectory(scratch, "compaction-threshold-").toFile()
         val configDir = File(root, "config")
         try {
-            // 第一代实例：默认 70 → 写 85
+            // 第一代实例：默认 20 → 写 85
             withBridge(configDir) { core, _ ->
-                assertEquals(70, core.compactionThresholdPercent.value)
+                assertEquals(20, core.compactionThresholdPercent.value)
                 core.setCompactionThresholdPercent(85)
                 assertEquals(85, core.compactionThresholdPercent.value)
             }
-            // 第二代实例（同 configDir = 重启）：回填 85，不回 70
+            // 第二代实例（同 configDir = 重启）：回填 85，不回 20
             withBridge(configDir) { core, _ ->
                 assertEquals(85, core.compactionThresholdPercent.value)
             }
@@ -94,7 +94,7 @@ class MederiAiCoreCompactionThresholdTest {
                 )
             }
             withBridge(configDir) { core, _ ->
-                assertEquals(70, core.compactionThresholdPercent.value)
+                assertEquals(20, core.compactionThresholdPercent.value)
             }
         } finally {
             root.deleteRecursively()

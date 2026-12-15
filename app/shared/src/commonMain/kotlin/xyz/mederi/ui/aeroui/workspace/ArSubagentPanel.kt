@@ -53,7 +53,7 @@ import xyz.mederi.ui.aeroui.tools.ArDrawerSide
 import xyz.mederi.ui.aeroui.tools.ArResizableDrawer
 
 /**
- * 子代理详情面板：全屏遮罩 + 右缘可拖拽抽屉（容器 [ArResizableDrawer]，结构同 [xyz.mederi.ui.aeroui.board.ArTaskDrawer]），
+ * 子代理详情面板：全屏遮罩 + 右缘可拖拽抽屉（容器 [ArResizableDrawer]），
  * 头部展示角色 / 模型 / 状态与停止入口，内容区**原样复用**主对话渲染器
  * [ArMessageStreamList]（不 fork 消息行渲染）。
  *

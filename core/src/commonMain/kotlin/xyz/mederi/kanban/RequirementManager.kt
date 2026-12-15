@@ -349,7 +349,8 @@ class RequirementManager(
                 // NONE 的 label 即「无状态」，无需单独分支；痕迹只投影最近一次会话名。
                 val latestSession = item.sessionRecords.maxByOrNull { it.updatedAt }
                 val sessionSuffix = latestSession?.let { " [最近处理: ${it.title}]" }.orEmpty()
-                appendLine("- [${item.type.label}] #${item.id} ${item.title} | ${item.status.label}$summarySuffix$sessionSuffix")
+                // 名字在前、ID 括号随附（用户可读性：裸 ID 不知道说的是哪张卡）。
+                appendLine("- [${item.type.label}] ${item.title}(${item.id}) | ${item.status.label}$summarySuffix$sessionSuffix")
             }
             if (doneCount > 0) {
                 appendLine("另有 $doneCount 个已完成条目（历史详情经 kanban_tool 查询）。")

@@ -228,6 +228,26 @@ class PromptCompositionTest {
     }
 
     @Test
+    fun mainSkeletonCarriesDivisionOfLaborAndReferenceFormat() {
+        AgentMode.entries.forEach { mode ->
+            val prompt = SystemPrompts.build(mode).replace(Regex("\\s+"), " ")
+            assertTrue(
+                prompt.contains("kanban cards state WHAT the user needs") &&
+                    prompt.contains("a plan states HOW to meet it"),
+                "分工总纲必须常驻主代理骨架：卡=WHAT 需求、plan=HOW 方案+契约"
+            )
+            assertTrue(
+                prompt.contains("refer to kanban cards, plans, and subagents by real name with the ID in parentheses"),
+                "用户可见文本按「名字(ID)」引用看板卡/计划/子代理，禁裸 ID"
+            )
+        }
+        // 子代理/研究者不挂协作分工总纲（那是主代理的分诊模型）
+        listOf(SubagentRole.EXECUTOR, SubagentRole.RESEARCHER).forEach { role ->
+            assertFalse(SystemPrompts.forSubagent(role).contains("kanban cards state WHAT"))
+        }
+    }
+
+    @Test
     fun mainSkeletonCarriesKanbanLifecycleGlue() {
         AgentMode.entries.forEach { mode ->
             val main = SystemPrompts.build(mode).replace(Regex("\\s+"), " ")

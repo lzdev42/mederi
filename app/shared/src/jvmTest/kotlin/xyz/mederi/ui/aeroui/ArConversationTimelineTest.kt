@@ -400,6 +400,7 @@ class ArConversationTimelineTest {
             is ArTimelineItem.Message -> listOf(item.message)
             is ArTimelineItem.Tools -> item.messages
             is ArTimelineItem.Process -> flatten(item.items)
+            is ArTimelineItem.Artifacts -> emptyList()
         }
     }
 }

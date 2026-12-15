@@ -170,4 +170,6 @@ sealed interface ArSettingsCommand {
     data class SaveSandbox(val projectId: String, val settings: SandboxSettings) : ArSettingsCommand
     data class RefreshSandbox(val projectId: String) : ArSettingsCommand
     data class SaveRemote(val remote: ArRemoteSettingsData) : ArSettingsCommand
+    /** 失败态重试遥控 server（宿主 retryServer，用当前已保存密码）。 */
+    data object RetryRemote : ArSettingsCommand
 }

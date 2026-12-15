@@ -97,5 +97,8 @@ interface ArSettingsRepository {
     suspend fun getSandboxSettings(projectId: String): Result<SandboxSettings>
     suspend fun getSandboxStatus(projectId: String): Result<SandboxStatusInfo>
     suspend fun saveRemoteSettings(remote: ArRemoteSettingsData): Result<Unit>
+    /** 失败态重试启动遥控 server（宿主 retryServer）；无宿主诚实失败，不伪装成功。 */
+    suspend fun retryRemoteServer(): Result<Unit> =
+        Result.failure(IllegalStateException("Remote control not supported on this platform"))
     suspend fun dismissNotification(id: String): Result<Unit>
 }

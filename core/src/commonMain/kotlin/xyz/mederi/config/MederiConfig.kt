@@ -150,8 +150,8 @@ class MederiConfig {
      */
     var workspaceStore: xyz.mederi.store.WorkspaceStore? = null
 
-    /** 自动压缩触发阈值百分比 provider（默认 70%）。MederiAiCore 注入 MutableStateFlow 读取 lambda。 */
-    var compactionThresholdPercent: () -> Int = { 70 }
+    /** 自动压缩触发阈值百分比 provider（默认 20%）。MederiAiCore 注入 MutableStateFlow 读取 lambda。 */
+    var compactionThresholdPercent: () -> Int = { 20 }
 
     // 预留扩展点，例如：
     // var eventStore: EventStore? = null

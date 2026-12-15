@@ -48,8 +48,9 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 /**
- * ST4 项目概览「执行中的计划」= 项目级 todo：只列未完结计划、可展开子任务行与已完成计数，
- * 随 core PLAN_PROGRESS 事件实时刷新；会话概览不再渲染计划手风琴（能力真·挪走）。
+ * ST4 项目概览「执行中的计划」= 项目级 todo：保留可展开子任务行与已完成计数，随 core PLAN_PROGRESS
+ * 事件实时刷新；会话概览不再渲染计划手风琴（能力真·挪走）。已读/未读完成、作废过滤与未读徽章口径
+ * 由 ArPlanReportReadPaneTest 单独覆盖；本类仍守现有展开、计数、空态与事件刷新回归。
  */
 @OptIn(ExperimentalTestApi::class)
 class ArProjectPaneExecutingPlansTest {
@@ -63,7 +64,13 @@ class ArProjectPaneExecutingPlansTest {
 
     private val workspace = ArWorkspaceItem(id = "ws-st4", name = "ST4", path = "/tmp/st4")
 
-    private fun plan(id: String, title: String, status: String, subtasks: List<ProjectPlanSubtaskItem>) =
+    private fun plan(
+        id: String,
+        title: String,
+        status: String,
+        subtasks: List<ProjectPlanSubtaskItem>,
+        reportRead: Boolean = false,
+    ) =
         ProjectPlanItem(
             id = id,
             title = title,
@@ -73,6 +80,7 @@ class ArProjectPaneExecutingPlansTest {
             updatedAt = 10,
             subtasks = subtasks,
             sessionId = "session-st4",
+            reportRead = reportRead,
         )
 
     private val livePlan = plan(
@@ -181,7 +189,7 @@ class ArProjectPaneExecutingPlansTest {
         withPane(
             listOf(
                 livePlan,
-                plan(DONE_PLAN, "已完成计划", "COMPLETED", emptyList()),
+                plan(DONE_PLAN, "已完成计划", "COMPLETED", emptyList(), reportRead = true),
                 plan(VOID_PLAN, "已作废计划", "VOIDED", emptyList()),
             ),
         ) {
@@ -203,7 +211,7 @@ class ArProjectPaneExecutingPlansTest {
 
     @Test
     fun ST4_project_pane_todo_honest_empty_state() {
-        withPane(listOf(plan(DONE_PLAN, "已完成计划", "COMPLETED", emptyList()))) {
+        withPane(listOf(plan(DONE_PLAN, "已完成计划", "COMPLETED", emptyList(), reportRead = true))) {
             onNodeWithText("执行中的计划").assertIsDisplayed()
             onNodeWithText("0 项").assertIsDisplayed()
             onNodeWithText("当前没有执行中的计划").assertIsDisplayed()
@@ -228,6 +236,7 @@ class ArProjectPaneExecutingPlansTest {
             store.save(live)
             store.save(corePlan(DONE_PLAN, "已完成计划", PlanStatus.COMPLETED, projectId, sessionId, emptyList()))
             store.save(corePlan(VOID_PLAN, "已作废计划", PlanStatus.VOIDED, projectId, sessionId, emptyList()))
+            store.markPlanReportRead(DONE_PLAN)
 
             val observed = MutableStateFlow<List<ProjectPlanItem>>(emptyList())
             val collector = CoroutineScope(Dispatchers.Default + SupervisorJob()).launch {

@@ -61,13 +61,14 @@
     <string name="ar_project_sessions_count">%1$d 个</string>
     <string name="ar_project_active_sessions_empty">当前没有正在执行的会话</string>
 
-    <!-- 项目面板「执行中的计划」：项目级 todo，只列未完结状态；状态为 core PlanStatus 原值的展示映射 -->
+    <!-- 项目面板「执行中的计划」：隐藏作废与已读完成，完成未读独有徽章，其余不显示状态标签 -->
     <string name="ar_project_executing_plans">执行中的计划</string>
     <string name="ar_project_executing_plans_count">%1$d 项</string>
     <string name="ar_project_executing_plans_empty">当前没有执行中的计划</string>
     <string name="ar_project_executing_plans_subtasks">已完成 %1$d/%2$d</string>
     <string name="ar_project_executing_plans_toggle">展开或收起子任务</string>
     <string name="ar_project_plan_version">v%1$d</string>
+    <string name="ar_project_plan_report_unread">已完成，有汇报未读</string>
     <string name="ar_project_plan_status_pending">待批准</string>
     <string name="ar_project_plan_status_approved">已批准</string>
     <string name="ar_project_plan_status_in_progress">执行中</string>
@@ -138,6 +139,12 @@
     <string name="ar_req_status_none">无状态</string>
 
     <string name="ar_task_drawer_eyebrow">REQUIREMENT / 需求详情</string>
+    <string name="ar_requirement_detail_back">返回</string>
+    <string name="ar_reader_loading">正在加载…</string>
+    <string name="ar_reader_retry">重试</string>
+    <string name="ar_reader_error_title">加载失败</string>
+    <string name="ar_reader_open_session">打开执行会话</string>
+    <string name="ar_reader_missing">文档已删除/不存在</string>
     <string name="ar_task_drawer_timestamps">创建 %1$s · 更新 %2$s</string>
     <string name="ar_task_drawer_summary">一句话摘要</string>
     <string name="ar_task_drawer_summary_hint">卡片与提示词概览展示（可选）</string>
@@ -148,6 +155,7 @@
     <string name="ar_task_drawer_revision_history">修订记录</string>
     <string name="ar_task_drawer_revision_empty">暂无修订记录</string>
     <string name="ar_task_drawer_revision_note">修订说明（必填）</string>
+    <string name="ar_task_drawer_revision_note_optional_hint">修订说明（改了内容时必填）</string>
     <string name="ar_task_drawer_session_records">关联会话</string>
     <string name="ar_task_drawer_session_record_active">正在处理</string>
     <string name="ar_task_drawer_session_record_processed">处理过任务</string>
@@ -155,7 +163,14 @@
     <string name="ar_task_drawer_session_record_deleted_suffix">(已删除)</string>
     <string name="ar_task_drawer_session_records_empty">暂无关联会话记录</string>
     <string name="ar_task_drawer_save">保存修改</string>
+    <string name="ar_task_drawer_save_state_ready">已改动，可保存</string>
+    <string name="ar_task_drawer_save_state_no_change">还没有任何修改（改标题 / 类型 / 状态或摘要与详情后可保存）</string>
+    <string name="ar_task_drawer_save_state_need_note">还差修订说明：请在下方填写「把什么改成什么、为什么改」</string>
+    <string name="ar_task_drawer_save_state_loading">正在读取完整内容，读到后才能保存</string>
     <string name="ar_task_drawer_review_title">人工验收</string>
+    <string name="ar_task_drawer_review_pending_approve">验收：通过（待保存）</string>
+    <string name="ar_task_drawer_review_pending_reject">验收：驳回（待保存）</string>
+    <string name="ar_task_drawer_review_will_reset">保存后清除已人工审批，需重新验收</string>
     <string name="ar_task_drawer_review_rejected_reason">驳回原因：%1$s</string>
     <string name="ar_task_drawer_approve">通过</string>
     <string name="ar_task_drawer_reject">驳回</string>
@@ -172,6 +187,11 @@
     <string name="ar_task_drawer_reports">汇报</string>
     <string name="ar_task_drawer_report_title">汇报详情</string>
     <string name="ar_task_drawer_plan_version">第 %1$d 版</string>
+    <string name="ar_turn_artifacts_title">本轮生成物 · %1$d</string>
+    <string name="ar_turn_artifact_kind_plan">计划</string>
+    <string name="ar_turn_artifact_kind_document">文档</string>
+    <string name="ar_turn_artifact_missing">已删除</string>
+    <string name="ar_turn_artifact_doc_meta">%1$d 行 · %2$d 字</string>
     <string name="ar_doc_drawer_eyebrow">DOCUMENT / 项目文档</string>
     <string name="ar_doc_add">新增文档</string>
     <string name="ar_doc_delete">删除文档</string>
@@ -353,4 +373,5 @@
     <string name="ar_plan_detail_criteria">判定标准：%1$s</string>
     <string name="ar_plan_detail_check_id">核对项 %1$s</string>
     <string name="ar_plan_detail_open_full">查看计划全文</string>
+    <string name="ar_plan_detail_view_report">查看汇报</string>
 </resources>

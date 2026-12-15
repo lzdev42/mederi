@@ -374,6 +374,13 @@ internal class ArCoreSettingsRepository(
         }
     }
 
+    /** 失败态重试：直接转调宿主 retryServer（AppState.startRemoteControl），无宿主诚实失败。 */
+    override suspend fun retryRemoteServer(): Result<Unit> {
+        val host = remoteHost
+            ?: return Result.failure(IllegalStateException("Remote control not supported on this platform"))
+        return runCatching { host.retryServer() }
+    }
+
     /** 关闭通知：首版通知不来自真实数据源（Fake 演示能力），直接返回 success。 */
     override suspend fun dismissNotification(id: String): Result<Unit> = Result.success(Unit)
 }

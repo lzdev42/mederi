@@ -66,7 +66,7 @@ class SessionManagerImpl(
     private val mcpConnector: McpConnector? = null,
     private val skills: SkillManager? = null,
     private val subagentConfigManager: xyz.mederi.tools.subagent.SubagentConfigManager? = null,
-    private val compactionThresholdPercent: () -> Int = { 70 },
+    private val compactionThresholdPercent: () -> Int = { 20 },
     /**
      * 宿主可注入浏览器任务运行目录，经 [TurnExecutor] 转交 BrowserTaskManager。
      */

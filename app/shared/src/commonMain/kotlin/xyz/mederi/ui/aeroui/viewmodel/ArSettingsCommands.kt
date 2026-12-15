@@ -41,5 +41,6 @@ internal suspend fun ArSettingsRepository.executeSettingsCommand(command: ArSett
         is ArSettingsCommand.SaveSandbox -> updateSandboxSettings(command.projectId, command.settings)
         is ArSettingsCommand.RefreshSandbox -> getSandboxStatus(command.projectId)
         is ArSettingsCommand.SaveRemote -> saveRemoteSettings(command.remote)
+        is ArSettingsCommand.RetryRemote -> retryRemoteServer()
     }.map { null }
 }

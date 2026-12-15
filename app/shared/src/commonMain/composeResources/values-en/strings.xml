@@ -216,6 +216,10 @@
     <string name="settings_remote_state_running">On · phones/browsers can control this machine</string>
     <string name="settings_remote_state_failed">Failed to start</string>
     <string name="settings_remote_port_fallback">Previous port was busy, switched to %1$d</string>
+    <string name="settings_remote_port_label">Listen port</string>
+    <string name="settings_remote_port_note">Range 1-65535; changing while running restarts the server on the new port immediately</string>
+    <string name="settings_remote_port_invalid">Port must be a number between 1 and 65535</string>
+    <string name="settings_remote_port_save">Save port</string>
     <string name="settings_remote_lan_address">LAN address: http://%1$s:%2$d</string>
     <string name="settings_remote_no_lan">No LAN address detected</string>
     <string name="settings_remote_password_label">Remote password (optional)</string>
@@ -1166,5 +1170,9 @@
     <string name="ar_delete_session_title">Delete session</string>
     <string name="ar_delete_session_message">Delete session "%1$s"? This cannot be undone.</string>
     <string name="ar_session_untitled">Untitled session</string>
+    <!-- Exit confirmation when closing the window -->
+    <string name="app_close_confirm_title">Confirm exit</string>
+    <string name="app_close_confirm_message">Exit Mederi? Unfinished tasks will be interrupted.</string>
+    <string name="app_close_confirm_exit">Exit</string>
 </resources>
 

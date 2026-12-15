@@ -36,6 +36,26 @@ const val COMPRESS_BATCH_BUDGET_RATIO = 0.5
 const val RECENT_KEEP_BUDGET_RATIO = 0.3
 
 /**
+ * 自动压缩保留段的 post-compaction 目标比例。
+ *
+ * 自动压缩后还要放一条 TLDR 摘要与后续新对话；把原始保留段压到窗口的 4% 以内，
+ * 给摘要留出余量，使压缩后的总占用低于 5% 窗口。
+ */
+const val AUTO_COMPACT_TARGET_RATIO = 0.04
+
+/**
+ * 由自动压缩触发阈值派生保留原文比例。
+ *
+ * 取「常规保留预算」「阈值的一半」「自动压缩目标」三者最小值，并把阈值下限钳到 1%，
+ * 避免异常配置为 0 时把保留段压成空预算。阈值 20 → 0.04；5 → 0.025；70 → 0.04。
+ */
+fun autoRecentKeepRatio(thresholdPercent: Int): Double = minOf(
+    RECENT_KEEP_BUDGET_RATIO,
+    thresholdPercent.coerceAtLeast(1) / 100.0 * 0.5,
+    AUTO_COMPACT_TARGET_RATIO
+)
+
+/**
  * 单条消息硬上限比例。
  *
  * 单条超过该比例的消息即便单独发送也会挤爆窗口，无法作为请求的一部分送出，只能从最旧侧丢弃。
@@ -103,17 +123,20 @@ data class CompressionPlan(
  * @param messages 完整消息列表（可含 system；system 不参与压缩，由调用方单独保留）。
  * @param contextWindow 模型上下文窗口 token 数；为 null 时用 [DEFAULT_COMPRESS_WINDOW_TOKENS] 兜底。
  * @param keepLastMessages 手动压缩模式：保留原文的最近消息条数；null 表示按 token 预算自动决定（见上）。
+ * @param recentKeepRatio 自动压缩模式保留原文的窗口比例；默认沿用 [RECENT_KEEP_BUDGET_RATIO]，
+ *   自动压缩调用方按触发阈值传入更小的派生预算（见 [autoRecentKeepRatio]）。
  */
 fun planCompression(
     messages: List<Message>,
     contextWindow: Int?,
-    keepLastMessages: Int? = null
+    keepLastMessages: Int? = null,
+    recentKeepRatio: Double = RECENT_KEEP_BUDGET_RATIO
 ): CompressionPlan {
     // a. 预算窗口：contextWindow 缺失时用防御性兜底窗口。
     val window = contextWindow ?: DEFAULT_COMPRESS_WINDOW_TOKENS
 
     // b. 由窗口派生三档预算：保留段 / 单批 / 单条硬上限。
-    val recentBudget = (window * RECENT_KEEP_BUDGET_RATIO).toInt()
+    val recentBudget = (window * recentKeepRatio).toInt()
     val batchBudget = (window * COMPRESS_BATCH_BUDGET_RATIO).toInt()
     val hardCap = (window * COMPRESS_HARD_CAP_RATIO).toInt()
 
@@ -217,9 +240,14 @@ fun planCompression(
  *
  * @param messages 准备送入压缩的消息列表（应与实际压缩所见一致，含 system）。
  * @param contextWindow 模型上下文窗口 token 数；为 null 时按 [DEFAULT_COMPRESS_WINDOW_TOKENS] 兜底。
+ * @param recentKeepRatio 自动压缩保留原文的窗口比例；必须与策略实际压缩所用比例一致。
  */
-fun compactionSkipReason(messages: List<Message>, contextWindow: Int?): String? {
-    val plan = planCompression(messages, contextWindow)
+fun compactionSkipReason(
+    messages: List<Message>,
+    contextWindow: Int?,
+    recentKeepRatio: Double = RECENT_KEEP_BUDGET_RATIO
+): String? {
+    val plan = planCompression(messages, contextWindow, recentKeepRatio = recentKeepRatio)
     // 没有可压缩的旧消息（都落在保留段）→ 空转
     if (plan.olderBatches.isEmpty()) return "low_tokens"
     // 旧消息太少不值得花一次 LLM（与策略同阈值：< 2 条不压）

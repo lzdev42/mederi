@@ -39,6 +39,7 @@ import xyz.mederi.ui.aeroui.ArSkillItem
 import xyz.mederi.ui.aeroui.ArTimelineItem
 import xyz.mederi.ui.aeroui.ArTodoItem
 import xyz.mederi.ui.aeroui.ArWorkspaceItem
+import xyz.mederi.ui.aeroui.resolveTurnArtifacts
 import xyz.mederi.ui.aeroui.data.ArAssistantMemory
 import xyz.mederi.ui.aeroui.data.ArAssistantPersona
 import xyz.mederi.ui.aeroui.data.ArAssistantTask
@@ -79,6 +80,8 @@ data class ArWorkspaceUiState(
     val rollbackDrafts: Map<String, ArRollbackDraft> = emptyMap(),
     val dock: ArDockUiState = ArDockUiState(),
     val interactions: ArInteractionUiState = ArInteractionUiState(),
+    /** 阅读外壳唯一真理源（模态/抽屉共用）；null = 未打开。 */
+    val reader: ArReaderUiState? = null,
     /** 当前工作区需求看板项列表 */
     val requirements: List<ArRequirementItem> = emptyList(),
     /** 当前工作区沉淀的文档中心资产 */
@@ -179,8 +182,8 @@ data class ArWorkspaceUiState(
     val usedTokens: Long = -1L,
     /** token 上限；-1 = 缺数据占位（UI 渲染 "-"），不得伪装为真实的 0 */
     val maxTokens: Long = -1L,
-    /** 自动压缩阈值是功能性设置默认值，不是观测数据，保持 75 */
-    val thresholdPercent: Int = 75,
+    /** 自动压缩阈值是功能性设置默认值，不是观测数据，保持 20 */
+    val thresholdPercent: Int = 20,
     /** 请求次数；null = 缺数据（三态，UI 渲染 "-"） */
     val requestCount: Int? = null,
     /** 缓存命中率；null = 缺数据（三态，UI 渲染 "-"） */
@@ -223,8 +226,6 @@ data class ArWorkspaceUiState(
     /** 卡内关联计划（按当前抽屉需求 ID 过滤）；null 的归属 ID = 尚未拉取，不伪造占位计划。 */
     val activeRequirementPlansForId: String? = null,
     val activeRequirementPlans: List<ProjectPlanItem> = emptyList(),
-    /** 卡内「查看汇报」弹窗（按 planId 防陈旧）；null = 关闭。 */
-    val activeRequirementPlanReport: ArRequirementPlanReportUi? = null,
     /** 人工验收提交中（通过/驳回），按需求 ID 禁重复提交。 */
     val reviewSubmittingRequirementIds: Set<String> = emptySet(),
 
@@ -268,7 +269,10 @@ data class ArWorkspaceUiState(
 
     val timeline: List<ArTimelineItem>
         get() {
+            // 状态层即持有已解析数据（生成物与 requirements/projectPlans 同源），View 零逻辑；
+            // 观察流首帧空表 = 未知，不据此判「已删除」，缺失标记只在非空表查无此 ID 时置位。
             val base = sessionTimeline?.takeIf { it.sessionId == currentSession?.id }?.items.orEmpty()
+                .resolveTurnArtifacts(requirements, projectPlans, currentWorkspace.id)
             val optimistic = activeOptimisticMessages
             return if (optimistic.isEmpty()) base else base + optimistic.map { ArTimelineItem.Message(it) }
         }
@@ -320,6 +324,68 @@ sealed interface ArDocumentReaderState {
     data class Error(override val document: ArDocumentRef, val message: String) : ArDocumentReaderState
 }
 
+/** 阅读外壳容器：模态居中弹窗 / 右侧抽屉。 */
+enum class ArReaderShell { MODAL, DRAWER }
+
+/**
+ * 统一阅读请求：四类正文（计划全文 / 验收汇报 / 项目文档 / 行内 Markdown）。
+ * [key] 是异步回包防陈旧的唯一标识；同一请求重试时 key 不变。
+ */
+@Immutable
+sealed interface ArReaderRequest {
+    val key: String
+    val title: String
+
+    @Immutable
+    data class PlanDocument(
+        val projectId: String,
+        val planId: String,
+        val sessionId: String,
+        override val title: String,
+    ) : ArReaderRequest {
+        override val key get() = "plan-doc:$planId"
+    }
+
+    @Immutable
+    data class PlanReport(
+        val projectId: String,
+        val planId: String,
+        val sessionId: String,
+        override val title: String,
+    ) : ArReaderRequest {
+        override val key get() = "plan-report:$planId"
+    }
+
+    @Immutable
+    data class Document(
+        val projectId: String,
+        val docId: String,
+        override val title: String,
+    ) : ArReaderRequest {
+        override val key get() = "doc:$projectId:$docId"
+    }
+
+    @Immutable
+    data class Inline(
+        val id: String,
+        override val title: String,
+        val markdown: String,
+    ) : ArReaderRequest {
+        override val key get() = "inline:$id"
+    }
+}
+
+/** 阅读外壳的加载 / 正文 / 失败三态；[missing] 区分「文档已删除/不存在」与普通失败。 */
+@Immutable
+data class ArReaderUiState(
+    val request: ArReaderRequest,
+    val shell: ArReaderShell,
+    val loading: Boolean = true,
+    val markdown: String? = null,
+    val error: String? = null,
+    val missing: Boolean = false,
+)
+
 /** 计划详情的只读人话投影（所有面向用户的句子在 VM 经 composeResources 组装，UI 只渲染）。 */
 @Immutable
 data class ArPlanDetailUi(
@@ -337,15 +403,6 @@ data class ArPlanDetailUi(
     val completedLines: List<String> = emptyList(),
     val loading: Boolean = true,
     val loadError: String? = null,
-)
-
-/** 卡内「查看汇报」弹窗状态：内容 null 表示真没有验收报告（计划未完成 / 无报告），不造占位正文。 */
-@Immutable
-data class ArRequirementPlanReportUi(
-    val planId: String,
-    val title: String,
-    val content: String? = null,
-    val loading: Boolean = true,
 )
 
 @Immutable
@@ -394,6 +451,15 @@ enum class ArAssistantPanelTab {
     TASKS,
     IDENTITY,
     CREDENTIALS,
+}
+
+/**
+ * 需求详情页人工验收的本地决定：点击「通过 / 驳回」只写入页面草稿，
+ * 由单出口 `SaveRequirementChanges` 在保存时决定是否真正提交。
+ */
+sealed interface ArReviewDecision {
+    data object Approved : ArReviewDecision
+    data class Rejected(val reason: String) : ArReviewDecision
 }
 
 /**
@@ -446,19 +512,25 @@ sealed interface ArWorkspaceIntent {
     data class TimelineReceived(val timeline: ArSessionTimeline) : ArWorkspaceIntent
     data class AnswerQuestion(val key: ArInteractionKey, val answers: List<List<String>>) : ArWorkspaceIntent
     data class DecidePlan(val key: ArInteractionKey, val approved: Boolean) : ArWorkspaceIntent
+    /** 对话内审批卡「查看」：保留旧入口，由 VM 翻译成 [OpenReader]。 */
     data class OpenPlanDocument(
         val request: PlanApprovalRequest,
         val subtaskIndex: Int? = null,
         val isAcceptanceReport: Boolean = false,
         val displayTitle: String = request.title,
     ) : ArWorkspaceIntent
-    data class OpenOverviewPlanDocument(
-        val plan: ArPlanOverviewItem,
-        val subtaskIndex: Int? = null,
-        val subtaskName: String? = null,
-        val isAcceptanceReport: Boolean = false,
+
+    /** 统一阅读入口与 VM 内部回写（回包按 request.key 匹配，陈旧结果由 Reducer 忽略）。 */
+    data class OpenReader(val request: ArReaderRequest, val shell: ArReaderShell) : ArWorkspaceIntent
+    data class ReaderLoaded(val request: ArReaderRequest, val markdown: String) : ArWorkspaceIntent
+    data class ReaderFailed(
+        val request: ArReaderRequest,
+        val message: String,
+        val missing: Boolean = false,
     ) : ArWorkspaceIntent
-    object ClosePlanDocument : ArWorkspaceIntent
+    object RetryReader : ArWorkspaceIntent
+    object CloseReader : ArWorkspaceIntent
+
     /** 从两处计划入口打开详情：项目面板执行中计划卡 / 会话概览计划区。 */
     data class OpenPlanDetail(val projectId: String, val planId: String) : ArWorkspaceIntent
     object ClosePlanDetail : ArWorkspaceIntent
@@ -471,8 +543,6 @@ sealed interface ArWorkspaceIntent {
     data class InteractionFinished(val key: ArInteractionKey, val success: Boolean, val reason: String? = null) : ArWorkspaceIntent
     /** 提问已失效：core 已无挂起提问，卡片转不可交互。 */
     data class InteractionExpired(val key: ArInteractionKey) : ArWorkspaceIntent
-    data class PlanDocumentLoaded(val key: ArInteractionKey, val markdown: String?) : ArWorkspaceIntent
-
     data class OpenSettings(val tab: ArSettingsTab = ArSettingsTab.GENERAL) : ArWorkspaceIntent
     object CloseSettings : ArWorkspaceIntent
     data class SelectSettingsProvider(val providerId: String?) : ArWorkspaceIntent
@@ -593,6 +663,13 @@ sealed interface ArWorkspaceIntent {
         val status: ArRequirementStatus = ArRequirementStatus.BACKLOG,
     ) : ArWorkspaceIntent
     data class UpdateRequirement(val requirement: ArRequirementItem, val revisionNote: String) : ArWorkspaceIntent
+    /** 详情页单出口保存：字段草稿（null=未改字段）+ 修订说明（仅字段改动时需要）+ 验收决定（null=未做验收操作）。 */
+    data class SaveRequirementChanges(
+        val requirementId: String,
+        val staged: ArRequirementItem?,
+        val revisionNote: String,
+        val reviewDecision: ArReviewDecision?,
+    ) : ArWorkspaceIntent
     data class DeleteRequirement(val requirementId: String) : ArWorkspaceIntent
     /** 打开需求抽屉 / 抽屉数据变更后，按需拉取全量详情（含修订记录）以渲染修订区与长文编辑 */
     data class LoadRequirementDetail(val requirementId: String) : ArWorkspaceIntent
@@ -602,13 +679,9 @@ sealed interface ArWorkspaceIntent {
     data class RejectRequirement(val requirementId: String, val reason: String) : ArWorkspaceIntent
     /** 卡内关联计划按需拉取（活跃 + 归档 + 作废，仅绑定本卡的计划）。 */
     data class LoadRequirementPlans(val requirementId: String) : ArWorkspaceIntent
-    /** 行内「查看汇报」：用计划自身 sessionId 定位验收报告。 */
-    data class OpenRequirementPlanReport(val plan: ProjectPlanItem) : ArWorkspaceIntent
-    object CloseRequirementPlanReport : ArWorkspaceIntent
     /** VM 内部副作用结果意图（Reducer 纯状态转换）。 */
     data class ReviewFinished(val requirementId: String, val success: Boolean) : ArWorkspaceIntent
     data class RequirementPlansLoaded(val requirementId: String, val plans: List<ProjectPlanItem>) : ArWorkspaceIntent
-    data class RequirementPlanReportLoaded(val planId: String, val content: String?) : ArWorkspaceIntent
 
     // 6. 文档中心交互
     data class OpenDocDetail(val doc: ArDocumentItem) : ArWorkspaceIntent
@@ -747,6 +820,7 @@ internal fun ArTimelineItem.hasMessageId(id: String): Boolean = when (this) {
     is ArTimelineItem.Message -> message.id == id || message.messageId == id
     is ArTimelineItem.Tools -> messages.any { it.id == id || it.messageId == id }
     is ArTimelineItem.Process -> items.any { it.hasMessageId(id) }
+    is ArTimelineItem.Artifacts -> false
 }
 
 /**

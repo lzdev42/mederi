@@ -13,6 +13,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -46,11 +47,13 @@ import xyz.mederi.plan.Plan
 import xyz.mederi.plan.PlanStatus
 import xyz.mederi.plan.PlanStore
 import xyz.mederi.ui.aeroui.board.ArBoardView
-import xyz.mederi.ui.aeroui.board.ArTaskDrawer
+import xyz.mederi.ui.aeroui.board.ArRequirementDetailPage
 import xyz.mederi.ui.aeroui.data.ArAppPreferencesSource
 import xyz.mederi.ui.aeroui.data.ArCoreRepository
 import xyz.mederi.ui.aeroui.mvi.ArWorkspaceEffect
-import xyz.mederi.ui.aeroui.mvi.ArRequirementPlanReportUi
+import xyz.mederi.ui.aeroui.mvi.ArReaderRequest
+import xyz.mederi.ui.aeroui.mvi.ArReaderShell
+import xyz.mederi.ui.aeroui.mvi.ArReviewDecision
 import xyz.mederi.ui.aeroui.mvi.ArWorkspaceIntent
 import xyz.mederi.ui.aeroui.theme.ArTheme
 import xyz.mederi.ui.aeroui.theme.ArThemeMode
@@ -64,7 +67,7 @@ import kotlin.test.assertTrue
 /**
  * KD2 看板人工验收与卡内计划 / 汇报 UI 契约。
  *
- * UI 用例直接装配真 [ArBoardView] / [ArTaskDrawer]（Locale 中文，无假 UI 组件）；
+ * UI 用例直接装配真 [ArBoardView] / [ArRequirementDetailPage]（Locale 中文，无假 UI 组件）；
  * 桥与写操作用例走真 [ArRealHost]（MederiAiCore + 临时 PlanStore / data.db），
  * 不注入假数据、不修改测试替身状态来伪造 core 结果。
  * 截图写 app/shared/build/reports/arui-board-review/。
@@ -76,6 +79,19 @@ class ArBoardReviewUiTest {
         const val CARD_ID = "req-kd2"
         const val REJECT_REASON = "验收未达标：登录页仍白屏"
         val t0 = 1_700_000_000_000L
+        val observations = linkedMapOf<String, String>()
+
+        /** 每个用例写入自己的 case ID，立刻把当前整表落盘，不依赖用例执行顺序。 */
+        fun recordObservation(key: String, passed: Boolean) {
+            observations[key] = if (passed) "1" else "0"
+            val file = File("build/arui-review-save-observations.json").apply { parentFile.mkdirs() }
+            file.writeText(
+                observations.entries.joinToString(prefix = "{", postfix = "}") { (entryKey, value) ->
+                    "\"$entryKey\": \"$value\""
+                },
+                Charsets.UTF_8,
+            )
+        }
     }
 
     private fun card(
@@ -110,7 +126,8 @@ class ArBoardReviewUiTest {
         )
     }
 
-    private suspend fun until(predicate: () -> Boolean) = withTimeout(10_000) {
+    /** 真桥轮询：谓词可能需要读真 core（suspend），保持既有非 suspend 谓词调用兼容。 */
+    private suspend fun until(predicate: suspend () -> Boolean) = withTimeout(10_000) {
         while (!predicate()) delay(10)
     }
 
@@ -139,11 +156,11 @@ class ArBoardReviewUiTest {
                                 onAddRequirement = {},
                                 onOpenRequirementDetail = { drawerCard.value = it },
                             )
-                            ArTaskDrawer(
+                            ArRequirementDetailPage(
                                 requirement = drawerCard.value,
                                 onClose = { drawerCard.value = null },
-                                onApproveRequirement = { id ->
-                                    approvals.add(id)
+                                onSaveChanges = { _, _, decision ->
+                                    if (decision is ArReviewDecision.Approved) approvals.add(CARD_ID)
                                     current.value = card(
                                         review = ArRequirementReview("APPROVED", "user", "2026-12-12T00:00:00Z"),
                                     )
@@ -154,9 +171,14 @@ class ArBoardReviewUiTest {
                     }
                 }
                 // 三列固定宽：语义树存在即证明徽标已渲染。
-                onNodeWithText("未人工审批").assertExists()
+                // 看板卡片与详情页头部各一枚「未人工审批」（同一 review 真值，两处同口径呈现）。
+                onAllNodesWithText("未人工审批").assertCountEquals(2)
                 runCatching { screenshot("ar-board-review-approve") }
                 onNodeWithTag("ar-task-approve-button").performScrollTo().performClick()
+                runOnIdle { assertTrue(approvals.isEmpty(), "点通过只写草稿，保存前不得提交") }
+                onNodeWithTag("ar-task-save-state", useUnmergedTree = true)
+                    .assertTextContains("验收：通过（待保存）", substring = true)
+                onNodeWithTag("ar-task-save-button").performClick()
                 runOnIdle {
                     assertEquals(listOf(CARD_ID), approvals)
                 }
@@ -175,7 +197,7 @@ class ArBoardReviewUiTest {
         val previousLocale = Locale.getDefault()
         Locale.setDefault(Locale.SIMPLIFIED_CHINESE)
         try {
-            val emitted = mutableListOf<ArWorkspaceIntent>()
+            val emitted = mutableListOf<Triple<ArRequirementItem?, String, ArReviewDecision?>>()
             runComposeUiTest {
                 setContent {
                     ArTheme(ArThemeMode.DARK) {
@@ -184,11 +206,11 @@ class ArBoardReviewUiTest {
                                 .background(LocalArColors.current.bgBase)
                                 .testTag("ar-board-reject-modal"),
                         ) {
-                            ArTaskDrawer(
+                            ArRequirementDetailPage(
                                 requirement = card(),
                                 onClose = {},
-                                onRejectRequirement = { id, reason ->
-                                    emitted.add(ArWorkspaceIntent.RejectRequirement(id, reason))
+                                onSaveChanges = { staged, note, decision ->
+                                    emitted.add(Triple(staged, note, decision))
                                 },
                             )
                         }
@@ -203,11 +225,16 @@ class ArBoardReviewUiTest {
                 onNodeWithTag("ar-task-reject-reason").performTextInput(REJECT_REASON)
                 runCatching { screenshot("ar-board-reject-modal") }
                 onNodeWithText("确认驳回").performClick()
+                runOnIdle { assertTrue(emitted.isEmpty(), "确认驳回只写草稿，保存前不得提交") }
+                onNodeWithTag("ar-task-save-state", useUnmergedTree = true)
+                    .assertTextContains("验收：驳回（待保存）", substring = true)
+                onNodeWithTag("ar-task-save-button").performClick()
                 runOnIdle {
-                    assertEquals(
-                        listOf<ArWorkspaceIntent>(ArWorkspaceIntent.RejectRequirement(CARD_ID, REJECT_REASON)),
-                        emitted,
-                    )
+                    assertEquals(1, emitted.size)
+                    val call = emitted.single()
+                    assertEquals(null, call.first, "只验收不应携带字段草稿")
+                    val decision = call.third as? ArReviewDecision.Rejected
+                    assertEquals(REJECT_REASON, decision?.reason)
                 }
             }
         } finally {
@@ -242,7 +269,7 @@ class ArBoardReviewUiTest {
                                 onAddRequirement = {},
                                 onOpenRequirementDetail = { drawerCard.value = it },
                             )
-                            ArTaskDrawer(requirement = drawerCard.value, onClose = { drawerCard.value = null })
+                            ArRequirementDetailPage(requirement = drawerCard.value, onClose = { drawerCard.value = null })
                         }
                     }
                 }
@@ -259,7 +286,7 @@ class ArBoardReviewUiTest {
     // ─────────────────────────── 卡内计划 / 汇报 ───────────────────────────
 
     @Test
-    fun drawerListsLinkedPlansAndReportsWithHonestEmptyReport() {
+    fun drawerListsLinkedPlansAndReportsWithReaderCallbacks() {
         val previousLocale = Locale.getDefault()
         Locale.setDefault(Locale.SIMPLIFIED_CHINESE)
         try {
@@ -274,7 +301,8 @@ class ArBoardReviewUiTest {
                 ),
             )
             val openedPlans = mutableListOf<String>()
-            val reportState = mutableStateOf<ArRequirementPlanReportUi?>(null)
+            val openedPlanReports = mutableListOf<Pair<String, String>>()
+            val openedInlineReports = mutableListOf<String>()
             runComposeUiTest {
                 setContent {
                     ArTheme(ArThemeMode.DARK) {
@@ -283,22 +311,16 @@ class ArBoardReviewUiTest {
                                 .background(LocalArColors.current.bgBase)
                                 .testTag("ar-board-review-plans"),
                         ) {
-                            ArTaskDrawer(
+                            ArRequirementDetailPage(
                                 requirement = card(status = ArRequirementStatus.IN_PROGRESS),
                                 detail = detail,
                                 onClose = {},
                                 requirementPlans = plans,
-                                planReport = reportState.value,
-                                onOpenPlanDetail = { _, planId -> openedPlans.add(planId) },
+                                onOpenPlanDocument = { opened -> openedPlans.add(opened.id) },
                                 onOpenPlanReport = { opened ->
-                                    reportState.value = ArRequirementPlanReportUi(
-                                        planId = opened.id,
-                                        title = opened.title,
-                                        content = if (opened.id == "p1") "计划汇报正文" else null,
-                                        loading = false,
-                                    )
+                                    openedPlanReports.add(opened.id to opened.title)
                                 },
-                                onClosePlanReport = { reportState.value = null },
+                                onOpenInlineReport = { openedInlineReports.add(it.title) },
                             )
                         }
                     }
@@ -314,17 +336,15 @@ class ArBoardReviewUiTest {
 
                 onAllNodesWithText("查看汇报").assertCountEquals(2)
                 onAllNodesWithText("查看汇报")[0].performClick()
-                onNodeWithText("计划汇报正文").assertIsDisplayed()
-                onNodeWithText("取消").performClick()
                 onAllNodesWithText("查看汇报")[1].performClick()
-                onNodeWithText("暂无汇报").assertIsDisplayed()
-                onNodeWithText("取消").performClick()
-
                 onNodeWithText("汇报一").performScrollTo().performClick()
-                onNodeWithText("汇报正文一").assertIsDisplayed()
-                onNodeWithText("取消").performClick()
                 onNodeWithText("已完成计划").performClick()
-                runOnIdle { assertEquals(listOf("p1"), openedPlans) }
+                runOnIdle {
+                    assertEquals(listOf("p1", "p2"), openedPlanReports.map { it.first })
+                    assertEquals(listOf("已完成计划", "执行中计划"), openedPlanReports.map { it.second })
+                    assertEquals(listOf("汇报一"), openedInlineReports)
+                    assertEquals(listOf("p1"), openedPlans)
+                }
             }
         } finally {
             Locale.setDefault(previousLocale)
@@ -436,13 +456,27 @@ class ArBoardReviewUiTest {
                 )
                 until { vm.uiState.value.activeRequirementDrawer?.id == created.id }
 
-                vm.processIntent(ArWorkspaceIntent.ApproveRequirement(created.id))
+                vm.processIntent(
+                    ArWorkspaceIntent.SaveRequirementChanges(
+                        requirementId = created.id,
+                        staged = null,
+                        revisionNote = "",
+                        reviewDecision = ArReviewDecision.Approved,
+                    ),
+                )
                 until { vm.uiState.value.activeRequirementDrawer?.review?.status == "APPROVED" }
                 val approved = host.core.getRequirementDetail(created.id).getOrThrow()
                 assertEquals("APPROVED", approved.reviewStatus)
                 assertEquals("user", approved.reviewReviewer)
 
-                vm.processIntent(ArWorkspaceIntent.RejectRequirement(created.id, "   "))
+                vm.processIntent(
+                    ArWorkspaceIntent.SaveRequirementChanges(
+                        requirementId = created.id,
+                        staged = null,
+                        revisionNote = "",
+                        reviewDecision = ArReviewDecision.Rejected("   "),
+                    ),
+                )
                 until { toasts.any { it == "驳回原因必填" } }
                 assertEquals(
                     "APPROVED",
@@ -450,7 +484,14 @@ class ArBoardReviewUiTest {
                     "空原因必须被 VM 守卫拦住，不发仓储请求",
                 )
 
-                vm.processIntent(ArWorkspaceIntent.RejectRequirement(created.id, REJECT_REASON))
+                vm.processIntent(
+                    ArWorkspaceIntent.SaveRequirementChanges(
+                        requirementId = created.id,
+                        staged = null,
+                        revisionNote = "",
+                        reviewDecision = ArReviewDecision.Rejected(REJECT_REASON),
+                    ),
+                )
                 until {
                     val drawer = vm.uiState.value.activeRequirementDrawer
                     drawer?.status == ArRequirementStatus.BACKLOG && drawer.review?.status == "REJECTED"
@@ -467,24 +508,213 @@ class ArBoardReviewUiTest {
         }
     }
 
+    // ───────────────── VM：SaveRequirementChanges 真 core 串行编排 ─────────────────
+
     @Test
-    fun planReportWithoutAcceptanceReportShowsHonestEmptyState() = runBlocking {
+    fun saveRequirementChangesChainsFieldsThenReview() = runBlocking {
+        withArRealHost { host ->
+            val projectId = host.createProject("KD2SaveChain")
+            val created = host.core.addRequirement(
+                projectId,
+                AddRequirementInput(
+                    type = "REQUIREMENT",
+                    title = "串行验收卡",
+                    summary = "",
+                    detail = "",
+                    status = "IN_PROGRESS",
+                ),
+            ).getOrThrow()
+            val vm = ArWorkspaceViewModel(host.repository())
+            val stateJob = launch { vm.uiState.collect {} }
+            try {
+                vm.processIntent(
+                    ArWorkspaceIntent.OpenRequirementDetail(
+                        card(id = created.id, title = created.title, status = ArRequirementStatus.IN_PROGRESS),
+                    ),
+                )
+                until { vm.uiState.value.activeRequirementDrawer?.id == created.id }
+                val drawer = checkNotNull(vm.uiState.value.activeRequirementDrawer)
+                vm.processIntent(
+                    ArWorkspaceIntent.SaveRequirementChanges(
+                        requirementId = created.id,
+                        staged = drawer.copy(status = ArRequirementStatus.DONE),
+                        revisionNote = "状态改为已完成",
+                        reviewDecision = ArReviewDecision.Approved,
+                    ),
+                )
+                // 真 core 门禁：必须先落库 DONE，后续 approve 才不会被「仅 DONE 条目可人工验收」拒绝。
+                val reviewed = try {
+                    until { host.core.getRequirementDetail(created.id).getOrThrow().reviewStatus == "APPROVED" }
+                    true
+                } catch (_: Throwable) {
+                    false
+                }
+                val saved = host.core.getRequirementDetail(created.id).getOrThrow()
+                val passed = reviewed && saved.status == "DONE" && saved.reviewStatus == "APPROVED"
+                recordObservation("vm_save_chains_fields_then_review", passed)
+                assertTrue(reviewed, "字段修订与人工验收必须串行落库")
+                assertTrue(
+                    passed,
+                    "真 core 详情应为 status=DONE / reviewStatus=APPROVED，实测 ${saved.status}/${saved.reviewStatus}",
+                )
+            } finally {
+                stateJob.cancel()
+                vm.viewModelScope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun saveRequirementChangesReviewOnly() = runBlocking {
+        withArRealHost { host ->
+            val projectId = host.createProject("KD2SaveReviewOnly")
+            val created = host.core.addRequirement(
+                projectId,
+                AddRequirementInput(
+                    type = "REQUIREMENT",
+                    title = "只验收卡",
+                    summary = "",
+                    detail = "",
+                    status = "DONE",
+                ),
+            ).getOrThrow()
+            val vm = ArWorkspaceViewModel(host.repository())
+            val toasts = mutableListOf<String>()
+            val stateJob = launch { vm.uiState.collect {} }
+            val effectJob = launch {
+                vm.effects.collect { if (it is ArWorkspaceEffect.ShowToast) toasts.add(it.message) }
+            }
+            try {
+                vm.processIntent(
+                    ArWorkspaceIntent.OpenRequirementDetail(
+                        card(id = created.id, title = created.title, status = ArRequirementStatus.DONE),
+                    ),
+                )
+                until { vm.uiState.value.activeRequirementDrawer?.id == created.id }
+                vm.processIntent(
+                    ArWorkspaceIntent.SaveRequirementChanges(
+                        requirementId = created.id,
+                        staged = null,
+                        revisionNote = "",
+                        reviewDecision = ArReviewDecision.Approved,
+                    ),
+                )
+                val reviewed = try {
+                    until { host.core.getRequirementDetail(created.id).getOrThrow().reviewStatus == "APPROVED" }
+                    true
+                } catch (_: Throwable) {
+                    false
+                }
+                // staged=null 时不得调 updateRequirement，否则会撞 core「无实际变更」门禁。
+                val noNoChangeToast = toasts.none { it.contains("无实际变更") }
+                val saved = host.core.getRequirementDetail(created.id).getOrThrow()
+                val passed = reviewed && saved.reviewStatus == "APPROVED" && noNoChangeToast
+                recordObservation("vm_save_review_only", passed)
+                assertTrue(reviewed, "只验收也应通过真 core 落 reviewStatus=APPROVED")
+                assertTrue(noNoChangeToast, "staged=null 不应发字段更新，toasts=$toasts")
+                assertTrue(passed, "只验收保存结果不符预期：$saved")
+            } finally {
+                stateJob.cancel()
+                effectJob.cancel()
+                vm.viewModelScope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun saveRequirementChangesConflictToastsWithoutCrash() = runBlocking {
+        withArRealHost { host ->
+            val projectId = host.createProject("KD2SaveConflict")
+            val created = host.core.addRequirement(
+                projectId,
+                AddRequirementInput(
+                    type = "REQUIREMENT",
+                    title = "冲突验收卡",
+                    summary = "",
+                    detail = "",
+                    status = "IN_PROGRESS",
+                ),
+            ).getOrThrow()
+            val vm = ArWorkspaceViewModel(host.repository())
+            val toasts = mutableListOf<String>()
+            val stateJob = launch { vm.uiState.collect {} }
+            val effectJob = launch {
+                vm.effects.collect { if (it is ArWorkspaceEffect.ShowToast) toasts.add(it.message) }
+            }
+            try {
+                vm.processIntent(
+                    ArWorkspaceIntent.OpenRequirementDetail(
+                        card(id = created.id, title = created.title, status = ArRequirementStatus.IN_PROGRESS),
+                    ),
+                )
+                until { vm.uiState.value.activeRequirementDrawer?.id == created.id }
+                val drawer = checkNotNull(vm.uiState.value.activeRequirementDrawer)
+                val newTitle = "冲突验收卡（已改标题）"
+                vm.processIntent(
+                    ArWorkspaceIntent.SaveRequirementChanges(
+                        requirementId = created.id,
+                        staged = drawer.copy(title = newTitle),
+                        revisionNote = "改标题后尝试验收",
+                        reviewDecision = ArReviewDecision.Approved,
+                    ),
+                )
+                val titleUpdated = try {
+                    until { host.core.getRequirementDetail(created.id).getOrThrow().title == newTitle }
+                    true
+                } catch (_: Throwable) {
+                    false
+                }
+                val conflictToasted = try {
+                    until { toasts.any { it.contains("仅 DONE 条目可人工验收") } }
+                    true
+                } catch (_: Throwable) {
+                    false
+                }
+                val saved = host.core.getRequirementDetail(created.id).getOrThrow()
+                // 验收失败不得回滚已落库字段；失败经 toast 上浮，测试进程继续往下执行。
+                val passed = titleUpdated && conflictToasted && saved.title == newTitle &&
+                    saved.status == "IN_PROGRESS" && saved.reviewStatus == null
+                recordObservation("vm_save_failure_toast", passed)
+                assertTrue(titleUpdated, "标题字段应已落库")
+                assertTrue(conflictToasted, "验收失败应上浮 core 原文 toast，toasts=$toasts")
+                assertTrue(
+                    passed,
+                    "失败路径不得回滚字段或误写验收状态：title=${saved.title} status=${saved.status} review=${saved.reviewStatus}",
+                )
+            } finally {
+                stateJob.cancel()
+                effectJob.cancel()
+                vm.viewModelScope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun missingPlanReportShowsReaderErrorWithoutFakeContent() = runBlocking {
         withArRealHost { host ->
             val projectId = host.createProject("KD2EmptyReport")
             val sessionId = host.createConversation(projectId)
             val vm = ArWorkspaceViewModel(host.repository())
             val stateJob = launch { vm.uiState.collect {} }
             try {
-                vm.processIntent(ArWorkspaceIntent.OpenRequirementPlanReport(plan("p-empty", "未完成计划", sessionId = sessionId)))
+                vm.processIntent(
+                    ArWorkspaceIntent.OpenReader(
+                        ArReaderRequest.PlanReport(projectId, "p-missing", sessionId, "不存在的计划"),
+                        ArReaderShell.MODAL,
+                    ),
+                )
                 until {
-                    val state = vm.uiState.value.activeRequirementPlanReport
-                    state?.planId == "p-empty" && !state.loading
+                    vm.uiState.value.reader?.let {
+                        it.request.key == "plan-report:p-missing" && !it.loading && it.error != null
+                    } == true
                 }
-                val state = vm.uiState.value.activeRequirementPlanReport
-                assertNotNull(state)
-                assertTrue(state.content.isNullOrBlank(), "未完成计划无报告时应据实空态，不伪造正文")
-                vm.processIntent(ArWorkspaceIntent.CloseRequirementPlanReport)
-                until { vm.uiState.value.activeRequirementPlanReport == null }
+                val reader = assertNotNull(vm.uiState.value.reader)
+                assertTrue(reader.error?.isNotBlank() == true, "计划不存在时阅读壳应显示真实错误")
+                assertTrue(reader.markdown.isNullOrBlank(), "失败路径不得伪造汇报正文")
+                // missing 标记决定外壳显示「文档已删除/不存在」还是「加载失败」，须与真实错误一致。
+                val looksMissing = reader.error!!.contains("404") ||
+                    reader.error!!.contains("NotFound", ignoreCase = true)
+                assertEquals(looksMissing, reader.missing)
             } finally {
                 stateJob.cancel()
                 vm.viewModelScope.cancel()

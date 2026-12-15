@@ -10,11 +10,14 @@ import xyz.mederi.core.contract.models.Conversation
 import xyz.mederi.core.contract.models.ConversationStatus
 import xyz.mederi.core.contract.models.PlanApprovalRequest
 import xyz.mederi.core.contract.models.PlanSubtaskItem
+import xyz.mederi.core.contract.models.QuestionRequest
 import xyz.mederi.core.contract.models.SubagentBlock
 import xyz.mederi.core.contract.models.SubagentState
 import xyz.mederi.core.contract.models.ToolCallState
 import xyz.mederi.core.contract.models.ToolCallUi
 import xyz.mederi.currentTimeMillis
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
 import xyz.mederi.ui.aeroui.ArBgTaskItem
 import xyz.mederi.ui.aeroui.ArDocumentRef
 import xyz.mederi.ui.aeroui.ArUserImageAttachment
@@ -156,6 +159,9 @@ internal fun formatRelativeTime(epochMillis: Long, nowMillis: Long): String =
  * - 挂起交互卡（pendingQuestion / pendingPlanApproval / pendingExecutionApprovals）：
  *   各自独立条目插在**对应 toolCall 条目之后**（ask_user / write_plan / 申请权限的工具），
  *   没有可匹配的工具条目时才尾部兜底；core 有 pending 才有卡。
+ * - ask_user 恢复卡：无内存挂起时，**最后一条可见消息**里的无结果 ask_user 从工具入参
+ *   questions JSON 恢复成答题卡（未被回答/拒绝 + 仍是最后一条内容 + 会话不在运行中）；
+ *   用户在其后发过消息即视为作废，不出卡。
  * - `hiddenFromUi` 的系统触发消息跳过（core 约定 UI 不渲染）。
  * - 空角色（Summary 压缩标记）跳过。
  */
@@ -171,8 +177,9 @@ internal fun projectArMessages(snapshot: ConversationSnapshot): List<ArMessageIt
     }
     }
     val pendingInteractions = buildList<ArMessageItem> {
-    // 挂起交互卡：core 有 pending 才投影
-    snapshot.pendingQuestion?.let { question ->
+    // 挂起交互卡：内存有 pending 用内存真相；没有时按历史最后一条未答 ask_user 恢复。
+    val liveQuestion = snapshot.pendingQuestion ?: recoverPendingQuestion(snapshot)
+    liveQuestion?.let { question ->
         add(
             ArMessageItem(
                 id = "question_${question.id}",
@@ -220,7 +227,7 @@ internal fun projectArMessages(snapshot: ConversationSnapshot): List<ArMessageIt
     pendingInteractions.forEach { card ->
         val anchor = when (val interaction = card.interaction) {
             is ArConversationInteraction.Question -> projected.indexOfLast {
-                it.toolCall?.name == "ask_user" && it.toolCall.isPendingLike()
+                it.toolCall?.name == ASK_USER_TOOL && it.toolCall.state.hasNoResult()
             }
             is ArConversationInteraction.Plan -> projected.indexOfLast {
                 it.toolCall?.let { tool -> matchesPlanTool(tool, interaction.request) } == true
@@ -233,6 +240,57 @@ internal fun projectArMessages(snapshot: ConversationSnapshot): List<ArMessageIt
         if (anchor >= 0) result.add(result.indexOf(projected[anchor]) + 1, card) else result.add(card)
     }
     return result
+}
+
+private const val ASK_USER_TOOL = "ask_user"
+
+/** ask_user 入参 questions 是 JSON 数组字符串；反解用 kotlinx.serialization，未知字段忽略。 */
+private val askArgsJson = Json { ignoreUnknownKeys = true }
+
+/**
+ * 「没有结果」= 既未被回答也未被拒绝：Completed（有结果）/ Failed（执行失败）之外的展示态
+ * 都是无结果（Pending / Running，后续新增的 Interrupted 也属于这一类）。
+ */
+private fun ToolCallState.hasNoResult(): Boolean =
+    this !is ToolCallState.Completed && this !is ToolCallState.Failed
+
+/** 各展示态都携带工具入参；统一提取，避免 as? 链漏分支。 */
+private fun ToolCallState.inputOrEmpty(): Map<String, String> = when (this) {
+    is ToolCallState.Pending -> input
+    is ToolCallState.Running -> input
+    is ToolCallState.Completed -> input
+    is ToolCallState.Failed -> input
+}
+
+/**
+ * 重启/切回后的 ask_user 恢复判定（用户 2026-12-14 拍板）：
+ * 1. 内存没有同一挂起提问（有内存真相时只用内存卡，防双卡）；
+ * 2. 会话不在运行中（运行中由内存 requester 驱动，恢复卡派生 id 提交会失败）；
+ * 3. 该 ask_user 没有结果，且它仍是会话最后一条内容——其后没有任何可见用户消息/助手内容。
+ *    用户在其后发过消息 → 该提问视为作废，不出卡。
+ *
+ * 问题本体不新增存储：直接反解工具调用入参的 questions JSON；解析失败降级不出卡、不崩。
+ */
+private fun recoverPendingQuestion(snapshot: ConversationSnapshot): QuestionRequest? {
+    if (snapshot.pendingQuestion != null) return null
+    if (snapshot.conversation.status == ConversationStatus.Working) return null
+    val visible = snapshot.messages.filterNot {
+        it.hiddenFromUi || it.role == ChatRole.System || it.role == ChatRole.Summary
+    }
+    val last = visible.lastOrNull() ?: return null
+    if (last.role != ChatRole.Assistant) return null
+    val call = last.blocks.filterIsInstance<ChatBlock.ToolCall>()
+        .lastOrNull { it.name == ASK_USER_TOOL && it.state.hasNoResult() } ?: return null
+    val questionsJson = call.state.inputOrEmpty()["questions"]?.takeIf { it.isNotBlank() } ?: return null
+    val questions = runCatching {
+        askArgsJson.decodeFromString(ListSerializer(QuestionRequest.Question.serializer()), questionsJson)
+    }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return null
+    return QuestionRequest(
+        // id 由工具条目标识派生：快照重投影稳定不变，提交时足以定位这张卡（core 按最新无结果调用认领）。
+        id = "q_recovered_${call.id}",
+        conversationId = snapshot.conversation.id,
+        questions = questions,
+    )
 }
 
 /** 工具仍在跑或只有历史入参（Pending）时，交互卡才锚到它；已完成工具不代表挂起请求。 */
@@ -301,7 +359,8 @@ private fun projectUserMessage(
 private fun projectAssistantMessage(
     message: ChatMessage,
     snapshot: ConversationSnapshot?,
-): List<ArMessageItem> = buildList {
+): List<ArMessageItem> {
+    val items = buildList {
     for ((blockIndex, block) in message.blocks.withIndex()) {
         when (block) {
             is ChatBlock.Text -> if (block.text.isNotBlank()) {
@@ -320,7 +379,7 @@ private fun projectAssistantMessage(
                             turnId = message.turnId,
                             isFinalAnswer = message.isFinalAnswer,
                             isStreaming = message.isStreaming,
-                            turnDiffSummary = message.turnDiffSummary,
+                            turnDiffSummary = null,
                             messageId = message.id,
                         ),
                     )
@@ -381,7 +440,7 @@ private fun projectAssistantMessage(
                                 turnId = message.turnId,
                                 isFinalAnswer = message.isFinalAnswer,
                                 isStreaming = message.isStreaming,
-                                turnDiffSummary = message.turnDiffSummary,
+                                turnDiffSummary = null,
                                 messageId = message.id,
                             ),
                         )
@@ -461,6 +520,12 @@ private fun projectAssistantMessage(
             is ChatBlock.File, is ChatBlock.Diff, is ChatBlock.Unknown -> {}
         }
     }
+    }
+    // Diff 摘要挂在消息的最后一个可见条目上（文档卡 / 后记 / 正文均可承载），
+    // 不再只认纯正文气泡——否则以 artifact 文档卡收尾的交付消息会把 Diff 卡整个弄丢。
+    val summary = message.turnDiffSummary?.takeIf { it.files.isNotEmpty() } ?: return items
+    if (items.isEmpty()) return items
+    return items.dropLast(1) + items.last().copy(turnDiffSummary = summary)
     // 全空 blocks（纯中间工具结果消息）：跳过——blocks 循环天然不产生条目
 }
 

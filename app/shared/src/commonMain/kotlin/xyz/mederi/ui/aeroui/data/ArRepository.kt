@@ -95,6 +95,10 @@ interface ArRepository : ArSettingsRepository, ArOverviewRepository {
     suspend fun getPlanDetail(projectId: String, planId: String): Result<PlanDetail> =
         Result.failure(UnsupportedOperationException("Plan detail unavailable"))
 
+    /** [Core已有] 标记计划完成汇报已读：幂等，只写已读表，不改计划状态。 */
+    suspend fun markPlanReportRead(projectId: String, planId: String): Result<Unit> =
+        Result.failure(UnsupportedOperationException("Mark plan report read unavailable"))
+
     /** [Core已有] 会话子代理状态流（对应 `ConversationState.subagents`） */
     fun observeAgentJobs(sessionId: String): Flow<List<ArAgentJob>>
 

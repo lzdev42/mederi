@@ -53,7 +53,7 @@ class SubagentRunnerImpl(
     private val projectManager: ProjectManager,
     private val mcpConnector: McpConnector? = null,
     private val skills: SkillManager? = null,
-    private val compactionThresholdPercent: () -> Int = { 70 },
+    private val compactionThresholdPercent: () -> Int = { 20 },
     private val workspaceResolver: xyz.mederi.workspace.ExecutionWorkspaceResolver? = null,
     /** RF-02：子代理继承父级 LLM 传输工厂（集成测试注入确定性 fake LLM）。 */
     private val llmClientFactory: (xyz.mederi.provider.domain.model.Provider, String) -> ai.koog.prompt.executor.clients.LLMClient = xyz.mederi.provider.infrastructure.koog.KoogClientFactory::create,
@@ -133,7 +133,8 @@ class SubagentRunnerImpl(
             onFileTouched = { path -> touchedFiles.add(path) },
             // 子 turn 的 TurnDiff 回传：合并进父会话当前活跃 turn 的 diff tracker——
             // 修复"turn 结束改动摘要不含子代理改动"（子代理 diffStore 为 null，这是唯一出口）。
-            // 父 turn 已结束时 mergeInto 按注册表缺失丢弃并记日志（见 ParentDiffRegistry）。
+            // 父 turn 当下没有活跃 tracker 时 mergeInto 先暂存到父会话待合并队列，
+            // 父会话唤醒重跑 runTurn 注册 tracker 时自动补并（见 ParentDiffRegistry）。
             onTurnDiff = { diff ->
                 xyz.mederi.tools.diff.ParentDiffRegistry.mergeInto(parentSessionId, diff.changes, originWorkspaceId = diff.workspaceId)
             },

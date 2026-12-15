@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -32,11 +33,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import mederi.app.shared.generated.resources.Res
@@ -46,11 +50,10 @@ import mederi.app.shared.generated.resources.ar_project_plan_status_in_progress
 import mederi.app.shared.generated.resources.ar_project_plan_status_pending
 import mederi.app.shared.generated.resources.ar_project_plan_status_unknown
 import mederi.app.shared.generated.resources.ar_project_plan_status_voided
+import mederi.app.shared.generated.resources.ar_requirement_detail_back
 import mederi.app.shared.generated.resources.ar_task_drawer_approve
 import mederi.app.shared.generated.resources.ar_task_drawer_linked_plans
 import mederi.app.shared.generated.resources.ar_task_drawer_plan_report_empty
-import mederi.app.shared.generated.resources.ar_task_drawer_plan_report_loading
-import mederi.app.shared.generated.resources.ar_task_drawer_plan_report_title
 import mederi.app.shared.generated.resources.ar_task_drawer_plan_version
 import mederi.app.shared.generated.resources.ar_task_drawer_plans_empty
 import mederi.app.shared.generated.resources.ar_task_drawer_change_status
@@ -61,6 +64,7 @@ import mederi.app.shared.generated.resources.ar_task_drawer_eyebrow
 import mederi.app.shared.generated.resources.ar_task_drawer_revision_empty
 import mederi.app.shared.generated.resources.ar_task_drawer_revision_history
 import mederi.app.shared.generated.resources.ar_task_drawer_revision_note
+import mederi.app.shared.generated.resources.ar_task_drawer_revision_note_optional_hint
 import mederi.app.shared.generated.resources.ar_task_drawer_session_record_active
 import mederi.app.shared.generated.resources.ar_task_drawer_session_record_deleted_suffix
 import mederi.app.shared.generated.resources.ar_task_drawer_session_record_maintained
@@ -73,7 +77,6 @@ import mederi.app.shared.generated.resources.ar_task_drawer_reject_reason_hint
 import mederi.app.shared.generated.resources.ar_task_drawer_reject_title
 import mederi.app.shared.generated.resources.ar_task_drawer_review_rejected_reason
 import mederi.app.shared.generated.resources.ar_task_drawer_review_title
-import mederi.app.shared.generated.resources.ar_task_drawer_report_title
 import mederi.app.shared.generated.resources.ar_task_drawer_reports
 import mederi.app.shared.generated.resources.ar_task_drawer_save
 import mederi.app.shared.generated.resources.ar_task_drawer_summary
@@ -81,6 +84,16 @@ import mederi.app.shared.generated.resources.ar_task_drawer_summary_hint
 import mederi.app.shared.generated.resources.ar_task_drawer_timestamps
 import mederi.app.shared.generated.resources.ar_task_drawer_view_report
 import mederi.app.shared.generated.resources.ar_common_cancel
+import mederi.app.shared.generated.resources.ar_board_review_approved
+import mederi.app.shared.generated.resources.ar_board_review_pending
+import mederi.app.shared.generated.resources.ar_board_review_rejected
+import mederi.app.shared.generated.resources.ar_task_drawer_review_pending_approve
+import mederi.app.shared.generated.resources.ar_task_drawer_review_pending_reject
+import mederi.app.shared.generated.resources.ar_task_drawer_review_will_reset
+import mederi.app.shared.generated.resources.ar_task_drawer_save_state_loading
+import mederi.app.shared.generated.resources.ar_task_drawer_save_state_need_note
+import mederi.app.shared.generated.resources.ar_task_drawer_save_state_no_change
+import mederi.app.shared.generated.resources.ar_task_drawer_save_state_ready
 import xyz.mederi.core.contract.models.ProjectPlanItem
 import org.jetbrains.compose.resources.stringResource
 import xyz.mederi.ui.aeroui.ArRequirementReport
@@ -94,25 +107,30 @@ import xyz.mederi.ui.aeroui.components.ArButton
 import xyz.mederi.ui.aeroui.components.ArButtonVariant
 import xyz.mederi.ui.aeroui.components.ArIconButton
 import xyz.mederi.ui.aeroui.components.ArModalShell
-import xyz.mederi.ui.aeroui.mvi.ArRequirementPlanReportUi
+import xyz.mederi.ui.aeroui.mvi.ArReviewDecision
 import xyz.mederi.ui.aeroui.theme.ArDimens
 import xyz.mederi.ui.aeroui.theme.LocalArColors
-import xyz.mederi.ui.aeroui.tools.ArDrawerSide
-import xyz.mederi.ui.aeroui.tools.ArResizableDrawer
 import compose.icons.FeatherIcons
+import compose.icons.feathericons.ArrowLeft
 import compose.icons.feathericons.Trash2
-import compose.icons.feathericons.X
 
 /**
- * Aero UI 需求详情滑出抽屉（对齐 mederi.html 原型 requirementDetail）。
+ * Aero UI 需求详情整窗推入页（对齐 mederi.html 原型 requirementDetail）。
+ * 页面覆盖整个窗口，顶部以返回箭头退出；正文 / 修订 / 关联会话 / 关联计划 / 汇报 /
+ * 人工验收区块保持原样。关联计划整行 / 行内「查看汇报」/ 卡片汇报三条阅读入口
+ * 只上报精确目标回调，由宿主以右侧抽屉阅读壳承接；本页不再自建汇报弹窗。
  *
- * 单一写入路径：标题 / 摘要 / 详情 / 类型 / 状态在本组件内以**本地草稿**编辑（不再逐键落库），
- * 点「保存修改」时连同**必填修订说明**经 [onUpdateRequirement] 一次性提交（[ArRequirementItem] + 修订说明），
- * 由 ViewModel 走 `UpdateRequirement` 意图 → 数据层 `updateRequirement(requirement, revisionNote)`。
+ * 单一写入路径：标题 / 摘要 / 详情 / 类型 / 状态与人工验收「通过 / 驳回」都只改本地草稿，不发起写请求；
+ * 唯一提交动作 = 底部常驻「保存修改」→ [onSaveChanges]（字段草稿 + 修订说明 + 验收决定）。
+ * 有字段改动才需要修订说明；只做验收不需说明，验收裁决由 core 自带修订行。
+ *
+ * 保存按钮**永不置灰**（禁用的按钮不会解释自己为什么不能点）：按钮上方常驻一行「当前可否保存」状态，
+ * 点击时若条件不满足则当场说明缺什么——无改动 → 提示还没有任何修改；缺修订说明 → 定位并聚焦说明框；
+ * 完整内容尚未读到 → 重新拉取完整详情（此时禁止保存，避免拿空草稿覆盖摘要与详情正文）。
  *
  * 本地编辑态仅以 [ArRequirementItem.id] 为 key（remember）：切换需求重置；同一需求在途输入不被
  * 上游状态推进打断。已提交数据经 [LaunchedEffect] 以 `(id, updatedAt)` 为 key 回灌本地草稿：
- * 保存成功 / 上游变更（updatedAt 推进）后草稿与修订说明清空、dirty 复位。
+ * 保存成功 / 上游变更（updatedAt 推进）后草稿与修订说明清空、保存提示复位。
  *
  * 长文与修订记录：[requirement] 是观察流**概要**（不含 summary/detail/修订记录），全量数据经
  * [detail]（[ArWorkspaceIntent.LoadRequirementDetail] 按需拉取，见 [onLoadDetail]）补全——摘要 / 详情
@@ -120,24 +138,26 @@ import compose.icons.feathericons.X
  *
  */
 @Composable
-fun ArTaskDrawer(
+fun ArRequirementDetailPage(
     requirement: ArRequirementItem?,
     detail: ArRequirementItem? = null,
     onClose: () -> Unit,
-    onUpdateRequirement: ((ArRequirementItem, String) -> Unit)? = null,
     onDeleteRequirement: ((String) -> Unit)? = null,
     onLoadDetail: ((String) -> Unit)? = null,
     reviewSubmitting: Boolean = false,
     requirementPlans: List<ProjectPlanItem> = emptyList(),
-    planReport: ArRequirementPlanReportUi? = null,
     /** 当前项目的工作会话流（id → RUNNING/非 RUNNING + 存在性）；「正在处理」由此实时派生，不落库。 */
     sessions: List<ArSessionItem> = emptyList(),
-    onApproveRequirement: ((String) -> Unit)? = null,
-    onRejectRequirement: ((String, String) -> Unit)? = null,
     onLoadRequirementPlans: ((String) -> Unit)? = null,
-    onOpenPlanDetail: ((projectId: String, planId: String) -> Unit)? = null,
+    /** 关联计划整行点击：打开计划全文（详情页 → 抽屉阅读壳）。 */
+    onOpenPlanDocument: ((ProjectPlanItem) -> Unit)? = null,
+    /** 行内「查看汇报」点击：打开该计划的验收汇报（详情页 → 抽屉阅读壳）。 */
     onOpenPlanReport: ((ProjectPlanItem) -> Unit)? = null,
-    onClosePlanReport: (() -> Unit)? = null,
+    /** 卡片汇报条目点击：以行内 Markdown 打开阅读壳。 */
+    onOpenInlineReport: ((ArRequirementReport) -> Unit)? = null,
+    /** 单出口保存：staged=null 表示无字段改动；revisionNote 仅字段改动时需要；reviewDecision=null 表示无验收操作。 */
+    onSaveChanges: ((staged: ArRequirementItem?, revisionNote: String, reviewDecision: ArReviewDecision?) -> Unit)? = null,
+    topInset: Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalArColors.current
@@ -146,6 +166,9 @@ fun ArTaskDrawer(
     val req = requirement
     val detailItem = detail?.takeIf { it.id == req.id }
 
+    // 验收结果唯一真相：卡片自身投影（概要流与详情都带），不按状态猜测是否已验收。
+    val review = req.review ?: detailItem?.review
+
     // ── 本地草稿（编辑态），remember 键 = 需求 ID：切换需求重置 ──
     var editTitle by remember(req.id) { mutableStateOf(req.title) }
     var editSummary by remember(req.id) { mutableStateOf("") }
@@ -153,11 +176,15 @@ fun ArTaskDrawer(
     var editType by remember(req.id) { mutableStateOf(req.type) }
     var editStatus by remember(req.id) { mutableStateOf(req.status) }
     var editNote by remember(req.id) { mutableStateOf("") }
-    var dirty by remember(req.id) { mutableStateOf(false) }
+    var reviewDecision by remember(req.id) { mutableStateOf<ArReviewDecision?>(null) }
+    // 用户是否已点过「保存修改」（仅用于把禁用原因从灰字提升为告警色，不参与任何数据判断）。
+    var saveAttempted by remember(req.id) { mutableStateOf(false) }
     // 验收与弹窗本地态：切换需求即重置，不被上游数据流覆盖。
     var rejectDialogOpen by remember(req.id) { mutableStateOf(false) }
     var rejectReason by remember(req.id) { mutableStateOf("") }
-    var openedReport by remember(req.id) { mutableStateOf<ArRequirementReport?>(null) }
+
+    // 说明框已常驻底部：缺修订说明时直接聚焦，无需滚动。
+    val noteFocus = remember { FocusRequester() }
 
     // 卡内关联计划按需拉取：仅以需求 ID 为 key，避免列表回流重复请求。
     LaunchedEffect(req.id) { onLoadRequirementPlans?.invoke(req.id) }
@@ -169,7 +196,8 @@ fun ArTaskDrawer(
         editType = req.type
         editStatus = req.status
         editNote = ""
-        dirty = false
+        saveAttempted = false
+        reviewDecision = null
     }
 
     // ── 打开抽屉 / 数据变更时按需拉取全量详情（含修订记录 / 长文）──
@@ -183,33 +211,77 @@ fun ArTaskDrawer(
         editDetailText = detailItem?.detail.orEmpty()
     }
 
-    ArResizableDrawer(
-        visible = true,
-        onClose = onClose,
-        side = ArDrawerSide.END,
-        initialWidth = ArDimens.TaskDrawerWidth,
-        widthKey = "ar-task-drawer",
-        scrim = true,
-        modifier = modifier,
+    // ── 保存门禁（派生，不维护第二份 dirty 状态）：与 core 的「无实际变更即拒绝」口径一致 ──
+    // 摘要 / 详情草稿来自完整详情（观察流概要不携带长文）：还没读到时草稿是空串，比对会误判成
+    // 「被改成了空串」并把卡片正文覆盖掉，所以未到位时整体阻塞保存（仅在确有加载入口时成立）。
+    val detailPending = onLoadDetail != null && detailItem == null
+    val fieldsChanged = editTitle.trim() != req.title ||
+        editType != req.type ||
+        editStatus != req.status ||
+        (!detailPending && (editSummary != detailItem?.summary.orEmpty() || editDetailText != detailItem?.detail.orEmpty()))
+    val hasDecision = reviewDecision != null
+    // 只验收不改字段时不要求修订说明：core 的 approve/reject 自带修订行。
+    val noteRequired = fieldsChanged
+    // 状态选择器里选了「已完成」就立即露出人工验收区；裁决点击只写本地草稿。
+    val reviewableNow = editStatus == ArRequirementStatus.DONE
+    val savedAsDone = req.status == ArRequirementStatus.DONE
+    val reviewPendingText = when (reviewDecision) {
+        is ArReviewDecision.Approved -> stringResource(Res.string.ar_task_drawer_review_pending_approve)
+        is ArReviewDecision.Rejected -> stringResource(Res.string.ar_task_drawer_review_pending_reject)
+        null -> null
+    }
+    val baseSaveStateText = when {
+        detailPending -> stringResource(Res.string.ar_task_drawer_save_state_loading)
+        !fieldsChanged && !hasDecision -> stringResource(Res.string.ar_task_drawer_save_state_no_change)
+        noteRequired && editNote.isBlank() -> stringResource(Res.string.ar_task_drawer_save_state_need_note)
+        else -> stringResource(Res.string.ar_task_drawer_save_state_ready)
+    }
+    val saveStateText = buildList {
+        add(baseSaveStateText)
+        reviewPendingText?.let(::add)
+        if (fieldsChanged && savedAsDone && review?.status == "APPROVED") {
+            add(stringResource(Res.string.ar_task_drawer_review_will_reset))
+        }
+    }.joinToString(" · ")
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.bgBase)
+            .testTag("ar-requirement-detail-page")
+            .then(modifier),
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-                // 抽屉顶栏（固定，关闭按钮始终可达）
+        Column(modifier = Modifier.fillMaxSize().padding(top = topInset)) {
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 900.dp)
+                        .fillMaxWidth()
+                        .padding(horizontal = ArDimens.SpacingXl, vertical = ArDimens.SpacingLg)
+                        .fillMaxHeight(),
+                ) {
+                // 顶栏（固定，返回箭头始终可达）
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    ArIconButton(
+                        icon = FeatherIcons.ArrowLeft,
+                        onClick = onClose,
+                        contentDescription = stringResource(Res.string.ar_requirement_detail_back),
+                        size = 26.dp,
+                        modifier = Modifier.testTag("ar-requirement-detail-back"),
+                    )
                     Text(
                         text = stringResource(Res.string.ar_task_drawer_eyebrow),
                         fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.textMuted,
                         letterSpacing = 1.sp
-                    )
-                    ArIconButton(
-                        icon = FeatherIcons.X,
-                        onClick = onClose,
-                        size = 26.dp
                     )
                 }
 
@@ -239,6 +311,10 @@ fun ArTaskDrawer(
                             fontWeight = FontWeight.SemiBold,
                             color = editStatus.color
                         )
+                        // 验收结果在顶部即见（与看板卡片同口径），不必翻到状态区才知道是否已人工验收
+                        if (savedAsDone || review?.status == "REJECTED") {
+                            reviewBadge(savedAsDone = savedAsDone, reviewStatus = review?.status)
+                        }
                         Text(
                             text = stringResource(
                                 Res.string.ar_task_drawer_timestamps,
@@ -261,7 +337,6 @@ fun ArTaskDrawer(
                     }
 
                     // 驳回原因原文：验收裁决的唯一真相在 review，不在修订说明或本地草稿。
-                    val review = req.review ?: detailItem?.review
                     if (review?.status == "REJECTED") {
                         Spacer(modifier = Modifier.height(10.dp))
                         Box(
@@ -290,12 +365,9 @@ fun ArTaskDrawer(
                     // 需求标题
                     OutlinedTextField(
                         value = editTitle,
-                        onValueChange = {
-                            editTitle = it
-                            dirty = true
-                        },
+                        onValueChange = { editTitle = it },
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().testTag("ar-task-title-field"),
                         textStyle = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = colors.accent,
@@ -324,10 +396,9 @@ fun ArTaskDrawer(
                         value = editSummary,
                         onValueChange = {
                             editSummary = it
-                            dirty = true
                         },
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().testTag("ar-task-summary-field"),
                         textStyle = TextStyle(fontSize = 12.sp, color = colors.textSecondary),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = colors.accent,
@@ -353,10 +424,9 @@ fun ArTaskDrawer(
                         value = editDetailText,
                         onValueChange = {
                             editDetailText = it
-                            dirty = true
                         },
                         minLines = 4,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().testTag("ar-task-detail-field"),
                         textStyle = TextStyle(fontSize = 12.sp, color = colors.textSecondary, lineHeight = 18.sp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = colors.accent,
@@ -393,7 +463,6 @@ fun ArTaskDrawer(
                                     )
                                     .clickable {
                                         editType = type
-                                        dirty = true
                                     }
                                     .padding(horizontal = 14.dp, vertical = 7.dp)
                             ) {
@@ -434,7 +503,6 @@ fun ArTaskDrawer(
                                 )
                                 .clickable {
                                     editStatus = status
-                                    dirty = true
                                 }
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -455,8 +523,9 @@ fun ArTaskDrawer(
                         Spacer(modifier = Modifier.height(6.dp))
                     }
 
-                    // 人工验收（仅 DONE 卡；驳回原因必填弹窗，空原因禁止提交）
-                    if (req.status == ArRequirementStatus.DONE) {
+                    // 人工验收：状态选择器里选中「已完成」即刻露出本区。
+                    // 通过 / 驳回都只在本地草稿登记裁决，真正提交统一由底部「保存修改」完成。
+                    if (reviewableNow) {
                         Spacer(modifier = Modifier.height(10.dp))
                         HorizontalDivider(thickness = ArDimens.BorderThin, color = colors.borderSubtle)
                         Spacer(modifier = Modifier.height(10.dp))
@@ -473,17 +542,25 @@ fun ArTaskDrawer(
                                 text = stringResource(Res.string.ar_task_drawer_approve),
                                 modifier = Modifier.testTag("ar-task-approve-button"),
                                 variant = ArButtonVariant.PRIMARY,
-                                enabled = !reviewSubmitting && review?.status != "APPROVED",
-                                onClick = { onApproveRequirement?.invoke(req.id) },
+                                enabled = !reviewSubmitting && reviewDecision !is ArReviewDecision.Approved,
+                                onClick = { reviewDecision = ArReviewDecision.Approved },
                             )
                             ArButton(
                                 text = stringResource(Res.string.ar_task_drawer_reject),
                                 modifier = Modifier.testTag("ar-task-reject-button"),
                                 variant = ArButtonVariant.OUTLINE,
-                                enabled = !reviewSubmitting,
-                                onClick = {
-                                    rejectDialogOpen = true
-                                },
+                                enabled = !reviewSubmitting && reviewDecision !is ArReviewDecision.Rejected,
+                                onClick = { rejectDialogOpen = true },
+                            )
+                        }
+                        reviewPendingText?.let { pendingText ->
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = pendingText,
+                                fontSize = 10.5.sp,
+                                color = colors.amber,
+                                lineHeight = 15.sp,
+                                modifier = Modifier.testTag("ar-task-review-pending"),
                             )
                         }
                     }
@@ -674,7 +751,7 @@ fun ArTaskDrawer(
                                                 RoundedCornerShape(ArDimens.RadiusSm),
                                             )
                                             .clickable {
-                                                onOpenPlanDetail?.invoke(req.projectId, plan.id)
+                                                onOpenPlanDocument?.invoke(plan)
                                             }
                                             .padding(horizontal = 8.dp, vertical = 7.dp),
                                     ) {
@@ -734,7 +811,7 @@ fun ArTaskDrawer(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(ArDimens.RadiusSm))
-                                        .clickable { openedReport = report }
+                                        .clickable { onOpenInlineReport?.invoke(report) }
                                         .padding(horizontal = 8.dp, vertical = 6.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
@@ -757,60 +834,105 @@ fun ArTaskDrawer(
                     }
 
                     Spacer(modifier = Modifier.height(16.dp))
-                    HorizontalDivider(thickness = ArDimens.BorderThin, color = colors.borderSubtle)
-                    Spacer(modifier = Modifier.height(14.dp))
+                }
 
-                    // 修订说明（必填；空白或无实际修改时禁保存）
-                    Text(
-                        text = stringResource(Res.string.ar_task_drawer_revision_note),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.textMuted,
-                        letterSpacing = 0.5.sp
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    OutlinedTextField(
-                        value = editNote,
-                        onValueChange = { editNote = it },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        placeholder = {
-                            Text(
-                                text = stringResource(Res.string.ar_task_drawer_revision_note),
-                                fontSize = 11.sp
-                            )
-                        },
-                        textStyle = TextStyle(fontSize = 12.sp, color = colors.textSecondary),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = colors.accent,
-                            unfocusedBorderColor = colors.borderSubtle
+                // ── 底部常驻保存栏：在滚动主体之外，任何滚动位置都可见 ──
+                HorizontalDivider(thickness = ArDimens.BorderThin, color = colors.borderSubtle)
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = stringResource(Res.string.ar_task_drawer_revision_note),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textMuted,
+                    letterSpacing = 0.5.sp
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = editNote,
+                    onValueChange = { editNote = it },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(noteFocus)
+                        .testTag("ar-task-revision-note"),
+                    placeholder = {
+                        Text(
+                            text = stringResource(Res.string.ar_task_drawer_revision_note_optional_hint),
+                            fontSize = 11.sp
                         )
+                    },
+                    textStyle = TextStyle(fontSize = 12.sp, color = colors.textSecondary),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = colors.accent,
+                        unfocusedBorderColor =
+                            if (noteRequired && editNote.isBlank() && saveAttempted) colors.amber else colors.borderSubtle
                     )
+                )
 
-                    Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(8.dp))
 
-                    // 保存修改（携带全量草稿 + 必填修订说明）
-                    ArButton(
-                        text = stringResource(Res.string.ar_task_drawer_save),
-                        variant = ArButtonVariant.PRIMARY,
-                        enabled = dirty && editNote.isNotBlank(),
-                        onClick = {
-                            val staged = req.copy(
-                                title = editTitle,
-                                summary = editSummary,
-                                detail = editDetailText,
-                                type = editType,
-                                status = editStatus,
-                            )
-                            onUpdateRequirement?.invoke(staged, editNote.trim())
+                // 保存状态常驻一行：禁用的按钮不会解释自己为什么不能点，原因必须写在按钮旁边。
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val stateColor = when {
+                        detailPending -> colors.textMuted
+                        noteRequired && editNote.isBlank() ->
+                            if (saveAttempted) colors.amber else colors.textMuted
+                        !fieldsChanged && !hasDecision ->
+                            if (saveAttempted) colors.amber else colors.textMuted
+                        else -> colors.textSecondary
+                    }
+                    Text(
+                        text = saveStateText,
+                        fontSize = 10.5.sp,
+                        color = stateColor,
+                        lineHeight = 15.sp,
+                        modifier = Modifier.testTag("ar-task-save-state"),
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // 保存修改（唯一写入口）。按钮始终可点：条件不满足时点它即给出可见说明。
+                ArButton(
+                    text = stringResource(Res.string.ar_task_drawer_save),
+                    modifier = Modifier.testTag("ar-task-save-button"),
+                    variant = ArButtonVariant.PRIMARY,
+                    enabled = true,
+                    onClick = {
+                        saveAttempted = true
+                        when {
+                            // 完整内容还没读到：重新拉一次，绝不拿空草稿覆盖摘要与详情
+                            detailPending -> onLoadDetail?.invoke(req.id)
+                            // 无改动 / 无验收决定：状态行已说明缺什么
+                            !fieldsChanged && !hasDecision -> Unit
+                            // 有字段改动才需要说明：说明框已常驻底部，聚焦即可
+                            noteRequired && editNote.isBlank() -> noteFocus.requestFocus()
+                            else -> {
+                                val staged = if (fieldsChanged) {
+                                    req.copy(
+                                        title = editTitle.trim(),
+                                        summary = editSummary,
+                                        detail = editDetailText,
+                                        type = editType,
+                                        status = editStatus,
+                                    )
+                                } else null
+                                onSaveChanges?.invoke(staged, editNote.trim(), reviewDecision)
+                            }
                         }
-                    )
+                    }
+                )
 
-                    Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(4.dp))
                 }
             }
+        }
 
-            // ── 验收相关弹窗（置于滚动主体之外，固定覆盖抽屉）──
+        // ── 验收相关弹窗（置于滚动主体之外，固定覆盖整窗）──
             if (rejectDialogOpen) {
                 ArModalShell(
                     eyebrow = stringResource(Res.string.ar_task_drawer_reject_title),
@@ -867,7 +989,7 @@ fun ArTaskDrawer(
                         ArButton(
                             onClick = {
                                 if (rejectReason.isNotBlank()) {
-                                    onRejectRequirement?.invoke(req.id, rejectReason.trim())
+                                    reviewDecision = ArReviewDecision.Rejected(rejectReason.trim())
                                     rejectDialogOpen = false
                                     rejectReason = ""
                                 }
@@ -880,63 +1002,6 @@ fun ArTaskDrawer(
                 }
             }
 
-            openedReport?.let { report ->
-                ArModalShell(
-                    eyebrow = stringResource(Res.string.ar_task_drawer_report_title),
-                    onClose = { openedReport = null },
-                ) {
-                    Text(
-                        text = report.title,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.textPrimary,
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(text = report.createdAt, fontSize = 10.sp, color = colors.textMuted)
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(text = report.content, fontSize = 11.5.sp, color = colors.textSecondary, lineHeight = 18.sp)
-                    Spacer(modifier = Modifier.height(18.dp))
-                    ArButton(onClick = { openedReport = null }, text = stringResource(Res.string.ar_common_cancel))
-                }
-            }
-
-            planReport?.let { state ->
-                ArModalShell(
-                    eyebrow = stringResource(Res.string.ar_task_drawer_plan_report_title),
-                    onClose = { onClosePlanReport?.invoke() },
-                ) {
-                    Text(
-                        text = state.title,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.textPrimary,
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    when {
-                        state.loading -> Text(
-                            text = stringResource(Res.string.ar_task_drawer_plan_report_loading),
-                            fontSize = 11.5.sp,
-                            color = colors.textMuted,
-                        )
-                        state.content.isNullOrBlank() -> Text(
-                            text = stringResource(Res.string.ar_task_drawer_plan_report_empty),
-                            fontSize = 11.5.sp,
-                            color = colors.textMuted,
-                        )
-                        else -> Text(
-                            text = state.content.orEmpty(),
-                            fontSize = 11.5.sp,
-                            color = colors.textSecondary,
-                            lineHeight = 18.sp,
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(18.dp))
-                    ArButton(
-                        onClick = { onClosePlanReport?.invoke() },
-                        text = stringResource(Res.string.ar_common_cancel),
-                    )
-                }
-            }
     }
 }
 
@@ -946,6 +1011,33 @@ private fun ArSessionRecordRole.label(): String = when (this) {
     ArSessionRecordRole.ACTIVE -> stringResource(Res.string.ar_task_drawer_session_record_active)
     ArSessionRecordRole.PROCESSED_TASK -> stringResource(Res.string.ar_task_drawer_session_record_processed)
     ArSessionRecordRole.MAINTAINED_INFO -> stringResource(Res.string.ar_task_drawer_session_record_maintained)
+}
+
+/**
+ * 人工验收结果徽标：与看板卡片同口径——[savedAsDone] 为真时按 review 真值显示
+ * 「未人工审批 / 已人工审批」；目标状态还没落库（[savedAsDone] 为假）时不冒充验收结果，
+ * 驳回（状态被退回待处理）仍如实标出「被驳回」。
+ */
+@Composable
+private fun reviewBadge(savedAsDone: Boolean, reviewStatus: String?) {
+    val colors = LocalArColors.current
+    when {
+        savedAsDone && reviewStatus == "APPROVED" -> ArBadge(
+            text = stringResource(Res.string.ar_board_review_approved),
+            color = colors.accentTint,
+            textColor = colors.dotDone,
+        )
+        savedAsDone && reviewStatus == null -> ArBadge(
+            text = stringResource(Res.string.ar_board_review_pending),
+            color = colors.bgSurface,
+            textColor = colors.textMuted,
+        )
+        reviewStatus == "REJECTED" -> ArBadge(
+            text = stringResource(Res.string.ar_board_review_rejected),
+            color = colors.amberTint,
+            textColor = colors.amber,
+        )
+    }
 }
 
 /** 计划状态用项目既有双语资源，不在 UI 里硬编码 core 枚举文案。 */

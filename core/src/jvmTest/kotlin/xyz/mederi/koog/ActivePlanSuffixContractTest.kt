@@ -92,7 +92,7 @@ class ActivePlanSuffixContractTest {
             // 会话 B 用同一项目根、独立 PlanStore 实例组装系统提示词。
             val storeB = newStore(root)
             val suffix = ActivePlansSuffix.forProject(storeB)
-            val expectedLine = "#plan_a Alpha from session A | APPROVED | Session A summary marker"
+            val expectedLine = "Alpha from session A (#plan_a) | APPROVED | Session A summary marker"
             val dynamicSuffix = SystemPrompts.dynamicSuffix(null, null) + suffix
             val prompt = SystemPrompts.composeSystemPrompt(
                 base = "base",
@@ -156,7 +156,7 @@ class ActivePlanSuffixContractTest {
             @Suppress("UNCHECKED_CAST")
             val query = registry.getTool(ToolName.QUERY_PLANS.value) as SimpleTool<QueryPlansTool.QueryPlansArgs>
             val result = query.execute(QueryPlansTool.QueryPlansArgs())
-            val count = result.lineSequence().count { it.startsWith("#plan_") }
+            val count = result.lineSequence().count { it.contains("(#plan_") }
             assertEquals(3, count, "查询工具必须返回活跃/归档/作废三条计划，实际: $result")
             assertTrue(result.contains("| COMPLETED | v1 |"), "归档计划状态与版本必须如实呈现: $result")
             assertTrue(result.contains("| VOIDED | v1 |"), "作废计划状态与版本必须如实呈现: $result")

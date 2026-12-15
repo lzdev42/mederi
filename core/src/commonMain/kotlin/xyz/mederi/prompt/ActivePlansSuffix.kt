@@ -32,7 +32,7 @@ object ActivePlansSuffix {
     }
 
     private fun formatLine(plan: Plan): String =
-        "#${plan.id} ${oneLine(plan.title, "(no title)")} | ${plan.status} | " +
+        "${oneLine(plan.title, "(no title)")} (#${plan.id}) | ${plan.status} | " +
             oneLine(plan.summary, "(no summary recorded)")
 
     private fun oneLine(value: String, fallback: String): String =

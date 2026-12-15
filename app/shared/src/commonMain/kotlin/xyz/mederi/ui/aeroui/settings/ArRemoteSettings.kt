@@ -13,6 +13,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -26,10 +27,18 @@ import mederi.app.shared.generated.resources.settings_remote_lan_address_title
 import mederi.app.shared.generated.resources.settings_remote_no_lan
 import mederi.app.shared.generated.resources.settings_remote_password_label
 import mederi.app.shared.generated.resources.settings_remote_password_note
+import mederi.app.shared.generated.resources.settings_remote_port_fallback
+import mederi.app.shared.generated.resources.settings_remote_port_invalid
+import mederi.app.shared.generated.resources.settings_remote_port_label
+import mederi.app.shared.generated.resources.settings_remote_port_note
+import mederi.app.shared.generated.resources.settings_remote_port_save
+import mederi.app.shared.generated.resources.settings_remote_state_failed
 import mederi.app.shared.generated.resources.settings_remote_state_idle
 import mederi.app.shared.generated.resources.settings_remote_state_running
+import mederi.app.shared.generated.resources.settings_remote_state_starting
 import mederi.app.shared.generated.resources.settings_remote_title
 import mederi.app.shared.generated.resources.settings_remote_unsupported_platform
+import mederi.app.shared.generated.resources.settings_retry
 import mederi.app.shared.generated.resources.settings_show
 import mederi.app.shared.generated.resources.settings_tunnel_api_token_label
 import mederi.app.shared.generated.resources.settings_tunnel_api_token_note
@@ -65,13 +74,25 @@ internal fun ArRemoteSettings(remote: ArRemoteSettingsData, onCommand: (ArSettin
     var tunnelToken by remember(remote.tunnelToken) { mutableStateOf(remote.tunnelToken) }
     var domain by remember(remote.domain) { mutableStateOf(remote.domain) }
     var tunnelError by remember { mutableStateOf<StringResource?>(null) }
+    var portText by remember(remote.port) {
+        mutableStateOf(if (remote.port > 0) remote.port.toString() else "")
+    }
+    var portError by remember { mutableStateOf<StringResource?>(null) }
     val label = stringResource(Res.string.settings_remote_title)
     val remoteAddress = remote.lanAddress
     fun save(value: ArRemoteSettingsData) {
         onCommand(ArSettingsCommand.SaveRemote(value))
     }
+    val stateText = stringResource(
+        when (remote.serverState) {
+            ArRemoteServerState.Idle -> Res.string.settings_remote_state_idle
+            ArRemoteServerState.Starting -> Res.string.settings_remote_state_starting
+            is ArRemoteServerState.Running -> Res.string.settings_remote_state_running
+            is ArRemoteServerState.Failed -> Res.string.settings_remote_state_failed
+        },
+    )
     ArSettingsGroup(label) {
-        ArSettingsRow(label, stringResource(if (remote.enabled) Res.string.settings_remote_state_running else Res.string.settings_remote_state_idle)) {
+        ArSettingsRow(label, stateText) {
             ArSwitch(
                 checked = remote.enabled,
                 onCheckedChange = { save(remote.copy(enabled = it, password = password)) },
@@ -82,12 +103,66 @@ internal fun ArRemoteSettings(remote: ArRemoteSettingsData, onCommand: (ArSettin
                 },
             )
         }
-        if (remote.enabled) {
-            if (remoteAddress.isNullOrBlank()) {
-                ArSettingDetail(stringResource(Res.string.settings_remote_no_lan))
-            } else {
-                ArCopyableSettingRow(stringResource(Res.string.settings_remote_lan_address_title), remoteAddress)
+        val portLabel = stringResource(Res.string.settings_remote_port_label)
+        ArSettingsRow(portLabel, stringResource(Res.string.settings_remote_port_note)) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(ArDimens.SpacingXs)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(ArDimens.SpacingSm),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ArSettingsField(
+                        value = portText,
+                        onValueChange = { portText = it; portError = null },
+                        label = portLabel,
+                        modifier = Modifier.weight(1f).testTag("ar-remote-port-field"),
+                    )
+                    ArButton(
+                        text = stringResource(Res.string.settings_remote_port_save),
+                        onClick = {
+                            val parsed = portText.trim().toIntOrNull()
+                            if (parsed == null || parsed !in 1..65535) {
+                                portError = Res.string.settings_remote_port_invalid
+                            } else {
+                                portError = null
+                                save(remote.copy(port = parsed))
+                            }
+                        },
+                        variant = ArButtonVariant.GHOST,
+                        modifier = Modifier.testTag("ar-remote-port-save"),
+                    )
+                }
+                portError?.let { ArSettingDetail(stringResource(it), error = true) }
             }
+        }
+        when (val server = remote.serverState) {
+            ArRemoteServerState.Idle, ArRemoteServerState.Starting -> Unit
+            is ArRemoteServerState.Running -> {
+                if (server.portFallback) {
+                    ArSettingDetail(stringResource(Res.string.settings_remote_port_fallback, server.port))
+                }
+                if (remoteAddress.isNullOrBlank()) {
+                    ArSettingDetail(stringResource(Res.string.settings_remote_no_lan))
+                } else {
+                    ArCopyableSettingRow(
+                        stringResource(Res.string.settings_remote_lan_address_title),
+                        "http://$remoteAddress:${server.port}",
+                    )
+                }
+            }
+            is ArRemoteServerState.Failed -> {
+                ArSettingDetail(
+                    stringResource(server.reason.key, *server.reason.args.toTypedArray()),
+                    error = true,
+                )
+                ArButton(
+                    text = stringResource(Res.string.settings_retry),
+                    onClick = { onCommand(ArSettingsCommand.RetryRemote) },
+                    variant = ArButtonVariant.OUTLINE,
+                    modifier = Modifier.testTag("ar-remote-retry"),
+                )
+            }
+        }
+        if (remote.enabled) {
             ArSettingsSecretField(
                 label = stringResource(Res.string.settings_remote_password_label),
                 value = password,

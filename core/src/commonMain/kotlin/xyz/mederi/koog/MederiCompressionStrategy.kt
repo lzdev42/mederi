@@ -11,6 +11,7 @@ import xyz.mederi.debug.DebugLog
 import xyz.mederi.domain.model.EventType
 import xyz.mederi.domain.model.MederiEvent
 import xyz.mederi.koog.CompressionPlan
+import xyz.mederi.koog.RECENT_KEEP_BUDGET_RATIO
 import xyz.mederi.koog.combineBatchSummaries
 import xyz.mederi.koog.planCompression
 
@@ -35,6 +36,7 @@ import xyz.mederi.koog.planCompression
  *   - **非 null = 手动压缩模式**：recent = 最后 K 条原文，其余消息全部压成 TLDR，不看 token 预算
  *     （保留多少由用户意图决定——"最后两三句别动"）。
  *   - **null = 自动压缩模式**（默认）：token 预算驱动，保留段 ≤ 窗口 × `RECENT_KEEP_BUDGET_RATIO`。
+ *     实际比例由 [autoRecentKeepRatio] 给出，压缩调用方按触发阈值派生并在构造时传入。
  *
  *   自动路径（TurnExecutor.buildTurnAgent）不传该参数，行为与本参数引入前完全一致；
  *   手动路径由用户点「压缩」时以 `MANUAL_KEEP_LAST_MESSAGES` 构造本类。
@@ -47,6 +49,7 @@ import xyz.mederi.koog.planCompression
 class MederiCompressionStrategy(
     private val contextWindow: Int? = null,
     private val keepLastMessages: Int? = null,
+    private val autoRecentKeepRatio: Double = RECENT_KEEP_BUDGET_RATIO,
     private val eventBus: MutableSharedFlow<MederiEvent> = MutableSharedFlow(),
     private val sessionId: String = "",
     private val onCompactionStart: (() -> Unit)? = null,
@@ -58,32 +61,32 @@ class MederiCompressionStrategy(
      * 供单测验证 contextWindow / keepLastMessages 是否正确流入规划（构造函数 → 规划器接线点）。
      */
     internal fun planFor(messages: List<Message>): CompressionPlan =
-        planCompression(messages, contextWindow, keepLastMessages)
+        planCompression(messages, contextWindow, keepLastMessages, autoRecentKeepRatio)
 
     override suspend fun compress(
         llmSession: AIAgentLLMWriteSession,
         memoryMessages: List<Message>
     ) {
-        onCompactionStart?.invoke()
+        // 压缩源 = prompt.messages（ChatMemory preprocessor 在 compress 节点执行前
+        // 把 load 的历史装进了 prompt）。memoryMessages 参数在此 Koog 版本里实测为空，
+        // 不可用作压缩源。先规划再决定是否进入压缩生命周期，避免空转闪 RUNNING/IDLE。
+        val originalMessages = llmSession.prompt.messages
+        // 保留 system 消息（它们不参与压缩）
+        val systemMessages = originalMessages.filter { it is Message.System }
+
+        // 按 token 预算规划：保留段 + 旧消息多批 + 丢弃计数
+        val plan = planFor(originalMessages)
+
+        // 没有可压缩的旧消息（都落在保留段）→ 静默 no-op，不通知生命周期监听、不发 STATUS
+        if (plan.olderBatches.isEmpty()) return
+        // 旧消息太少不值得花一次 LLM（沿用旧行为：< 2 条不压），同样静默返回
+        if (plan.olderBatches.sumOf { it.size } < 2) return
+
         // 压缩是三种触发（手动 compressHistory / preflight / turn 中 isHistoryTooBig 节点）的
-        // 唯一共同终点：进入即发 RUNNING，结束（含异常/早退）由 finally 保证发 IDLE。
+        // 唯一共同终点：只有确实存在可压缩内容时才进入 RUNNING；异常结束由 finally 保证发 IDLE。
+        onCompactionStart?.invoke()
         emitCompaction("RUNNING")
         try {
-            // 压缩源 = prompt.messages（ChatMemory preprocessor 在 compress 节点执行前
-            // 把 load 的历史装进了 prompt）。memoryMessages 参数在此 Koog 版本里实测为空，
-            // 不可用作压缩源。
-            val originalMessages = llmSession.prompt.messages
-            // 保留 system 消息（它们不参与压缩）
-            val systemMessages = originalMessages.filter { it is Message.System }
-
-            // 按 token 预算规划：保留段 + 旧消息多批 + 丢弃计数
-            val plan = planFor(originalMessages)
-
-            // 没有可压缩的旧消息（都落在保留段）→ no-op
-            if (plan.olderBatches.isEmpty()) return
-            // 旧消息太少不值得花一次 LLM（沿用旧行为：< 2 条不压）
-            if (plan.olderBatches.sumOf { it.size } < 2) return
-
             // 逐批压缩：每批把 prompt 换成该批 + 追加 SUMMARY_PROMPT，调 LLM 取文本。
             // 流式调用（与主 turn 统一走 executeStreaming）：非流式 execute() 无 SSE 空闲超时
             // 保护，慢模型上中间代理/网关（nginx/Cloudflare，默认 60-120s）会超时杀连接；
@@ -111,7 +114,7 @@ class MederiCompressionStrategy(
             }
             llmSession.prompt = llmSession.prompt.withMessages { _ -> compressedMessages }
         } finally {
-            // 含异常/早退（olderBatches 空、旧消息 < 2）一律发 IDLE，靠 finally 覆盖
+            // 已进入压缩生命周期的异常一律发 IDLE；上面的空转早退不会走到这里
             try {
                 emitCompaction("IDLE")
             } finally {

@@ -110,7 +110,7 @@ class KanbanToolsTest {
         val prompt = manager.formatOpenKanbanPrompt("proj-1")
         assertTrue(
             "open item line format '- [类型] #id 标题 | 状态 | 摘要' missing, got: $prompt",
-            prompt.contains("- [需求] #${a.id} 登录改造 | 进行中 | 登录改造摘要")
+            prompt.contains("- [需求] 登录改造(${a.id}) | 进行中 | 登录改造摘要")
         )
         assertTrue("BUG label line missing, got: $prompt", prompt.contains("- [缺陷]"))
         assertTrue("DONE footer missing, got: $prompt", prompt.contains("另有 1 个已完成条目"))

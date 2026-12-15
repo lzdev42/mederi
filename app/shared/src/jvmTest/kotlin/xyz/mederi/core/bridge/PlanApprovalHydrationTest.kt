@@ -70,6 +70,7 @@ class PlanApprovalHydrationTest {
                         is xyz.mederi.ui.aeroui.ArTimelineItem.Message -> listOf(item)
                         is xyz.mederi.ui.aeroui.ArTimelineItem.Tools -> emptyList()
                         is xyz.mederi.ui.aeroui.ArTimelineItem.Process -> flatten(item.items)
+                        is xyz.mederi.ui.aeroui.ArTimelineItem.Artifacts -> emptyList()
                     }
                 }
 

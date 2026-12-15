@@ -1,29 +1,43 @@
 package xyz.mederi
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import mederi.app.shared.generated.resources.Res
+import mederi.app.shared.generated.resources.app_close_confirm_exit
+import mederi.app.shared.generated.resources.app_close_confirm_message
+import mederi.app.shared.generated.resources.app_close_confirm_title
 import mederi.app.shared.generated.resources.app_icon
+import mederi.app.shared.generated.resources.cancel
+import org.jetbrains.compose.resources.stringResource
 import org.jetbrains.compose.resources.painterResource
 import xyz.mederi.browser.DesktopKBrowserRuntime
 import xyz.mederi.core.bridge.MederiAiCore
+import xyz.mederi.core.i18n.AppEnvironment
 import xyz.mederi.mcp.runtime.McpRuntime
 import xyz.mederi.runtime.RuntimeSetupPage
 import xyz.mederi.server.Server
 import xyz.mederi.server.terminal.PtyTerminalHub
+import xyz.mederi.theme.AppTheme
+import xyz.mederi.theme.AppThemeMode
+import xyz.mederi.ui.components.atoms.ConfirmDialog
 import xyz.mederi.ui.appstate.AppState
 import xyz.mederi.ui.host.LocalProjectFileTreeProvider
 import xyz.mederi.ui.host.ProjectFileTreeProviderJvm
@@ -47,6 +61,8 @@ fun main() = application {
 
     // 持有 AppState 引用：退出前 flush 未落盘的偏好写（内部带 2s 兜底超时）
     val appStateHolder = remember { mutableStateOf<AppState?>(null) }
+    // 关闭窗口/退出前的二次确认（窗口关闭按钮与 macOS Command-Q 共用）
+    var showCloseConfirm by remember { mutableStateOf(false) }
 
     // wasm Web UI 产物目录（运行时约定路径，可选）：非空则内嵌 server 同源托管 UI。
     // 优先环境变量 MEDERI_WEBAPP_DIR；否则按常见工作目录探测（项目根 / desktopApp / IDE run）。
@@ -67,7 +83,7 @@ fun main() = application {
             }
     }
 
-    fun requestClose() {
+    fun performClose() {
         // null means detection is still in progress. Only a successful probe unlocks exit.
         if (missingRuntimes.value?.isEmpty() != true) return
         appStateHolder.value?.stopRemoteControl() ?: Server.stop()
@@ -78,6 +94,11 @@ fun main() = application {
         // abort 在飞 turn + drain data.db 写队列（半截正文已由流式取消路径落库）
         (appStateHolder.value?.aiCore as? MederiAiCore)?.shutdown()
         exitApplication()
+    }
+
+    fun requestClose() {
+        if (missingRuntimes.value?.isEmpty() != true) return
+        showCloseConfirm = true
     }
 
     DisposableEffect(Unit) {
@@ -176,6 +197,40 @@ fun main() = application {
                     missingRuntimes.value = remaining
                 }
             }
+
+            if (showCloseConfirm) {
+                ConfirmingExitDialog(
+                    appState = appStateHolder.value,
+                    onConfirm = {
+                        showCloseConfirm = false
+                        performClose()
+                    },
+                    onDismiss = { showCloseConfirm = false },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConfirmingExitDialog(
+    appState: AppState?,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val theme = if (appState != null) appState.theme.collectAsState().value else AppThemeMode.DARK
+    AppTheme(themeMode = theme) {
+        AppEnvironment {
+            ConfirmDialog(
+                title = stringResource(Res.string.app_close_confirm_title),
+                message = stringResource(Res.string.app_close_confirm_message),
+                confirmLabel = stringResource(Res.string.app_close_confirm_exit),
+                cancelLabel = stringResource(Res.string.cancel),
+                onConfirm = onConfirm,
+                onDismiss = onDismiss,
+                danger = true,
+                width = 360.dp,
+            )
         }
     }
 }

@@ -103,6 +103,7 @@ import xyz.mederi.ui.aeroui.data.ArCredentialItem
 import xyz.mederi.ui.aeroui.data.ArCredentialSite
 import xyz.mederi.ui.aeroui.home.ArSessionListPane
 import xyz.mederi.ui.aeroui.theme.ArDimens
+import xyz.mederi.ui.aeroui.theme.advanceDragWidth
 import xyz.mederi.ui.aeroui.theme.quantizeDockWidth
 import xyz.mederi.ui.aeroui.theme.LocalArColors
 import xyz.mederi.ui.aeroui.tools.ArDockFileSidebar
@@ -154,6 +155,8 @@ fun ArWorkspaceScreen(
     plans: List<ArPlanOverviewItem>,
     /** 当前项目级计划（活跃 + 归档，status/version 为 core 原值） */
     projectPlans: List<ProjectPlanItem> = emptyList(),
+    /** 概览「有汇报未读」徽章 → 验收汇报（列表位置 → 模态阅读壳） */
+    onOpenPlanReport: (ProjectPlanItem) -> Unit = {},
     todos: List<ArTodoItem>,
     mcps: List<ArMcpItem>,
     skills: List<ArSkillItem>,
@@ -245,26 +248,42 @@ fun ArWorkspaceScreen(
         // coerceIn 改用 quantizeDockWidth（min>max 时 max 优先）避免退化区间抛异常。
         var requestedLeftFilesWidth by rememberSaveable(currentWorkspace.id) { mutableStateOf<Float?>(null) }
         var resizingLeftFiles by remember { mutableStateOf(false) }
+        // 拖动期原始宽度（未量化）：拖动中只跟指针走，松手才量化提交（每帧量化会吞掉亚步进 delta → 不跟手/飘逸）。
+        var dragLeftFilesWidth by remember { mutableStateOf<Dp?>(null) }
         val leftFilesMax = if (canDockRight) {
             minOf(screenWidth * 0.45f, 560.dp)
         } else {
             minOf(screenWidth * 0.9f, 560.dp)
         }
         val leftFilesMin = minOf(screenWidth, 240.dp)
-        val leftFilesWidth = quantizeDockWidth(
+        val committedLeftFilesWidth = quantizeDockWidth(
             requestedLeftFilesWidth?.dp ?: ArDimens.ProjectPaneWidth,
             0.dp,
             leftFilesMin,
             leftFilesMax,
         )
+        val leftFilesWidth = dragLeftFilesWidth ?: committedLeftFilesWidth
         val resizeLeftFiles: (Dp) -> Unit = { change ->
-            val currentWidth = quantizeDockWidth(
-                requestedLeftFilesWidth?.dp ?: ArDimens.ProjectPaneWidth,
-                0.dp,
-                leftFilesMin,
-                leftFilesMax,
-            )
-            requestedLeftFilesWidth = quantizeDockWidth(currentWidth, change, leftFilesMin, leftFilesMax).value
+            val activeDragWidth = dragLeftFilesWidth
+            if (activeDragWidth != null) {
+                dragLeftFilesWidth = advanceDragWidth(activeDragWidth, change, leftFilesMin, leftFilesMax)
+            } else {
+                requestedLeftFilesWidth = quantizeDockWidth(
+                    committedLeftFilesWidth, change, leftFilesMin, leftFilesMax,
+                ).value
+            }
+        }
+        val onLeftFilesDragState: (Boolean) -> Unit = { isDragging ->
+            if (isDragging) {
+                if (dragLeftFilesWidth == null) dragLeftFilesWidth = committedLeftFilesWidth
+            } else {
+                dragLeftFilesWidth?.let { raw ->
+                    requestedLeftFilesWidth =
+                        quantizeDockWidth(raw, 0.dp, leftFilesMin, leftFilesMax).value
+                }
+                dragLeftFilesWidth = null
+            }
+            resizingLeftFiles = isDragging
         }
         val targetLeftWidth = when {
             showFilesSidebar -> leftFilesWidth
@@ -281,6 +300,7 @@ fun ArWorkspaceScreen(
 
         var requestedToolWidth by rememberSaveable(currentWorkspace.id) { mutableStateOf<Float?>(null) }
         var resizingTool by remember { mutableStateOf(false) }
+        var dragToolWidth by remember { mutableStateOf<Dp?>(null) }
         val toolMaxWidth = if (canDockRight) {
             screenWidth - targetLeftWidth - 360.dp
         } else {
@@ -288,10 +308,28 @@ fun ArWorkspaceScreen(
         }
         val toolMinWidth = minOf(if (canDockRight) 320.dp else 260.dp, toolMaxWidth)
         val defaultToolWidth = if (canDockRight) minOf(screenWidth * 0.39f, 560.dp) else minOf(screenWidth * 0.9f, 560.dp)
-        val toolWidth = (requestedToolWidth?.dp ?: defaultToolWidth).coerceIn(toolMinWidth, toolMaxWidth)
+        val committedToolWidth = (requestedToolWidth?.dp ?: defaultToolWidth).coerceIn(toolMinWidth, toolMaxWidth)
+        val toolWidth = dragToolWidth ?: committedToolWidth
         val resizeTool: (Dp) -> Unit = { change ->
-            val currentWidth = (requestedToolWidth?.dp ?: defaultToolWidth).coerceIn(toolMinWidth, toolMaxWidth)
-            requestedToolWidth = quantizeDockWidth(currentWidth, change, toolMinWidth, toolMaxWidth).value
+            val activeDragWidth = dragToolWidth
+            if (activeDragWidth != null) {
+                dragToolWidth = advanceDragWidth(activeDragWidth, change, toolMinWidth, toolMaxWidth)
+            } else {
+                requestedToolWidth = quantizeDockWidth(
+                    committedToolWidth, change, toolMinWidth, toolMaxWidth,
+                ).value
+            }
+        }
+        val onToolDragState: (Boolean) -> Unit = { isDragging ->
+            if (isDragging) {
+                if (dragToolWidth == null) dragToolWidth = committedToolWidth
+            } else {
+                dragToolWidth?.let { raw ->
+                    requestedToolWidth = quantizeDockWidth(raw, 0.dp, toolMinWidth, toolMaxWidth).value
+                }
+                dragToolWidth = null
+            }
+            resizingTool = isDragging
         }
         val targetRightWidth = when {
             dockedTool != null -> toolWidth
@@ -500,7 +538,7 @@ fun ArWorkspaceScreen(
                                         ArDockResizeHandle(
                                             side = ArDrawerSide.START,
                                             dragging = resizingLeftFiles,
-                                            onDragState = { resizingLeftFiles = it },
+                                            onDragState = onLeftFilesDragState,
                                             onResize = resizeLeftFiles,
                                             modifier = Modifier.align(Alignment.CenterEnd),
                                         )
@@ -518,6 +556,7 @@ fun ArWorkspaceScreen(
                                             onOpenPlanDetail = { plan ->
                                                 onIntent(ArWorkspaceIntent.OpenPlanDetail(currentWorkspace.id, plan.id))
                                             },
+                                            onOpenPlanReport = onOpenPlanReport,
                                             onSelectDoc = { onIntent(ArWorkspaceIntent.OpenDocDetail(it)) },
                                             onSelectSession = { onIntent(ArWorkspaceIntent.SelectSession(it.id)) },
                                             onCollapse = { onIntent(ArWorkspaceIntent.ToggleLeftPane) },
@@ -554,7 +593,7 @@ fun ArWorkspaceScreen(
                         side = ArDrawerSide.END,
                         showHandle = dockedTool != null,
                         dragging = resizingTool,
-                        onDraggingChange = { resizingTool = it },
+                        onDraggingChange = onToolDragState,
                         onResize = resizeTool,
                         borderColor = panelBorderColor,
                         modifier = Modifier.testTag("ar-pane-slot-right"),

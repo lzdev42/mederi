@@ -11,6 +11,8 @@ import kotlinx.serialization.Serializable
  * [updatedAt] 为计划文件最后修改的 epoch 毫秒（活跃与归档计划同源）。
  * [subtasks] 是子任务进度轻投影（index/name/status），status 用 core `SubtaskStatus.name` 原值；
  * [sessionId] 取自计划自身，是会话强关联的真理源（会话被删的计划不再被枚举）。
+ * [reportRead] 是完成汇报是否已被本机/本端读过的只读投影（读表投影，不写回 plan.json）；
+ * 旧 wire 无此键时默认 false。
  */
 @Serializable
 data class ProjectPlanItem(
@@ -22,6 +24,7 @@ data class ProjectPlanItem(
     val updatedAt: Long,
     val subtasks: List<ProjectPlanSubtaskItem>,
     val sessionId: String,
+    val reportRead: Boolean = false,
 )
 
 /** 项目级计划列表里的子任务进度轻投影；不携带验收用例/Spec，避免与签认退役 wire 耦合。 */

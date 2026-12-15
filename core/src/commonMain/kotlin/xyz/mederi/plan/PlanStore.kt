@@ -2,6 +2,8 @@ package xyz.mederi.plan
 
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import xyz.mederi.config.MederiIdentity
 import xyz.mederi.config.MederiPaths
@@ -49,6 +51,9 @@ class PlanStore(
     }
 
     private companion object {
+        /** 项目级汇报已读表：与 plans/、plans-done/、plans-voided/ 同级，不属于任何单个计划。 */
+        const val REPORTS_READ_FILE_NAME = "plans-reports-read.json"
+
         /**
          * 跨实例共享的 plan 写锁：同一进程内即使存在多个 PlanStore 实例，
          * load→copy→save 也不会互相覆盖（parallel 工具调用场景，见 updatePlan）。
@@ -162,6 +167,42 @@ class PlanStore(
     private val plansDir: File get() = File(projectPlansRoot, "plans")
     private val plansDoneDir: File get() = File(projectPlansRoot, "plans-done")
     private val plansVoidedDir: File get() = File(projectPlansRoot, "plans-voided")
+    private val reportsReadFile: File get() = File(projectPlansRoot, REPORTS_READ_FILE_NAME)
+
+    /** 无锁读表，供两个公开方法在 [planWriteLock] 内复用（不依赖可重入 synchronized）。 */
+    private fun readReportsUnlocked(): Set<String> {
+        val file = reportsReadFile
+        if (!file.isFile) return emptySet()
+        return try {
+            json.decodeFromString(ListSerializer(String.serializer()), file.readText()).toSet()
+        } catch (failure: Exception) {
+            // 损坏按空表处理，后续标记会重写（不抛：已读态不是真理源，不能挡住标记操作）。
+            emptySet()
+        }
+    }
+
+    /**
+     * 读取项目级「计划汇报已读」集合（planId 集合）。
+     *
+     * 已读不等于已完成：本表只记「用户/UI 已看过该计划的汇报」，与计划状态无关。
+     * 不改 plan.json/plan.md；归档计划（plans-done/）同样可标记、同样可读。
+     */
+    fun readPlanReports(): Set<String> = synchronized(planWriteLock) {
+        readReportsUnlocked()
+    }
+
+    /**
+     * 幂等标记一条计划汇报已读，返回标记后的完整集合。
+     *
+     * 已读不等于已完成；不改 plan.json/plan.md；归档计划同样可标记（故不复用只认 plans/ 的
+     * updatePlan）。非法 planId 直接 no-op。读取时若表损坏则按空表处理，本次标记会原子重写整表。
+     */
+    fun markPlanReportRead(planId: String): Set<String> = synchronized(planWriteLock) {
+        if (!planId.matches(Regex("[A-Za-z0-9_-]+"))) return@synchronized readReportsUnlocked()
+        val updated = (readReportsUnlocked() + planId).sorted()
+        writePlanFile(reportsReadFile, json.encodeToString(ListSerializer(String.serializer()), updated))
+        updated.toSet()
+    }
 
     /**
      * 计划目录：`plans/{planId}/`。一个计划一个目录，下面挂 plan.json / plan.md /

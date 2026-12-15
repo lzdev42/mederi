@@ -62,17 +62,11 @@ import mederi.app.shared.generated.resources.ar_project_executing_plans_subtasks
 import mederi.app.shared.generated.resources.ar_project_executing_plans_toggle
 import mederi.app.shared.generated.resources.ar_project_open_board
 import mederi.app.shared.generated.resources.ar_project_open_board_desc
-import mederi.app.shared.generated.resources.ar_project_plan_status_approved
-import mederi.app.shared.generated.resources.ar_project_plan_status_completed
-import mederi.app.shared.generated.resources.ar_project_plan_status_in_progress
-import mederi.app.shared.generated.resources.ar_project_plan_status_pending
-import mederi.app.shared.generated.resources.ar_project_plan_status_unknown
-import mederi.app.shared.generated.resources.ar_project_plan_status_voided
+import mederi.app.shared.generated.resources.ar_project_plan_report_unread
 import mederi.app.shared.generated.resources.ar_project_plan_version
 import mederi.app.shared.generated.resources.ar_project_requirements_count
 import mederi.app.shared.generated.resources.ar_project_requirements_overview
 import mederi.app.shared.generated.resources.ar_project_sessions_count
-import mederi.app.shared.generated.resources.plan_version_reapproval
 import org.jetbrains.compose.resources.stringResource
 import xyz.mederi.ui.aeroui.ArDocCategory
 import xyz.mederi.ui.aeroui.ArDocumentItem
@@ -98,10 +92,12 @@ fun ArProjectPane(
     requirements: List<ArRequirementItem>,
     documents: List<ArDocumentItem>,
     sessions: List<ArSessionItem>,
-    /** 当前项目级计划（真 core 全量）；展示层只挑未完结状态，status / version 原样带出 */
+    /** 当前项目级计划（真 core 全量）；隐藏作废与已读的完成计划，其余保留，不展示状态标签 */
     projectPlans: List<ProjectPlanItem> = emptyList(),
     /** 点击计划卡打开只读详情（人话汇报） */
     onOpenPlanDetail: (ProjectPlanItem) -> Unit = {},
+    /** 点击「有汇报未读」徽章直接打开该计划的验收汇报（概览 = 列表位置 → 模态阅读壳） */
+    onOpenPlanReport: (ProjectPlanItem) -> Unit = {},
     onOpenBoard: () -> Unit,
     onSelectDoc: (ArDocumentItem) -> Unit,
     onSelectSession: (ArSessionItem) -> Unit,
@@ -123,9 +119,12 @@ fun ArProjectPane(
     // 活跃会话 = 当前工作区正在运行的会话（sessions 入参即 observeWorkSessions(workspaceId) 的当前工作区工作会话流）
     val activeSessions = remember(sessions) { sessions.filter { it.isRunning } }
 
-    // 终态（COMPLETED）/ 作废（VOIDED）不进项目 todo；未知状态也不冒充执行中
-    val executingPlans = remember(projectPlans) {
-        projectPlans.filter { it.status.uppercase() in setOf("PENDING_APPROVAL", "APPROVED", "IN_PROGRESS") }
+    // 作废不显示；已完成且汇报已读不显示；其余（含未知状态）保留，不冒充状态标签
+    val pendingPlans = remember(projectPlans) {
+        projectPlans.filter { plan ->
+            val status = plan.status.uppercase()
+            status != "VOIDED" && !(status == "COMPLETED" && plan.reportRead)
+        }
     }
 
     val doneCount = requirements.count { it.status == ArRequirementStatus.DONE }
@@ -505,7 +504,7 @@ fun ArProjectPane(
                 }
             }
 
-            // 5. 执行中的计划：项目级 todo（仅未完结状态），状态为 core 原值映射的诚实文案
+            // 5. 执行中的计划：项目级 todo（隐藏作废与已读完成），不显示状态标签
             item(key = "ar_executing_plans_header") {
                 HorizontalDivider(thickness = ArDimens.BorderThin, color = colors.borderSubtle)
                 Spacer(modifier = Modifier.height(4.dp))
@@ -521,7 +520,7 @@ fun ArProjectPane(
                         color = colors.textPrimary
                     )
                     Text(
-                        text = stringResource(Res.string.ar_project_executing_plans_count, executingPlans.size),
+                        text = stringResource(Res.string.ar_project_executing_plans_count, pendingPlans.size),
                         fontSize = 10.sp,
                         color = colors.textMuted
                     )
@@ -529,7 +528,7 @@ fun ArProjectPane(
                 Spacer(modifier = Modifier.height(4.dp))
             }
 
-            if (executingPlans.isEmpty()) {
+            if (pendingPlans.isEmpty()) {
                 item(key = "ar_executing_plans_empty") {
                     Text(
                         text = stringResource(Res.string.ar_project_executing_plans_empty),
@@ -539,7 +538,7 @@ fun ArProjectPane(
                     )
                 }
             } else {
-                items(executingPlans, key = { "${it.id}-${it.version}" }) { plan ->
+                items(pendingPlans, key = { "${it.id}-${it.version}" }) { plan ->
                     val expanded = plan.id in expandedPlanIds
                     Column(
                         modifier = Modifier
@@ -581,8 +580,17 @@ fun ArProjectPane(
                         }
                         Spacer(modifier = Modifier.height(2.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            ArBadge(text = projectPlanStatusText(plan.status, plan.version))
-                            Spacer(modifier = Modifier.width(6.dp))
+                            if (plan.status.uppercase() == "COMPLETED" && !plan.reportRead) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(ArDimens.RadiusSm))
+                                        .clickable { onOpenPlanReport(plan) }
+                                        .testTag("ar-plan-report-unread-${plan.id}"),
+                                ) {
+                                    ArBadge(text = stringResource(Res.string.ar_project_plan_report_unread))
+                                }
+                                Spacer(modifier = Modifier.width(6.dp))
+                            }
                             Text(
                                 text = plan.summary,
                                 fontSize = 9.sp,
@@ -635,17 +643,4 @@ fun ArProjectPane(
             }
         }
     }
-}
-
-/** 数据层保存 core 原状态；这里仅做展示层文案映射，未知状态原样显示，不伪装成执行中。 */
-@Composable
-private fun projectPlanStatusText(status: String, version: Int): String = when (status.uppercase()) {
-    "PENDING", "PENDING_APPROVAL" ->
-        if (version > 1) stringResource(Res.string.plan_version_reapproval, version)
-        else stringResource(Res.string.ar_project_plan_status_pending)
-    "APPROVED", "AUTO_APPROVED" -> stringResource(Res.string.ar_project_plan_status_approved)
-    "IN_PROGRESS" -> stringResource(Res.string.ar_project_plan_status_in_progress)
-    "COMPLETED" -> stringResource(Res.string.ar_project_plan_status_completed)
-    "VOIDED" -> stringResource(Res.string.ar_project_plan_status_voided)
-    else -> status.ifBlank { stringResource(Res.string.ar_project_plan_status_unknown) }
 }

@@ -873,6 +873,12 @@ class ServerAiCore(
         httpGet("/v1/projects/${projectId.encodeURLParameter()}/plans")
     }
 
+    override suspend fun markPlanReportRead(projectId: String, planId: String): Result<Unit> = runCatching {
+        httpCall(
+            "/v1/projects/${projectId.encodeURLParameter()}/plans/${planId.encodeURLParameter()}/report-read"
+        )
+    }
+
     override suspend fun getRequirementPlans(projectId: String, cardId: String): Result<List<ProjectPlanItem>> =
         runCatching {
             httpGet(

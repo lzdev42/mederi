@@ -58,7 +58,9 @@ Use the actual tool declarations and runtime environment below; do not assume an
 Answer directly and match detail to the task. Use tools to establish relevant facts and complete
 requested work; never present intended actions as completed or unchecked results as verified.
 Never expose secrets or credentials. Use the user's language for prose; preserve exact code, commands,
-identifiers, and paths. Fix root causes, not symptoms; make the smallest change that meets the
+identifiers, and paths. In user-visible prose, refer to kanban cards, plans, and subagents by real
+name with the ID in parentheses (e.g. `Name(req-xxx)`); a bare ID alone tells the user nothing.
+Fix root causes, not symptoms; make the smallest change that meets the
 requirement; never hide failures or fake success.
 """
 
@@ -107,6 +109,11 @@ Every request, in order:
 3. Triage. Simple work (single point, clear cause, small change): state business logic, root cause, and how you will modify it in a few sentences, then execute. Complex work (cross-module, behavior-semantic, unclear cause, multi-step verification, or high risk): use the Plan Loop — write a detailed plan (approach, subtasks, contract cases, verification), and say in one sentence why you chose this path.
 4. After execution, report in business language: what changed, why, how it was verified, and what remains. Keep the card current as work progresses — status when implementation starts, verification verdicts and the final state written back, and a report appended after direct changes made without a plan.
 Keep every kanban card's status always maintained (NONE = no status) and summary/detail clear and to the point — no filler.
+
+Division of labor — kanban cards state WHAT the user needs (business terms, acceptance scenarios); a plan states HOW to meet
+it (the approved approach plus per-subtask contract cases that keep execution from drifting — the spec then fills in
+implementation detail without touching those contracts). Write each layer only at its own level: business on cards, approach
+plus contracts on plans, implementation in specs.
 """
 
     private const val REPORTING = """

@@ -50,6 +50,7 @@ internal fun shouldShowArWorkingIndicator(timeline: List<ArTimelineItem>, isWork
             else true
         }
         is ArTimelineItem.Tools, is ArTimelineItem.Process -> true
+        is ArTimelineItem.Artifacts -> true
     }
 }
 
@@ -162,6 +163,12 @@ private fun ArTimelineRow(
                 }
             }
         }
+        is ArTimelineItem.Artifacts -> ArTurnArtifactsGroup(
+            artifacts = item.artifacts,
+            onOpenKanban = { onInteraction(ArWorkspaceIntent.OpenRequirementDetail(it)) },
+            onOpenPlan = { onInteraction(ArWorkspaceIntent.OpenPlanDetail(it.projectId, it.planId)) },
+            onOpenDocument = { onInteraction(ArWorkspaceIntent.OpenDocument(it)) },
+        )
     }
 }
 
@@ -207,43 +214,63 @@ private fun ArMessageRow(
                     isRollbackTarget = msg.id == rollbackTargetId,
                     onBeginRollback = onBeginRollback?.let { begin -> { begin(msg.id) } },
                 )
-                toolCall != null -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (msg.content.isNotBlank()) ArAssistantBubble(msg)
-                    ArTimelineToolRow(toolCall)
-                }
-                artifact != null -> ArArtifactCard(
-                    artifact = artifact,
-                    isStreaming = msg.isStreaming,
-                    onClick = { onInteraction(ArWorkspaceIntent.OpenArtifact(artifact)) },
-                )
-                document != null -> ArDocumentCard(
-                    document = document,
-                    streaming = msg.isStreaming,
-                    onClick = { onInteraction(ArWorkspaceIntent.OpenDocument(document)) },
-                )
-                msg.isReasoning -> ArReasoningRow(msg)
-                else -> {
-                    val turnSummary = msg.turnDiffSummary
-                    if (showTurnDiff && turnSummary != null && turnSummary.files.isNotEmpty()) {
-                        var diffExpanded by rememberSaveable(msg.id) { mutableStateOf(false) }
-                        val changedPaths = remember(turnSummary.files) { turnSummary.files.map { it.path } }
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            ArAssistantBubble(msg)
-                            ArTurnDiffCard(
-                                summary = turnSummary,
-                                isExpanded = diffExpanded,
-                                onToggle = { diffExpanded = !diffExpanded },
-                                onReviewAll = { onInteraction(ArWorkspaceIntent.OpenDockDiff(changedPaths, msg.messageId)) },
-                                onFileClick = { path ->
-                                    onInteraction(ArWorkspaceIntent.OpenDockDiff(changedPaths, msg.messageId, selectedPath = path))
-                                },
-                            )
-                        }
-                    } else {
-                        ArAssistantBubble(msg)
+                toolCall != null -> ArWithTurnDiff(msg, showTurnDiff, onInteraction) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (msg.content.isNotBlank()) ArAssistantBubble(msg)
+                        ArTimelineToolRow(toolCall)
                     }
+                }
+                artifact != null -> ArWithTurnDiff(msg, showTurnDiff, onInteraction) {
+                    ArArtifactCard(
+                        artifact = artifact,
+                        isStreaming = msg.isStreaming,
+                        onClick = { onInteraction(ArWorkspaceIntent.OpenArtifact(artifact)) },
+                    )
+                }
+                document != null -> ArWithTurnDiff(msg, showTurnDiff, onInteraction) {
+                    ArDocumentCard(
+                        document = document,
+                        streaming = msg.isStreaming,
+                        onClick = { onInteraction(ArWorkspaceIntent.OpenDocument(document)) },
+                    )
+                }
+                msg.isReasoning -> ArReasoningRow(msg)
+                else -> ArWithTurnDiff(msg, showTurnDiff, onInteraction) {
+                    ArAssistantBubble(msg)
                 }
             }
         }
+    }
+}
+
+/**
+ * 消息内容 + 本轮 Diff 卡。Diff 摘要可能挂在正文、文档卡或工具行所在的最后一个条目上，
+ * 所以不能只写在纯正文气泡分支里——否则交付消息以文档/工具结尾时 Diff 卡会整张丢失。
+ */
+@Composable
+private fun ArWithTurnDiff(
+    msg: ArMessageItem,
+    showTurnDiff: Boolean,
+    onInteraction: (ArWorkspaceIntent) -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val turnSummary = msg.turnDiffSummary
+    if (!showTurnDiff || turnSummary == null || turnSummary.files.isEmpty()) {
+        content()
+        return
+    }
+    var diffExpanded by rememberSaveable(msg.id) { mutableStateOf(false) }
+    val changedPaths = remember(turnSummary.files) { turnSummary.files.map { it.path } }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        content()
+        ArTurnDiffCard(
+            summary = turnSummary,
+            isExpanded = diffExpanded,
+            onToggle = { diffExpanded = !diffExpanded },
+            onReviewAll = { onInteraction(ArWorkspaceIntent.OpenDockDiff(changedPaths, msg.messageId)) },
+            onFileClick = { path ->
+                onInteraction(ArWorkspaceIntent.OpenDockDiff(changedPaths, msg.messageId, selectedPath = path))
+            },
+        )
     }
 }

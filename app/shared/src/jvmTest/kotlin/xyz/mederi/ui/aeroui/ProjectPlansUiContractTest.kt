@@ -134,9 +134,15 @@ class ProjectPlansUiContractTest {
         }
     }
 
-    /** 项目面板 UI 截图：真 core 读出的计划（修订重批版）直接喂给 ArProjectPane，不注入假数据。 */
+    /**
+     * 项目面板 UI 截图：真 core 读出的计划（修订重批版）直接喂给 ArProjectPane，不注入假数据。
+     *
+     * 2026-12-14 口径变更：项目概览不再渲染「已批准 / 执行中」等状态标签（状态由所在分区与
+     * 「已完成，有汇报未读」徽章表达），故本用例只断言版本号与面板渲染，状态文案断言已移交
+     * `ArPlanReportReadPaneTest`。
+     */
     @Test
-    fun projectPaneRendersPlanVersionAndHonestStatus() = runBlocking {
+    fun projectPaneRendersPlanVersionWithoutStatusLabel() = runBlocking {
         withArRealHost { host ->
             val projectId = host.createProject("PlanPane")
             val conversationId = host.createConversation(projectId)
@@ -180,7 +186,7 @@ class ProjectPlansUiContractTest {
                     }
                     waitForIdle()
                     onNodeWithText("v2").assertIsDisplayed()
-                    onNodeWithText("第 2 版 · 修订后待重新批准").assertIsDisplayed()
+                    onNodeWithText("第 2 版 · 修订后待重新批准").assertDoesNotExist()
                     val screenshot = File("build/reports/arui-project-plans", "project-plans-preview.png")
                         .apply { parentFile?.mkdirs() }
                     ImageIO.write(
