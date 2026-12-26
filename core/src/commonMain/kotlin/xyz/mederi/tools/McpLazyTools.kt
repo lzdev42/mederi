@@ -95,11 +95,13 @@ class McpLazyTools(private val connector: McpConnector?) {
     /** 服务端 isError 原文回喂（带 Error: 前缀供模型识别并自纠），正常结果只留文本内容。 */
     private fun formatResult(result: CallToolResult): String {
         val texts = result.content.filterIsInstance<TextContent>().map { it.text }.filter { it.isNotBlank() }
-        if (result.isError == true) {
-            return "Error: " + texts.joinToString("\n").ifBlank { "MCP server reported a tool error with no text detail." }
+        val formatted = when {
+            result.isError == true ->
+                "Error: " + texts.joinToString("\n").ifBlank { "MCP server reported a tool error with no text detail." }
+            texts.isNotEmpty() -> texts.joinToString("\n")
+            else -> "MCP tool returned no text content (raw result: ${Json.encodeToString(CallToolResult.serializer(), result)})."
         }
-        if (texts.isNotEmpty()) return texts.joinToString("\n")
-        return "MCP tool returned no text content (raw result: ${Json.encodeToString(CallToolResult.serializer(), result)})."
+        return boundedToolResult(formatted)
     }
 
     private fun oneLine(value: String, fallback: String): String =
@@ -108,7 +110,7 @@ class McpLazyTools(private val connector: McpConnector?) {
     class McpCatalogTool(private val lazyTools: McpLazyTools) : SimpleTool<McpCatalogArgs>(
         argsType = typeToken<McpCatalogArgs>(),
         name = ToolName.MCP_CATALOG.value,
-        description = "List one configured MCP server's tools on demand. Returns each tool's name, one-line purpose and its JSON input schema; the connection is opened only on first use and cached for this turn. Use the # MCP Servers section for valid server names. Call this before mcp_call when you need a server's tool names or argument shapes. Never assume tool names or schemas.",
+        description = "List one configured MCP server's tools. Parameter: server (a name from the '# MCP Servers' section). Returns each tool's name, one-line purpose, and its JSON input schema. The server connection is opened on first use and cached for this turn.",
     ) {
         override suspend fun execute(args: McpCatalogArgs): String = lazyTools.catalog(args.server)
     }

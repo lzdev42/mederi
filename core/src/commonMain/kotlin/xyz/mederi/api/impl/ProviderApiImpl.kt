@@ -45,10 +45,24 @@ class ProviderApiImpl(
             responseSanitization = request.responseSanitization,
             modelsDevKey = request.modelsDevKey
         )
+
+        // 内置预设的「覆盖手动设置」初始开关（端点元数据可靠的预设出厂即开；
+        // 经既有 update 通道写入，避免 ProviderManager.create 改签名击碎 18 个测试替身）
+        if (request.metadataOverridesManual) {
+            providerManager.update(
+                id = created.id,
+                name = null,
+                baseUrl = null,
+                reasoningParameter = null,
+                metadataOverridesManual = request.metadataOverridesManual
+            )
+        }
+
         // 创建时同时添加 API Key
         request.apiKeys.forEach { keyReq ->
             providerManager.addKey(created.id, keyReq.name, keyReq.value, keyReq.isDefault)
         }
+
         // 创建时同时添加模型
         request.models.forEach { modelReq ->
             providerManager.addModel(
@@ -88,7 +102,8 @@ class ProviderApiImpl(
             baseUrl = request.baseUrl,
             reasoningParameter = request.reasoningParameter,
             modelsDevKey = request.modelsDevKey,
-            type = request.type?.let(::parseProviderType)
+            type = request.type?.let(::parseProviderType),
+            metadataOverridesManual = request.metadataOverridesManual
         )
     }
 
@@ -168,10 +183,13 @@ class ProviderApiImpl(
         mederiCall { providerManager.deleteModel(providerId, modelId) }
     }
 
-    override suspend fun refreshModels(providerId: String): List<String> = mederiCall {
+    override suspend fun refreshModels(providerId: String, overrideExisting: Boolean): List<String> = mederiCall {
+        // 开关（按供应商持久化的用户意图）与显式参数（单次调用覆盖）任一为真即覆盖：
+        // UI 刷新按钮不带参数，开关是唯一驱动方；wire 调用方可单次强制覆盖。
+        val effectiveOverride = overrideExisting || providerManager.require(providerId).metadataOverridesManual
         val remote = providerManager.fetchRemoteModels(providerId)
 
-        mergeRemoteModels(providerId, remote)
+        mergeRemoteModels(providerId, remote, effectiveOverride)
 
         remote.map { it.providerModelId }
     }
@@ -194,11 +212,17 @@ class ProviderApiImpl(
      * 启动回填已移除；目录元数据进入存量模型的唯一通道 = [autoSetupModels] 显式触发）：
      * - 远端新模型：[ModelMerge.createFetched] 构建后落库（origin=FETCHED，带端点+目录元数据），
      *   默认可见规则 = 补足启用至 [DEFAULT_VISIBLE_MODEL_LIMIT] 个
-     * - 远端仍在的模型：一律跳过（存量元数据只属于用户，或经显式「自动设置」更新）
+     * - 远端仍在的模型：合并判定为 [overrideExisting]（调用方显式参数 OR 供应商开关
+     *   metadataOverridesManual）为 false 一律跳过；true 时对 origin=FETCHED 存量按
+     *   端点 + 目录覆盖元数据（[ModelMerge.mergeFetched] override=true），MANUAL 一律跳过
      * - 远端已不存在的 FETCHED 模型：删除（列表以远端为准，端点下线模型后不再留幽灵模型）
      * - MANUAL 模型：用户手动添加，远端列表不覆盖，永不随刷新删除
      */
-    private suspend fun mergeRemoteModels(providerId: String, remote: List<RemoteModelInfo>) {
+    private suspend fun mergeRemoteModels(
+        providerId: String,
+        remote: List<RemoteModelInfo>,
+        overrideExisting: Boolean = false
+    ) {
         val provider = providerManager.require(providerId)
         val remoteIds = remote.map { it.providerModelId }.toSet()
 
@@ -219,8 +243,14 @@ class ProviderApiImpl(
         var added = 0
         var skippedExisting = 0
         for (info in remote) {
-            if (existingByProviderId.containsKey(info.providerModelId)) {
-                skippedExisting++
+            val existing = existingByProviderId[info.providerModelId]
+            if (existing != null) {
+                if (overrideExisting && existing.origin == ModelOrigin.FETCHED) {
+                    val meta = modelCatalog.getFor(provider.modelsDevKey, provider.baseUrl, info.providerModelId)
+                    providerManager.applyRemoteMetadata(providerId, existing.id, info, meta, override = true)
+                } else {
+                    skippedExisting++
+                }
                 continue
             }
             val meta = modelCatalog.getFor(provider.modelsDevKey, provider.baseUrl, info.providerModelId)

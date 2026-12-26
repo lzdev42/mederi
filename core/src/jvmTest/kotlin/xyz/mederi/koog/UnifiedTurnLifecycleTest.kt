@@ -513,9 +513,9 @@ break"}""")) {
                 fixture.events.single { it.type == EventType.MESSAGE_ERROR }
             }
             val diagnostic = failure.payload.getValue("fullDiagnostic")
-            assertContains(diagnostic, "JSON record: receive / tool arguments")
-            assertContains(diagnostic, "Fields: questions, <unknown field> (incomplete)")
-            assertContains(diagnostic, "JSON syntax location: line 1, column")
+            assertContains(diagnostic, "[FATAL] SERIALIZATION / UNKNOWN")
+            assertContains(diagnostic, "Problem: The response data could not be parsed.")
+            assertContains(diagnostic, "Exception chain (innermost): xyz.mederi.infrastructure.koog.JsonRecordException")
             listOf("secret-inbound-key", "secret-inbound-value", "ask-malformed").forEach { secret ->
                 assertTrue(failure.payload.values.none { secret in it })
             }

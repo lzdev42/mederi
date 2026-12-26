@@ -107,7 +107,7 @@ class FileSystemTools(
     inner class ReadFileTool : SimpleTool<ReadFileArgs>(
         argsType = typeToken<ReadFileArgs>(),
         name = ToolName.READ_FILE.value,
-        description = "Read a local file and return its text content, starting at offset (1-based, default 1) up to max_lines lines. max_lines=0 removes the line limit. Each line is prefixed by its 1-based line number as `<line>: <content>`. The prefix is for reference and is not part of file content; do not copy line-number prefixes into edits. The result reports the returned line range and the next offset when more remain — use that next offset to continue a truncated read."
+        description = "Read a local file and return its text content. Parameters: path (absolute or project-relative), offset (1-based start line, default 1), max_lines (default 2000; 0 = no line limit — the result is still bounded, see Limits). Each returned line is prefixed '<line>: ' — the prefix is not part of the content. The result reports the returned line range and the next offset when more lines remain. Limits: the total result is capped at 65536 chars; when exceeded, a trailing note states how many chars were omitted — re-read with a narrower offset/max_lines. Errors: non-existent file, path outside readable roots, binary content."
     ) {
         override suspend fun execute(args: ReadFileArgs): String {
             require(args.path.isNotBlank()) {
@@ -143,14 +143,15 @@ class FileSystemTools(
             } else ""
 
             val result = header + body + truncatedNote
-            return appendDiscoveredAgents(result, file)
+            // 有界化作用于最终字符串（含续读提示与 AGENTS.md 懒发现追加），max_lines=0 也不会无界回灌。
+            return boundedToolResult(appendDiscoveredAgents(result, file))
         }
     }
 
     inner class WriteFileTool : SimpleTool<WriteFileArgs>(
         argsType = typeToken<WriteFileArgs>(),
         name = ToolName.WRITE_FILE.value,
-        description = "Write content to a file, creating it (and parent directories) if absent. This creates or overwrites the WHOLE file: the content fully replaces any existing content."
+        description = "Write content to a file, creating it (and parent directories) if absent. The content fully replaces any existing file (whole-file overwrite, no append). Returns the absolute written path and byte count. Rejections: same-file concurrent write (another tool call is mid-write — retry after it completes), path outside writable roots (requires approval in NEEDS_APPROVAL mode), protected path."
     ) {
         override suspend fun execute(args: WriteFileArgs): String {
             val (file, grant) = resolveForWrite(args.path, mustExist = false, mustBeFile = true, tool = "write_file")
@@ -176,7 +177,7 @@ class FileSystemTools(
     inner class EditFileTool : SimpleTool<EditFileArgs>(
         argsType = typeToken<EditFileArgs>(),
         name = ToolName.EDIT_FILE.value,
-        description = "Replace original text in an existing file. original must match exactly and must be UNIQUE in the file — multiple matches are rejected, so add surrounding context for ambiguous matches. replace_all=true replaces every occurrence."
+        description = "Replace text in an existing file. original must match the file content; matching falls back from exact to Unicode-normalized to line-level (trailing-whitespace-tolerant) when the previous level finds no match. With replace_all=false, original must match exactly once — multiple matches are rejected; replace_all=true replaces every match. original==replacement is rejected without writing. Line endings (CRLF/LF) of the file are preserved. Returns the count of replacements made, or an error naming the failure (not found / ambiguous / concurrent write)."
     ) {
         override suspend fun execute(args: EditFileArgs): String {
             validate(args.original.isNotEmpty()) { "original must not be empty" }
@@ -331,7 +332,7 @@ class FileSystemTools(
     inner class ListDirectoryTool : SimpleTool<ListDirectoryArgs>(
         argsType = typeToken<ListDirectoryArgs>(),
         name = ToolName.LIST_DIRECTORY.value,
-        description = "List files and subdirectories in a directory, absolute or relative to the project root. An empty path lists the project root."
+        description = "List files and subdirectories of a directory. Parameter: path (absolute or project-relative; empty/blank = project root). Returns one entry per line: '[DIR]  name' or '[FILE] name (size in bytes)'. Errors: non-existent directory, path outside readable roots, 'Directory is empty'."
     ) {
         override suspend fun execute(args: ListDirectoryArgs): String {
             val dirPath = if (args.path.isBlank()) allowedDirectories.first() else args.path

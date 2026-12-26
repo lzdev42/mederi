@@ -4,8 +4,12 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
 import xyz.mederi.domain.model.AgentMode
 import xyz.mederi.domain.model.SubagentRole
+import java.io.File
 
 /**
  * SystemPrompts.build / dynamicSuffix 行为测试：
@@ -17,8 +21,14 @@ class SystemPromptsTest {
     fun turnPromptsDoNotAdvertiseBrowserToolsOrCapabilities() {
         val prompts = AgentMode.entries.map { SystemPrompts.build(it) } +
             listOf(SubagentRole.EXECUTOR, SubagentRole.RESEARCHER).map { SystemPrompts.forSubagent(it) }
+        // RENDERING 的 Display sizing 段是唯一允许的浏览器措辞（仅展示用 action=OPEN，非自动化）。
+        val displaySizingRule = Regex("Display sizing:.*?(?=\\n# |\\z)", RegexOption.DOT_MATCHES_ALL)
         prompts.forEach { prompt ->
-            assertFalse(prompt.contains("browser", ignoreCase = true), "通用角色的提示词不宣传浏览器，能力由实际工具声明提供")
+            val withoutDisplayRule = displaySizingRule.replace(prompt, "")
+            assertFalse(
+                withoutDisplayRule.contains("browser", ignoreCase = true),
+                "通用角色的提示词除内置浏览器展示规则外不宣传浏览器，能力由实际工具声明提供"
+            )
         }
     }
 
@@ -88,6 +98,45 @@ class SystemPromptsTest {
             )
         prompts.forEach { prompt ->
             assertFalse(cjk.containsMatchIn(prompt), "进入模型上下文的提示词不应含中文渲染段名")
+        }
+    }
+
+    /** C1：SHADOW_SNAPSHOT 段挂在主代理与执行器，研究员不挂。 */
+    @Test
+    fun shadowSnapshotMountedOnMainAndExecutorButNotResearcher() {
+        val main = SystemPrompts.build(AgentMode.AUTONOMOUS, false)
+        val executor = SystemPrompts.forSubagent(SubagentRole.EXECUTOR, false)
+        val researcher = SystemPrompts.forSubagent(SubagentRole.RESEARCHER, false)
+
+        listOf("main" to main, "executor" to executor).forEach { (role, prompt) ->
+            assertTrue(prompt.contains("# Shadow Snapshots"), "$role profile must expose the Shadow Snapshots section")
+            assertTrue(prompt.contains("shadow_restore"), "$role profile must mention shadow_restore rollback")
+        }
+        assertFalse(researcher.contains("# Shadow Snapshots"), "researcher profile must not expose Shadow Snapshots")
+        assertFalse(researcher.contains("shadow_restore"), "researcher profile must not mention shadow_restore")
+
+        recordC1("profiles-correct")
+    }
+
+    companion object {
+        private val repo = generateSequence(File(System.getProperty("user.dir")).absoluteFile) { it.parentFile }
+            .first { File(it, "gradlew").exists() }
+        private val observationFile = File(repo, "core/build/shadow-trio-test.json")
+        private val json = Json { prettyPrint = true }
+        private val serializer = MapSerializer(String.serializer(), String.serializer())
+
+        /** 只 put 键 C1，写前读合并，避免覆盖子任务 0/1 已落盘的 A1-A5、B1/B2。 */
+        @Synchronized
+        private fun recordC1(observed: String) {
+            val merged = linkedMapOf<String, String>()
+            if (observationFile.exists()) {
+                runCatching { json.decodeFromString(serializer, observationFile.readText(Charsets.UTF_8)) }
+                    .getOrNull()?.let { merged.putAll(it) }
+            }
+            merged["C1"] = observed
+            val text = json.encodeToString(serializer, merged.toMap())
+            observationFile.apply { parentFile?.mkdirs() }.writeText(text, Charsets.UTF_8)
+            println("SHADOW_TRIO_JSON=$text")
         }
     }
 

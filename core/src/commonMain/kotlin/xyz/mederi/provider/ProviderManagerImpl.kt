@@ -14,8 +14,11 @@ import xyz.mederi.provider.domain.model.ReasoningParameter
 import xyz.mederi.provider.domain.model.RemoteModelInfo
 import xyz.mederi.debug.DebugLog
 import xyz.mederi.http.MederiHttpClientFactory
+import xyz.mederi.http.ProviderHttpException
 import xyz.mederi.store.ApiKeyStore
 import xyz.mederi.store.ProviderStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.util.UUID
@@ -110,6 +113,18 @@ class ProviderManagerImpl(
         modelsDevKey: String?,
         type: ProviderType?
     ): Provider {
+        return update(id, name, baseUrl, reasoningParameter, modelsDevKey, type, metadataOverridesManual = null)
+    }
+
+    override suspend fun update(
+        id: String,
+        name: String?,
+        baseUrl: String?,
+        reasoningParameter: ReasoningParameter?,
+        modelsDevKey: String?,
+        type: ProviderType?,
+        metadataOverridesManual: Boolean?
+    ): Provider {
         val existing = require(id)
         val updatedType = type ?: existing.type
         require(existing.authentication != ProviderAuthentication.CHATGPT_OAUTH || baseUrl == null || baseUrl == existing.baseUrl) {
@@ -129,7 +144,8 @@ class ProviderManagerImpl(
             type = updatedType,
             baseUrl = baseUrl ?: existing.baseUrl,
             reasoningParameter = updatedReasoningParameter,
-            modelsDevKey = modelsDevKey ?: existing.modelsDevKey
+            modelsDevKey = modelsDevKey ?: existing.modelsDevKey,
+            metadataOverridesManual = metadataOverridesManual ?: existing.metadataOverridesManual
         )
         saveProviderInternal(updated)
         return updated
@@ -280,11 +296,21 @@ class ProviderManagerImpl(
         endpoint: RemoteModelInfo?,
         catalog: ModelMetadata?
     ): AIModel {
+        return applyRemoteMetadata(providerId, modelId, endpoint, catalog, override = false)
+    }
+
+    override suspend fun applyRemoteMetadata(
+        providerId: String,
+        modelId: String,
+        endpoint: RemoteModelInfo?,
+        catalog: ModelMetadata?,
+        override: Boolean
+    ): AIModel {
         val provider = providerStore.get(providerId)
             ?: throw NoSuchElementException("Provider not found: $providerId")
         val existing = provider.getModel(modelId)
             ?: throw NoSuchElementException("Model not found: $modelId")
-        val merged = ModelMerge.mergeFetched(existing, endpoint, catalog)
+        val merged = ModelMerge.mergeFetched(existing, endpoint, catalog, override = override)
         // 无变化不落库（回填路径每模型都会调，省一次写放大）
         if (merged == existing) return existing
         saveProviderInternal(provider.copy(models = provider.models.map { if (it.id == modelId) merged else it }))
@@ -377,12 +403,72 @@ class ProviderManagerImpl(
                     )
                 )
                 try {
-                    fetchOpenAIModels(httpClient, modelsPath,
+                    val remote = fetchOpenAIModels(httpClient, modelsPath,
                         provider.authentication == xyz.mederi.provider.domain.model.ProviderAuthentication.CHATGPT_OAUTH)
+                    // Hetzner 按端点 host 识别（自定义供应商指向该端点同样生效），
+                    // 其 /v1/models 存在大小写不一的重复名，合并前按 HF id 精确校验去重
+                    if (HuggingFaceModelFilter.isHetznerEndpoint(provider.baseUrl)) {
+                        filterHetznerModelsByHuggingFace(remote)
+                    } else {
+                        remote
+                    }
                 } finally {
                     httpClient.close()
                 }
             }
+        }
+    }
+
+    /**
+     * Hetzner 专属：/v1/models 返回的模型名存在大小写不一的重复项（HF 仓库 id 才是权威写法）。
+     * 逐模型 GET https://huggingface.co/api/models/<模型名>，仅当 200 且响应 id 与查询名
+     * 逐字符一致（含大小写）才保留。判定与 URL 规则在 [HuggingFaceModelFilter]（纯函数，可独立测试）。
+     *
+     * fail-open：校验请求失败（网络异常/超时/5xx）的模型保留，宁可漏过滤不误杀。
+     */
+    private suspend fun filterHetznerModelsByHuggingFace(models: List<RemoteModelInfo>): List<RemoteModelInfo> {
+        if (models.isEmpty()) return models
+
+        val httpClient = MederiHttpClientFactory.create(
+            clientName = MederiIdentity.PRODUCT_NAME + "-hetzner-hf-verify",
+            baseUrl = HuggingFaceModelFilter.HUGGINGFACE_API_BASE,
+        )
+        try {
+            // 顺序逐个校验（不做并发）：决策放决策层，此处只做网络；
+            // 顺序请求对 HF 公开端点更友好，列表规模（几十个）下耗时可控
+            val decisions = models.map { info ->
+                withContext(Dispatchers.IO) {
+                    if (!HuggingFaceModelFilter.isHuggingFaceRepoId(info.providerModelId)) {
+                        false // 非 HF owner/repo 格式：纯 HF 模型池，直接过滤
+                    } else {
+                        var status: Int? = null
+                        var body: String? = null
+                        try {
+                            body = httpClient.get<String>(
+                                path = HuggingFaceModelFilter.huggingFaceModelsPath(info.providerModelId),
+                                responseType = String::class,
+                            )
+                            status = 200
+                        } catch (e: ProviderHttpException) {
+                            status = e.statusCode
+                        } catch (e: Exception) {
+                            status = null
+                        }
+                        HuggingFaceModelFilter.keepDecision(info.providerModelId, status, body)
+                    }
+                }
+            }
+            val removed = models.filterIndexed { index, _ -> !decisions[index] }
+            if (removed.isNotEmpty()) {
+                DebugLog.event(
+                    "ProviderMgr",
+                    "Hetzner HF verify: filtered ${removed.size}/${models.size} models: " +
+                        removed.joinToString(", ") { it.providerModelId }
+                )
+            }
+            return models.filterIndexed { index, _ -> decisions[index] }
+        } finally {
+            httpClient.close()
         }
     }
 

@@ -9,6 +9,7 @@ import ai.koog.prompt.message.ResponseMetaInfo
 import ai.koog.utils.time.KoogClock
 import xyz.mederi.domain.model.Message as MederiMessage
 import xyz.mederi.domain.model.MessagePart as MederiMessagePart
+import xyz.mederi.domain.model.EMPTY_TOOL_OUTPUT_PLACEHOLDER
 import xyz.mederi.domain.model.MessageRole
 import xyz.mederi.domain.model.MessageStatus
 import kotlin.time.Instant as KoogInstant
@@ -224,7 +225,8 @@ object KoogMessageMapper {
         is MederiMessagePart.ToolResult -> KoogMessagePart.Tool.Result(
             id = part.id,
             tool = part.tool,
-            output = part.output,
+            // 存量历史里的空输出也统一成占位文本（对齐 opencode；部分端点把空 output 当缺参数 400）
+            output = part.output.ifBlank { EMPTY_TOOL_OUTPUT_PLACEHOLDER },
             isError = part.isError
         )
         is MederiMessagePart.DocumentRef ->

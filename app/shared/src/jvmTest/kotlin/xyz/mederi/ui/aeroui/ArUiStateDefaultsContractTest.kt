@@ -76,7 +76,8 @@ class ArUiStateDefaultsContractTest {
             // 概览摘要与展开明细均须显示缺数据占位 "-"（各一个节点）
             onAllNodesWithText("-").assertCountEquals(2)
             onNodeWithText("-1k", substring = true).assertDoesNotExist()
-            onNodeWithText("0%", substring = true).assertDoesNotExist()
+            // 缓存命中率缺数据 → 占位 "-"，不得渲染成 0%（精确匹配，避免命中阈值的 "20%"）
+            onNodeWithText("0%").assertDoesNotExist()
 
             val screenshotDir = File("build/reports/arui-defaults").apply { mkdirs() }
             val screenshot = File(screenshotDir, "overview-bare-defaults.png")

@@ -1,5 +1,6 @@
 package xyz.mederi.project
 
+import xyz.mederi.debug.DebugLog
 import xyz.mederi.domain.model.Project
 import xyz.mederi.store.HistoryStore
 import xyz.mederi.store.ProjectStore
@@ -17,6 +18,7 @@ import java.util.UUID
  * @param sessionStore Session 存储（用于级联删除项目下的 Session）。
  * @param historyStore 对话历史存储（用于级联删除 Session 的历史）。
  * @param settingsStore 配置存储（读软件工作目录 [WORKING_DIRECTORY_KEY]，隐藏助理项目依赖它；null = 不可用助理项目）。
+ * @param shadowRepoService 影子仓服务（删除项目时级联清理 `<shadowRoot>/<projectId>/`；null = 未装配影子仓）。
  */
 class ProjectManagerImpl(
     private val projectStore: ProjectStore,
@@ -25,6 +27,7 @@ class ProjectManagerImpl(
     private val diffStore: xyz.mederi.store.DiffStore? = null,
     private val modelRequestStore: xyz.mederi.store.ModelRequestStore? = null,
     private val settingsStore: SettingsStore? = null,
+    private val shadowRepoService: xyz.mederi.shadow.ShadowRepoService? = null,
 ) : ProjectManager {
 
     override suspend fun list(): List<Project> = projectStore.list()
@@ -63,6 +66,12 @@ class ProjectManagerImpl(
             modelRequestStore?.delete(session.id)
         }
         projectStore.delete(id)
+        // 影子目录只是派生缓存：清理失败只记审计日志，项目行照删，主流程不阻断。
+        try {
+            shadowRepoService?.deleteProjectShadow(id)
+        } catch (t: Throwable) {
+            DebugLog.error("Project", "Shadow cleanup failed for project $id: ${t.message}", t)
+        }
     }
 
     override suspend fun rename(id: String, name: String): Project {

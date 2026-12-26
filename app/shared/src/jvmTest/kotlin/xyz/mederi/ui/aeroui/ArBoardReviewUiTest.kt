@@ -59,6 +59,9 @@ import xyz.mederi.ui.aeroui.theme.ArTheme
 import xyz.mederi.ui.aeroui.theme.ArThemeMode
 import xyz.mederi.ui.aeroui.theme.LocalArColors
 import xyz.mederi.ui.aeroui.viewmodel.ArWorkspaceViewModel
+import mederi.app.shared.generated.resources.Res
+import mederi.app.shared.generated.resources.ar_task_drawer_reject_reason_required
+import org.jetbrains.compose.resources.getString
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -78,6 +81,11 @@ class ArBoardReviewUiTest {
     private companion object {
         const val CARD_ID = "req-kd2"
         const val REJECT_REASON = "验收未达标：登录页仍白屏"
+
+        /** REQUIREMENT 卡走 PRD 五章门禁，夹具须齐备五章（内容与本组用例的验收目标无关）。 */
+        const val PRD_DETAIL =
+            "# 问题定义\n验收流程夹具。\n# 范围边界\n仅看板评审链路。\n# 需求与场景\n评审推进与驳回。\n" +
+                "# 规则模型\n状态流转与原因校验。\n# 验收标准\n抽屉展示与持久化一致。"
         val t0 = 1_700_000_000_000L
         val observations = linkedMapOf<String, String>()
 
@@ -100,10 +108,12 @@ class ArBoardReviewUiTest {
         status: ArRequirementStatus = ArRequirementStatus.DONE,
         review: ArRequirementReview? = null,
         reports: List<ArRequirementReport> = emptyList(),
+        detail: String = PRD_DETAIL,
     ) = ArRequirementItem(
         id = id,
         projectId = "ws",
         title = title,
+        detail = detail,
         status = status,
         review = review,
         reports = reports,
@@ -437,7 +447,7 @@ class ArBoardReviewUiTest {
                     type = "REQUIREMENT",
                     title = "验收流程卡",
                     summary = "",
-                    detail = "",
+                    detail = PRD_DETAIL,
                     status = "DONE",
                 ),
             ).getOrThrow()
@@ -477,7 +487,8 @@ class ArBoardReviewUiTest {
                         reviewDecision = ArReviewDecision.Rejected("   "),
                     ),
                 )
-                until { toasts.any { it == "驳回原因必填" } }
+                val rejectReasonRequired = getString(Res.string.ar_task_drawer_reject_reason_required)
+                until { toasts.any { it == rejectReasonRequired } }
                 assertEquals(
                     "APPROVED",
                     host.core.getRequirementDetail(created.id).getOrThrow().reviewStatus,
@@ -520,7 +531,7 @@ class ArBoardReviewUiTest {
                     type = "REQUIREMENT",
                     title = "串行验收卡",
                     summary = "",
-                    detail = "",
+                    detail = PRD_DETAIL,
                     status = "IN_PROGRESS",
                 ),
             ).getOrThrow()
@@ -574,7 +585,7 @@ class ArBoardReviewUiTest {
                     type = "REQUIREMENT",
                     title = "只验收卡",
                     summary = "",
-                    detail = "",
+                    detail = PRD_DETAIL,
                     status = "DONE",
                 ),
             ).getOrThrow()
@@ -631,7 +642,7 @@ class ArBoardReviewUiTest {
                     type = "REQUIREMENT",
                     title = "冲突验收卡",
                     summary = "",
-                    detail = "",
+                    detail = PRD_DETAIL,
                     status = "IN_PROGRESS",
                 ),
             ).getOrThrow()

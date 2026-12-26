@@ -3,11 +3,16 @@ package xyz.mederi.browser
 import ai.koog.agents.core.tools.SimpleTool
 import ai.koog.agents.core.tools.annotations.LLMDescription
 import ai.koog.serialization.typeToken
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import xyz.mederi.domain.model.AIModel
+import xyz.mederi.domain.model.EventType
+import xyz.mederi.domain.model.MederiEvent
 import xyz.mederi.provider.domain.model.ReasoningLevel
 import xyz.mederi.tools.ToolName
+import java.io.File
+import java.time.Instant
 
 /**
  * 主代理的浏览器任务工具集。
@@ -111,27 +116,20 @@ class RunBrowserTaskTool(
                 "All fields are optional (empty string / null defaults); provide only what the task needs. " +
                 "Invalid recipe JSON is rejected with an error."
 
-        /** 动态生成工具描述：列出当前已注册浏览器 + 选择指引。 */
+        /** 动态生成工具描述：列出当前已注册浏览器（运行时事实）。 */
         fun buildDescription(service: BrowserTaskService): String {
             val available = service.availableBrowsers()
             val default = service.defaultBrowser()
             val browserHint = if (available.isEmpty()) {
-                "暂无已注册浏览器（需先安装并注册浏览器后才能执行浏览器任务）"
+                "No browsers registered (a browser must be installed and registered before browser tasks can run)."
             } else {
-                "Available browsers: ${available.joinToString(", ")} (default: ${default ?: "first registered"})"
+                "Registered browsers: ${available.joinToString(", ")} (default: ${default ?: "first registered"})."
             }
-            return "Asynchronously dispatches a browser automation task to a DEDICATED BROWSER SUB-AGENT (not " +
-                "run by you). The sub-agent navigates, clicks, types, and reports back; the task argument is " +
-                "its instruction. Returns immediately with a taskId — the sub-agent runs in the background and " +
-                "does not block your turn. Query it with browser_task_status(taskId) or stop it with " +
-                "stop_browser_task(taskId). Task details are viewable in the browser panel. " +
-                browserHint + ". IMPORTANT: Always leave 'browser' empty to use the user's default browser " +
-                "preference, unless the user explicitly requested a specific browser engine by name in their prompt. " +
-                "Do not pick a specific browser arbitrarily. " +
-                "IMPORTANT: Give ONLY the goal and desired outcome in 'task'. Do NOT prescribe how — " +
-                "no search engine, no navigation/click sequence, no low-level steps; the sub-agent autonomously " +
-                "plans and executes the entire task itself." +
-                RECIPE_STRUCTURE_HINT
+            return "Asynchronously dispatches a browser automation task to a dedicated browser sub-agent " +
+                "(not executed by the caller); the task argument is its instruction. Returns immediately " +
+                "with {taskId, status:RUNNING, browser} — execution continues in the background. " +
+                "An unregistered browser name falls back to the default browser. " +
+                browserHint + RECIPE_STRUCTURE_HINT
         }
     }
 }
@@ -222,7 +220,9 @@ enum class BrowserTaskAction {
     /** 停止已派发的任务并关闭其浏览器（需要 taskId；不可恢复）。 */
     STOP,
     /** 读取浏览器运行时状态（无参数，只读无副作用）。 */
-    INFO
+    INFO,
+    /** 打开内置浏览器展示指定 URL 给用户（需要 url；与自动化 RUN 语义不同）。 */
+    OPEN
 }
 
 /**
@@ -232,8 +232,10 @@ enum class BrowserTaskAction {
 data class BrowserArgs(
     @LLMDescription("Operation to perform: RUN (dispatch a task to the browser sub-agent), " +
         "STATUS (query a dispatched task), STOP (cancel a dispatched task), INFO (read browser " +
-        "runtime state — no side effects).")
+        "runtime state — no side effects), OPEN (display a URL in the built-in browser — not automation).")
     val action: BrowserTaskAction,
+    @LLMDescription("OPEN: URL to display in the built-in browser — an http/https address, or an absolute local file path (automatically converted to file://).")
+    val url: String = "",
     @LLMDescription("RUN: task instruction for the browser sub-agent (natural language, " +
         "outcome-oriented: which site, what result).")
     val task: String = "",
@@ -245,6 +247,56 @@ data class BrowserArgs(
     val taskId: String = ""
 )
 
+/** OPEN 动作返回体。 */
+@Serializable
+data class OpenBrowserResult(val status: String, val url: String)
+
+/** OPEN 动作委托：校验 URL 并发 BROWSER_OPENED 事件（fire-and-forget）。 */
+class OpenBrowserTool(
+    private val eventBus: MutableSharedFlow<MederiEvent>,
+    private val displaySessionId: String,
+) {
+    suspend fun execute(url: String): String {
+        val trimmed = url.trim()
+        if (trimmed.isBlank()) {
+            return "Error: OPEN requires a url (http/https address or a local file path)."
+        }
+        val resolvedUrl = when {
+            trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true) ->
+                trimmed
+            trimmed.startsWith("file://", ignoreCase = true) -> {
+                val path = trimmed.substringAfter("://")
+                val file = File(path)
+                if (!file.exists() || !file.isFile) return "Error: local file not found: $url"
+                file.canonicalFile.toURI().toString()
+            }
+            SCHEME_PATTERN.containsMatchIn(trimmed) ->
+                return "Error: only http/https URLs and local file paths are allowed: $url"
+            else -> {
+                val file = File(trimmed)
+                if (!file.exists() || !file.isFile) return "Error: local file not found: $url"
+                file.canonicalFile.toURI().toString()
+            }
+        }
+        eventBus.emit(
+            MederiEvent(
+                type = EventType.BROWSER_OPENED,
+                sessionId = displaySessionId,
+                payload = mapOf("url" to resolvedUrl),
+                timestamp = Instant.now().toString()
+            )
+        )
+        return Json.encodeToString(
+            OpenBrowserResult.serializer(),
+            OpenBrowserResult(status = "OPENED", url = resolvedUrl)
+        )
+    }
+
+    companion object {
+        private val SCHEME_PATTERN = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:")
+    }
+}
+
 /**
  * 浏览器任务单一入口工具（2026-09 合并精简，4→1）。
  *
@@ -254,55 +306,92 @@ data class BrowserArgs(
  * BrowserRegistry 抽象，RUN 的 browser 参数选择）与 BrowserBrain（大脑）协同工作——主代理只做编排：下命令、看状态、
  * 关任务、看运行时。无 WAIT：浏览器任务为长耗时操作，主代理不阻塞等待。
  *
- * 仅主代理注册。返回值：RUN → {taskId,status,browser}；STATUS/STOP → 任务状态/停止结果；
- * INFO → 浏览器运行时 JSON。
+ * 主代理与 EXECUTOR 均可注册（EXECUTOR 仅可用 OPEN）。返回值：OPEN → {status:OPENED,url}；
+ * RUN → {taskId,status,browser}；STATUS/STOP → 任务状态/停止结果；INFO → 浏览器运行时 JSON。
  */
 class BrowserTool(
-    private val run: RunBrowserTaskTool,
-    private val status: BrowserTaskStatusTool,
-    private val stop: StopBrowserTaskTool,
-    private val info: BrowserInfoTool,
-    private val service: BrowserTaskService
+    private val open: OpenBrowserTool,
+    private val run: RunBrowserTaskTool? = null,
+    private val status: BrowserTaskStatusTool? = null,
+    private val stop: StopBrowserTaskTool? = null,
+    private val info: BrowserInfoTool? = null,
+    private val service: BrowserTaskService? = null,
+    private val allowTaskActions: Boolean = true
 ) : SimpleTool<BrowserArgs>(
     argsType = typeToken<BrowserArgs>(),
     name = ToolName.BROWSER.value,
-    description = buildDescription(service)
+    description = buildDescription(
+        service = service,
+        allowTaskActions = allowTaskActions,
+        taskActionsAvailable = run != null && status != null && stop != null && info != null
+    )
 ) {
-    override suspend fun execute(args: BrowserArgs): String = when (args.action) {
-        BrowserTaskAction.RUN -> run.execute(RunBrowserTaskArgs(task = args.task, browser = args.browser, recipe = args.recipe))
-        BrowserTaskAction.STATUS ->
-            if (args.taskId.isBlank()) "Error: STATUS requires taskId (from a previous RUN)."
-            else status.execute(BrowserTaskStatusArgs(taskId = args.taskId))
-        BrowserTaskAction.STOP ->
-            if (args.taskId.isBlank()) "Error: STOP requires taskId (from a previous RUN)."
-            else stop.execute(StopBrowserTaskArgs(taskId = args.taskId))
-        BrowserTaskAction.INFO -> info.execute(BrowserInfoArgs())
+    override suspend fun execute(args: BrowserArgs): String {
+        if (args.action == BrowserTaskAction.OPEN) return open.execute(args.url)
+        if (!allowTaskActions) {
+            return "Error: browser task actions (RUN/STATUS/STOP/INFO) are not available to executor subagents; only OPEN is."
+        }
+        val activeRun = run
+        val activeStatus = status
+        val activeStop = stop
+        val activeInfo = info
+        if (activeRun == null || activeStatus == null || activeStop == null || activeInfo == null) {
+            return "Error: browser automation backend is unavailable (no browsers registered); only OPEN works."
+        }
+        return when (args.action) {
+            BrowserTaskAction.OPEN -> open.execute(args.url)
+            BrowserTaskAction.RUN -> activeRun.execute(RunBrowserTaskArgs(task = args.task, browser = args.browser, recipe = args.recipe))
+            BrowserTaskAction.STATUS ->
+                if (args.taskId.isBlank()) "Error: STATUS requires taskId (from a previous RUN)."
+                else activeStatus.execute(BrowserTaskStatusArgs(taskId = args.taskId))
+            BrowserTaskAction.STOP ->
+                if (args.taskId.isBlank()) "Error: STOP requires taskId (from a previous RUN)."
+                else activeStop.execute(StopBrowserTaskArgs(taskId = args.taskId))
+            BrowserTaskAction.INFO -> activeInfo.execute(BrowserInfoArgs())
+        }
     }
 
     companion object {
+        private const val OPEN_DESCRIPTION =
+            "action=OPEN(url): open the built-in browser panel and display the URL to the user — " +
+                "for showing content (web page or local file), NOT automation; returns immediately " +
+                "after the browser opens. "
+
         /** 动态生成工具描述：列出当前已注册浏览器。 */
-        fun buildDescription(service: BrowserTaskService): String {
-            val available = service.availableBrowsers()
-            val default = service.defaultBrowser()
+        fun buildDescription(
+            service: BrowserTaskService? = null,
+            allowTaskActions: Boolean = true,
+            taskActionsAvailable: Boolean = true,
+        ): String {
+            if (!allowTaskActions) {
+                return "Display URLs in the user's built-in browser panel (display only, no automation). " +
+                    OPEN_DESCRIPTION
+            }
+            if (!taskActionsAvailable) {
+                return "Display URLs in the user's built-in browser panel. " +
+                    "Browser automation is unavailable (no browsers registered); only OPEN works. " +
+                    OPEN_DESCRIPTION
+            }
+            val available = service?.availableBrowsers().orEmpty()
+            val default = service?.defaultBrowser()
             val browserHint = if (available.isEmpty()) {
                 "No browsers registered (a browser must be installed and registered before browser tasks can run)."
             } else {
                 "Registered browsers: ${available.joinToString(", ")} (default: ${default ?: "first registered"})."
             }
-            return "Dispatch and manage browser sub-agent tasks for website use, such as retrieving information, " +
-                "filling forms, or completing a user workflow. Do not use RUN for software development testing " +
-                "of a web app, including smoke tests, UI or end-to-end tests, and verifying a code change or bug fix. " +
-                "Use the project's development and testing tools for those tasks. Classify by the task's purpose, " +
-                "regardless of the website's URL or deployment environment. The actual page operation " +
-                "is done by a DEDICATED BROWSER SUB-AGENT — you never operate the page. " +
-                "action=RUN(task[, browser]): dispatch a task, returns a taskId immediately, the sub-agent " +
-                "runs in the background and does not block your turn. " +
-                "action=STATUS(taskId): query a dispatched task (STARTED/RUNNING/COMPLETED/ERROR/STOPPED). " +
-                "action=STOP(taskId): cancel a task and close its browser (cannot resume). " +
-                "action=INFO: read the runtime browser state (per browser: inUse, open tabs, current URLs, " +
-                "started by this session or not). Task details are viewable in the browser panel. " +
-                browserHint + ". IMPORTANT: Always leave 'browser' empty to respect user's default browser setting, " +
-                "unless the user explicitly requested a specific engine by name in their message."
+            return OPEN_DESCRIPTION +
+                "Dispatch and manage browser automation tasks (website navigation, form filling, " +
+                "information retrieval, multi-step web workflows). Page operation is performed by a " +
+                "dedicated browser sub-agent, not by the caller. " +
+                "action=RUN(task[, browser][, recipe]): dispatch a task; returns {taskId, status, browser} " +
+                "immediately, execution continues in the background. recipe is optional BrowserRecipe JSON " +
+                "{\"name\",\"description\",\"operatorContent\",\"judgeRules\",\"drillScript\"} (all fields optional; " +
+                "invalid JSON is rejected with an error). " +
+                "action=STATUS(taskId): returns the task state (STARTED/RUNNING/COMPLETED/ERROR/STOPPED). " +
+                "action=STOP(taskId): cancels the task and closes its browser (cannot resume). " +
+                "action=INFO: returns the runtime browser state JSON (per browser: inUse, open tabs, " +
+                "current URLs, started by this session or not). " +
+                browserHint
         }
     }
 }

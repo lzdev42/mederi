@@ -18,4 +18,14 @@ object OfficialSkillSources {
         OfficialSkillSource("lzdev42", "${MederiIdentity.PRODUCT_NAME}-compose-skill"),
         OfficialSkillSource("lzdev42", "${MederiIdentity.PRODUCT_NAME}-swiftui-skill"),
     )
+
+    /**
+     * CDN 逐文件路径专用的技能仓库（不进 [DEFAULT]，避免 archive 同步路径误扫它）。
+     * 仓库名同样按产品身份唯一真理源派生。
+     */
+    val MEDERI_SKILLS = OfficialSkillSource(
+        "lzdev42",
+        "${MederiIdentity.PRODUCT_NAME}-skills",
+        "main",
+    )
 }

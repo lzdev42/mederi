@@ -27,6 +27,7 @@ import ai.koog.utils.time.KoogClock
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
 import xyz.mederi.config.MederiIdentity
+import xyz.mederi.domain.model.EMPTY_TOOL_OUTPUT_PLACEHOLDER
 
 /**
  * 合并被流式协议切碎的工具调用碎片。
@@ -402,6 +403,24 @@ private suspend fun ai.koog.agents.core.agent.session.AIAgentLLMWriteSession.col
 }
 
 /**
+ * 工具结果输出为空（或全空白）时，统一换成 [EMPTY_TOOL_OUTPUT_PLACEHOLDER] 占位文本
+ * （对齐 opencode：工具结果从不交空串）。
+ *
+ * 根因：bash 等工具正常结束但没有任何输出时返回空字符串，发到 Responses API 就是
+ * `"output": ""`——部分端点（商汤 SenseNova）把它判为「缺少必填参数 input[N].output」直接 400。
+ * 工具结果进入对话的入口就在这里（拼进 prompt + 增量落库），统一在此兜住所有工具。
+ * 只处理「纯文本且为空」的结果：带图片/文件附件的工具结果保持原样。
+ */
+internal fun ReceivedToolResults.withNonEmptyToolOutputs(): ReceivedToolResults =
+    ReceivedToolResults(toolResults.map { result ->
+        val parts = result.parts
+        val blankTextOnly = parts == null ||
+            parts.all { it is MessagePart.Text && it.text.isBlank() }
+        if (result.output.isNotBlank() || !blankTextOnly) result
+        else result.copy(output = EMPTY_TOOL_OUTPUT_PLACEHOLDER, parts = null)
+    })
+
+/**
  * Koog nodeLLMSendToolResults 的可持久化变体：tool results 落库后再请求下一轮 LLM。
  *
  * 背景：turn 中途崩溃（限流耗尽/断流）时 ChatMemory 的 strategy 级 store 不执行，
@@ -418,12 +437,13 @@ private fun nodeLLMSendToolResultsPersistable(
         // 与 beginResponse() 同理：生成稳定 ID，让增量落库版与内存 Prompt 版共用同一 ID，
         // turn 结束 ChatMemory 回写时按 id 过滤跳过，避免靠内容指纹对齐误判重复追加。
         val toolResultId = "msg_${java.util.UUID.randomUUID()}"
-        persister?.persistToolResults(it, id = toolResultId)
+        val results = it.withNonEmptyToolOutputs()
+        persister?.persistToolResults(results, id = toolResultId)
         llm.writeSession {
             appendPrompt {
                 message(
                     Message.User(
-                        parts = it.toolResults.map(ReceivedToolResult::toMessagePart),
+                        parts = results.toolResults.map(ReceivedToolResult::toMessagePart),
                         metaInfo = RequestMetaInfo.create(KoogClock.System),
                         id = toolResultId
                     )

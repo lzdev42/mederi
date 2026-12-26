@@ -1,17 +1,15 @@
 package xyz.mederi.ui.components
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,27 +57,27 @@ internal fun ImageViewerTabContent(
     colors: MederiColors,
     showTitle: Boolean = true,
 ) {
-    var isOriginalScale by remember { mutableStateOf(false) }
+    val zoomState = remember(title, imageUrl) { ZoomableState() }
     Column(modifier = Modifier.fillMaxSize()) {
         ImageReaderToolbar(
             title = title.takeIf { showTitle },
-            isOriginalScale = isOriginalScale,
-            onToggleScale = { isOriginalScale = !isOriginalScale },
+            isOriginalScale = zoomState.scale > 1.01f,
+            onToggleScale = { zoomState.reset() },
             colors = colors,
         )
         Box(
             modifier = Modifier.fillMaxSize().background(colors.surfaceWorkspace).padding(MederiSpacing.LG),
             contentAlignment = Alignment.Center,
         ) {
-            InkImage(
-                model = imageUrl,
-                contentDescription = title,
-                contentScale = if (isOriginalScale) ContentScale.None else ContentScale.Fit,
-                modifier = Modifier.clip(RoundedCornerShape(MederiRadius.Control))
-                    .then(if (isOriginalScale) {
-                        Modifier.verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState())
-                    } else Modifier.fillMaxSize()),
-            )
+            ZoomableMedia(Modifier.fillMaxSize(), state = zoomState) {
+                InkImage(
+                    model = imageUrl,
+                    contentDescription = title,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.clip(RoundedCornerShape(MederiRadius.Control)).fillMaxSize(),
+                    filterQuality = FilterQuality.High,
+                )
+            }
         }
     }
 }

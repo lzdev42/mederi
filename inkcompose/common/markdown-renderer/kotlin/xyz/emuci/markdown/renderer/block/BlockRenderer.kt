@@ -51,6 +51,10 @@ internal fun BlockRenderer(
         VerticalTextBlockRenderer(node, modifier)
         return
     }
+    if (node is HtmlPrototypeBlock) {
+        HtmlPrototypeBlockRenderer(node, modifier)
+        return
+    }
 
     when (node) {
         is Heading -> HeadingRenderer(node, modifier)

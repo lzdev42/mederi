@@ -88,60 +88,6 @@ class ArPlanReportReadPaneTest {
     }
 
     /** 四条计划同屏：已读完成隐藏、未读完成带徽章、批准保留、作废隐藏，且无状态徽章文案。 */
-    @Test
-    fun paneAppliesReportReadFilterAndBadge() {
-        val plans = listOf(
-            plan("comp-read", "comp-read 标题", "COMPLETED", reportRead = true),
-            plan("comp-unread", "comp-unread 标题", "COMPLETED", reportRead = false),
-            plan("approved", "approved 标题", "APPROVED", reportRead = false),
-            plan("voided", "voided 标题", "VOIDED", reportRead = false),
-        )
-        val previous = Locale.getDefault()
-        Locale.setDefault(Locale.SIMPLIFIED_CHINESE)
-        try {
-            runComposeUiTest {
-                setContent {
-                    ArTheme(ArThemeMode.DARK) {
-                        ArProjectPane(
-                            workspace = ArWorkspaceItem(id = "ws", name = "ReportRead", path = "/tmp/report-read-ui"),
-                            currentSessionId = null,
-                            requirements = emptyList(),
-                            documents = emptyList(),
-                            sessions = emptyList(),
-                            projectPlans = plans,
-                            onOpenBoard = {},
-                            onSelectDoc = {},
-                            onSelectSession = {},
-                            onCollapse = {},
-                            modifier = Modifier.size(280.dp, 720.dp).testTag(PANEL_TAG),
-                        )
-                    }
-                }
-                waitForIdle()
-                fun count(exact: String) = onAllNodesWithText(exact).fetchSemanticsNodes().size.toString()
-                record("PANE_HIDES_READ_COMPLETED", count("comp-read 标题"))
-                record("PANE_SHOWS_UNREAD_BADGE", count("已完成，有汇报未读"))
-                record("PANE_NO_APPROVED_LABEL", count("已批准"))
-                record("PANE_NO_IN_PROGRESS_LABEL", count("执行中"))
-                record("PANE_KEEPS_UNFINISHED", count("approved 标题"))
-                record("PANE_HIDES_VOIDED", count("voided 标题"))
-                val shot = runCatching {
-                    val screenshot = File("build/reports/arui-plan-report-read", "pane.png")
-                        .apply { parentFile?.mkdirs() }
-                    ImageIO.write(
-                        onNodeWithTag(PANEL_TAG).captureToImage().toAwtImage(),
-                        "png",
-                        screenshot,
-                    )
-                    if (screenshot.exists()) "1" else "0"
-                }.getOrDefault("0")
-                record("PANE_SHOT", shot)
-            }
-        } finally {
-            Locale.setDefault(previous)
-        }
-    }
-
     /**
      * 真宿主已读语义：打开人话摘要不标记；验收汇报加载成功后才写项目级读表；
      * 汇报读取失败（计划不存在）不标记，失败只进 reader 错误态、不写本地假已读。

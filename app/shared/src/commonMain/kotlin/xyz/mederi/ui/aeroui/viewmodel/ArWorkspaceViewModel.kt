@@ -6,16 +6,20 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -23,9 +27,11 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.scan
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import mederi.app.shared.generated.resources.Res
 import mederi.app.shared.generated.resources.ar_plan_detail_load_failed
 import mederi.app.shared.generated.resources.ar_plan_detail_status_completed
@@ -33,6 +39,8 @@ import mederi.app.shared.generated.resources.ar_plan_detail_status_failed
 import mederi.app.shared.generated.resources.ar_plan_detail_status_in_progress
 import mederi.app.shared.generated.resources.ar_plan_detail_status_pending
 import mederi.app.shared.generated.resources.ar_plan_detail_summary
+import mederi.app.shared.generated.resources.ar_project_center_revision_title
+import mederi.app.shared.generated.resources.ar_task_drawer_plan_message
 import mederi.app.shared.generated.resources.ar_task_drawer_reject_reason_required
 import mederi.app.shared.generated.resources.settings_agents_load_failed
 import mederi.app.shared.generated.resources.settings_agents_save_failed
@@ -49,6 +57,8 @@ import xyz.mederi.core.contract.models.ProviderConfig
 import xyz.mederi.core.contract.models.ReasoningMenu
 import xyz.mederi.core.contract.models.PlanDetail
 import xyz.mederi.core.contract.models.ProjectPlanItem
+import xyz.mederi.core.contract.models.ProjectDocCenterItem
+import xyz.mederi.core.contract.models.ProjectDocCenterDoc
 import xyz.mederi.core.contract.models.SandboxSettings
 import xyz.mederi.core.contract.models.UpdateSubagentGlobalSettingsInput
 import xyz.mederi.currentTimeMillis
@@ -82,6 +92,7 @@ import xyz.mederi.ui.aeroui.interaction.ArQuestionFailureOutcome
 import xyz.mederi.ui.aeroui.interaction.ArQuestionFailureTriage
 import xyz.mederi.ui.aeroui.mvi.ArSessionRun
 import xyz.mederi.ui.aeroui.mvi.ArSessionAgentDialogState
+import xyz.mederi.ui.aeroui.mvi.ArSessionComposerSettings
 import xyz.mederi.ui.aeroui.mvi.ArSessionTimeline
 import xyz.mederi.ui.aeroui.mvi.ArPlanDetailUi
 import xyz.mederi.ui.aeroui.mvi.ArReaderRequest
@@ -97,6 +108,17 @@ import xyz.mederi.ui.aeroui.mvi.resolveArApiKeyName
 import xyz.mederi.ui.aeroui.mvi.resolveArApiKeySelection
 import xyz.mederi.ui.aeroui.mvi.resolveArModelOption
 import xyz.mederi.ui.aeroui.mvi.resolveArReasoningMenus
+import xyz.mederi.ui.aeroui.navigation.ArBoardKey
+import xyz.mederi.ui.aeroui.navigation.ArDiagnosticOverlayKey
+import xyz.mederi.ui.aeroui.navigation.ArDocDrawerOverlayKey
+import xyz.mederi.ui.aeroui.navigation.ArHomeKey
+import xyz.mederi.ui.aeroui.navigation.ArNavKey
+import xyz.mederi.ui.aeroui.navigation.ArOverlayKey
+import xyz.mederi.ui.aeroui.navigation.ArPlanDetailOverlayKey
+import xyz.mederi.ui.aeroui.navigation.ArReaderOverlayKey
+import xyz.mederi.ui.aeroui.navigation.ArRequirementDetailOverlayKey
+import xyz.mederi.ui.aeroui.navigation.ArSettingsOverlayKey
+import xyz.mederi.ui.aeroui.navigation.ArWorkspaceKey
 import xyz.mederi.ui.aeroui.mvi.settledOptimisticIds
 import xyz.mederi.ui.aeroui.projectArConversationTimeline
 import xyz.mederi.ui.aeroui.settings.ArSettingsCommand
@@ -125,6 +147,8 @@ import kotlin.uuid.Uuid
 @OptIn(ExperimentalCoroutinesApi::class)
 class ArWorkspaceViewModel(
     private val repository: ArRepository,
+    /** 发送成功后等待 core run 快照确认的最长时间；超时无条件撤 isSending（测试可注入短超时）。 */
+    private val runConfirmationTimeoutMs: Long = 10_000L,
 ) : ViewModel() {
 
     // 实现中: 项目列表（ArUI Fake 退役，待接真）——空占位不触发 core 调用，待真项目流回填
@@ -146,6 +170,115 @@ class ArWorkspaceViewModel(
 
     private val _localState = MutableStateFlow(initialState)
 
+    /**
+     * Nav3 导航栈单一真理源：主屏平级切换（整栈替换）；批次 2 起覆盖层以 [主屏key, 覆盖层key...]
+     * 形态追加在栈尾，仅承载覆盖层开闭顺序，不参与路由投影。
+     * UiState.activeRoute 只由 navigateToScreen 同步投影（覆盖层开闭不触碰），消费方签名不变。
+     */
+    private val navBackStack = MutableStateFlow<List<ArNavKey>>(listOf(ArHomeKey))
+
+    /** 供 ArNavHost 订阅渲染；NavDisplay 不持有/修改导航状态。 */
+    val arBackStack: StateFlow<List<ArNavKey>> = navBackStack.asStateFlow()
+
+    /** 唯一导航出口：主屏平级切换（幂等，目标已是栈尾则 no-op）。 */
+    private fun navigateToScreen(key: ArNavKey) {
+        if (navBackStack.value.lastOrNull() == key) return
+        navBackStack.value = listOf(key)
+        // 同步投影：与写栈在同一调用帧完成，避免 docCenterItemsFlow 捕获「栈已切、投影未跟上」中间帧。
+        val route = routeFromNavKey(key)
+        _localState.update { local ->
+            if (local.activeRoute == route) local else local.copy(activeRoute = route)
+        }
+    }
+
+    private fun ArScreenRoute.toNavKey(): ArNavKey = when (this) {
+        ArScreenRoute.HOME, ArScreenRoute.WELCOME -> ArHomeKey
+        ArScreenRoute.WORKSPACE -> ArWorkspaceKey
+        ArScreenRoute.BOARD -> ArBoardKey
+    }
+
+    private fun routeFromNavKey(key: ArNavKey): ArScreenRoute = when (key) {
+        ArHomeKey -> ArScreenRoute.HOME
+        ArWorkspaceKey -> ArScreenRoute.WORKSPACE
+        ArBoardKey -> ArScreenRoute.BOARD
+        // 覆盖层不改变路由。投影只在 navigateToScreen 中以主屏 key 调用，此分支仅为 when 穷尽。
+        is ArOverlayKey -> ArScreenRoute.HOME
+    }
+
+    /**
+     * 覆盖层打开：把对应 key 追加到主屏 key 之上（不替换栈底，不改 activeRoute）。
+     *
+     * 关键：绝不在这里投影路由——docCenterItemsFlow 依赖 activeRoute，若被覆盖层污染，
+     * BOARD 开 Reader 后会立刻停止拉文档中心数据。栈尾已是同一 key 时幂等（RetryReader/
+     * 二次点击不重复压栈）。覆盖层字段的真实写入仍在 Reducer 的 Open 分支，此处只动栈。
+     */
+    private fun openOverlay(key: ArOverlayKey) {
+        val stack = navBackStack.value
+        if (stack.lastOrNull() == key) return
+        navBackStack.value = stack + key
+    }
+
+    /**
+     * 覆盖层关闭：弹掉栈尾覆盖层 key，并只清该 key 对应的 UiState 字段（照抄 Reducer 各 Close 分支）。
+     *
+     * 显式 Close Intent 下 Reducer 已先清一次字段，这里再清是幂等的；系统返回没有 Close Intent，
+     * 字段清理完全依赖本出口。非覆盖层栈尾（主屏）时 no-op——主屏平级切换无栈可弹。
+     *
+     * 现状覆盖层字段可并存（ArMainScreen 各 `?.let {}` 独立渲染、Open 分支互不清字段），
+     * 因此栈允许多层 [主屏, reader, planDetail...]，关闭只作用于栈顶，不误清并存的下层覆盖层。
+     */
+    private fun closeOverlay() {
+        val stack = navBackStack.value
+        val tail = stack.lastOrNull() as? ArOverlayKey ?: return
+        navBackStack.value = stack.dropLast(1)
+        _localState.update { local ->
+            when (tail) {
+                ArReaderOverlayKey -> local.copy(reader = null)
+                ArPlanDetailOverlayKey -> local.copy(planDetail = null)
+                ArDocDrawerOverlayKey -> local.copy(activeDocDrawer = null)
+                ArSettingsOverlayKey -> local.copy(
+                    settingsTab = null,
+                    settingsProviderId = null,
+                    settingsSandboxProjectId = null,
+                    settingsSaveFailed = false,
+                )
+                ArDiagnosticOverlayKey -> local.copy(openDiagnostic = null)
+                ArRequirementDetailOverlayKey -> local.copy(
+                    activeRequirementDrawer = null,
+                    activeRequirementDetail = null,
+                    activeRequirementPlansForId = null,
+                    activeRequirementPlans = emptyList(),
+                )
+            }
+        }
+    }
+
+    /** NavDisplay onBack 接线：只有栈顶是覆盖层时才收口，主屏时 no-op（不额外弹主屏栈）。 */
+    fun onSystemBack() = closeOverlay()
+
+    /**
+     * 覆盖层 Open/Close Intent 的栈副作用（VM 分发处，Reducer 保持纯函数）。
+     * OpenPlanDocument / OpenPlanDetailDocument / BoardPaneOpenDoc / RetryReader 都会递归翻译成
+     * OpenReader，故统一在 OpenReader 分支压 reader key，一处覆盖所有阅读入口。
+     */
+    private fun syncOverlayStack(intent: ArWorkspaceIntent) {
+        when (intent) {
+            is ArWorkspaceIntent.OpenReader -> openOverlay(ArReaderOverlayKey)
+            ArWorkspaceIntent.CloseReader -> closeOverlay()
+            is ArWorkspaceIntent.OpenPlanDetail -> openOverlay(ArPlanDetailOverlayKey)
+            ArWorkspaceIntent.ClosePlanDetail -> closeOverlay()
+            is ArWorkspaceIntent.OpenDocDetail -> openOverlay(ArDocDrawerOverlayKey)
+            ArWorkspaceIntent.CloseDocDetail -> closeOverlay()
+            is ArWorkspaceIntent.OpenSettings -> openOverlay(ArSettingsOverlayKey)
+            ArWorkspaceIntent.CloseSettings -> closeOverlay()
+            is ArWorkspaceIntent.ShowConversationDiagnostic -> openOverlay(ArDiagnosticOverlayKey)
+            ArWorkspaceIntent.CloseConversationDiagnostic -> closeOverlay()
+            is ArWorkspaceIntent.OpenRequirementDetail -> openOverlay(ArRequirementDetailOverlayKey)
+            ArWorkspaceIntent.CloseRequirementDetail -> closeOverlay()
+            else -> Unit
+        }
+    }
+
     private val workspaceIdFlow = _localState
         .map { it.currentWorkspace.id }
         .distinctUntilChanged()
@@ -158,7 +291,12 @@ class ArWorkspaceViewModel(
         repository.observeWorkspaces().guardedRead().distinctUntilChanged(),
         workspaceIdFlow.flatMapLatest { repository.observeWorkSessions(it).guardedRead() }.distinctUntilChanged(),
         repository.observeAssistantSessions().guardedRead().distinctUntilChanged(),
-        workspaceIdFlow.flatMapLatest { repository.observeRequirements(it).guardedRead() }.distinctUntilChanged(),
+        // 空 ID 守卫（同 projectPlansFlow 口径）：占位工作区（id="")不发无效请求——
+        // 遥控端冷启动时 REST 会 404 且 guardedRead 无限退避重试，把整个 workspaceSliceFlow
+        // 冻结在 combine 等待中（uiState 停在初始值 → UI 渲染但所有交互失效）
+        workspaceIdFlow.flatMapLatest { id ->
+            if (id.isBlank()) flowOf(emptyList()) else repository.observeRequirements(id).guardedRead()
+        }.distinctUntilChanged(),
         // 实现中: 文档中心（ArUI Fake 退役，待接真）
         workspaceIdFlow.flatMapLatest { flowOf(emptyList<ArDocumentItem>()) }.distinctUntilChanged(),
     ) { workspaces, workSessions, assistantSessions, requirements, documents ->
@@ -266,6 +404,30 @@ class ArWorkspaceViewModel(
             if (id.isBlank()) flowOf(emptyList()) else repository.observeProjectPlans(id).guardedRead()
         }.distinctUntilChanged().onStart { emit(emptyList()) }
 
+    /** 标记已读后触发文档中心重订阅，让未读点即时收敛；extraBufferCapacity 防止快速连点丢刷新信号。 */
+    private val docCenterRefresh = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+    /**
+     * 文档中心流：activeRoute == BOARD（项目中心第四栏）或 WORKSPACE（左栏概览「最近文档」）
+     * 且项目 ID 非空时订阅（切出两页即停止拉取）。空 ID 守卫与 requirements / plans 同口径；
+     * 读取异常统一走 guardedRead（Toast + 退避重订阅）。
+     * docCenterRefresh 任一发射触发同项目重新订阅（标记已读后刷新未读态）。
+     */
+    private val docCenterItemsFlow: Flow<List<ProjectDocCenterItem>> = combine(
+        _localState.map { it.activeRoute }.distinctUntilChanged(),
+        workspaceIdFlow,
+        // 计数化刷新信号：发射即改变 key，避免被下方 distinctUntilChanged 吞掉导致标记已读后不重订阅。
+        docCenterRefresh.onStart { emit(Unit) }.scan(0) { count, _ -> count + 1 },
+    ) { route, id, refreshCount -> Triple(route, id, refreshCount) }
+        .distinctUntilChanged()
+        .flatMapLatest { (route, id, _) ->
+            if ((route != ArScreenRoute.BOARD && route != ArScreenRoute.WORKSPACE) || id.isBlank()) {
+                flowOf(emptyList())
+            } else repository.observeProjectDocCenter(id).guardedRead()
+        }
+        .distinctUntilChanged()
+        .onStart { emit(emptyList()) }
+
     // combine 最多支持 5 路 Flow：五个领域切片先收敛为单一 Bundle 流，跨项目会话流再二段 combine 并入
     // （避免五路 combine 上限），最后与 _localState 双路 combine
     private val slicesFlow = combine(
@@ -282,6 +444,9 @@ class ArWorkspaceViewModel(
         }
         .combine(projectPlansFlow) { bundle, projectPlans ->
             bundle.copy(projectPlans = projectPlans)
+        }
+        .combine(docCenterItemsFlow) { bundle, docCenterItems ->
+            bundle.copy(docCenterItems = docCenterItems)
         }
 
     val uiState: StateFlow<ArWorkspaceUiState> = combine(
@@ -354,6 +519,7 @@ class ArWorkspaceViewModel(
             allWorkSessions = slices.allWorkSessions,
             recentSessions = slices.allWorkSessions.take(3),
             requirements = ws.requirements,
+            docCenterItems = slices.docCenterItems,
             projectPlans = slices.projectPlans,
             // 打开中的需求抽屉与上游 requirements 流保持同源：状态变更即时反映到抽屉
             activeRequirementDrawer = local.activeRequirementDrawer?.let { drawer ->
@@ -557,6 +723,9 @@ class ArWorkspaceViewModel(
             ArWorkspaceReducer.reduce(merged, intent)
         }
 
+        // 1.5) 覆盖层开闭的栈副作用（只动 Nav3 栈与栈顶对应字段；Reducer 上列非路由字段转换原样保留）
+        syncOverlayStack(intent)
+
         // 2) 含 Repository 副作用 / Effect 的 Intent 按领域分发
         when {
             handleConversationIntent(intent, snapshot) -> Unit
@@ -715,6 +884,15 @@ class ArWorkspaceViewModel(
                                 repository.getPlanAcceptanceReport(request.sessionId, request.planId).getOrThrow()
                             is ArReaderRequest.Document ->
                                 repository.readProjectDocument(request.projectId, request.docId).getOrThrow()
+                            is ArReaderRequest.DocCenter -> {
+                                val doc = repository.readProjectDocCenterDoc(request.projectId, request.docId)
+                                    .getOrThrow()
+                                // 已读只写读表：失败上浮 Toast，但不吞正文；成功重订阅刷新未读点。
+                                repository.markProjectDocRead(request.projectId, request.docId)
+                                    .onFailure { emitErrorToast(it) }
+                                docCenterRefresh.tryEmit(Unit)
+                                buildDocCenterMarkdown(doc)
+                            }
                             is ArReaderRequest.Inline -> return@launch
                         }
                     }
@@ -747,6 +925,20 @@ class ArWorkspaceViewModel(
             else -> return false
         }
         return true
+    }
+
+    /** 文档中心正文拼接修订记录（展示层组装；无修订则原样返回正文，不伪造章节）。 */
+    private suspend fun buildDocCenterMarkdown(doc: ProjectDocCenterDoc): String {
+        if (doc.revisions.isEmpty()) return doc.content
+        val heading = getString(Res.string.ar_project_center_revision_title)
+        return buildString {
+            append(doc.content)
+            append("\n\n---\n\n## ").append(heading).append("\n\n")
+            doc.revisions.forEach { revision ->
+                append("### v").append(revision.version).append(" · ").append(revision.author).append('\n')
+                append(revision.note).append("\n\n")
+            }
+        }
     }
 
     /**
@@ -847,6 +1039,9 @@ class ArWorkspaceViewModel(
 
     private fun handleWorkspaceAndSessionIntent(intent: ArWorkspaceIntent, snapshot: ArWorkspaceUiState): Boolean {
         when (intent) {
+            is ArWorkspaceIntent.NavigateTo -> navigateToScreen(intent.route.toNavKey())
+            is ArWorkspaceIntent.CloseBoard -> navigateToScreen(ArWorkspaceKey)
+            is ArWorkspaceIntent.CreateSession -> navigateToScreen(ArHomeKey)
             is ArWorkspaceIntent.SwitchAppMode -> {
                 if (intent.mode == ArAppMode.AGENT && _localState.value.currentSession == null) {
                     val fallback = snapshot.sessions.firstOrNull()
@@ -866,6 +1061,7 @@ class ArWorkspaceViewModel(
                         hydrateFromSession(it.copy(currentSession = session), session, snapshot.currentWorkspace, snapshot.settingsData)
                     }
                 }
+                navigateToScreen(ArWorkspaceKey)
             }
             is ArWorkspaceIntent.SelectWorkspace -> {
                 val target = snapshot.workspaces.find { it.id == intent.workspaceId } ?: return true
@@ -882,12 +1078,12 @@ class ArWorkspaceViewModel(
                         currentModel = target.model,
                         currentReasoning = resolveReasoningForModel(target.model, target.reasoning, snapshot.settingsData.providers),
                         isWorkspaceModalOpen = false,
-                        activeRoute = if (isCurrentlyHome) ArScreenRoute.HOME else ArScreenRoute.WORKSPACE,
                         appMode = ArAppMode.AGENT,
                         pendingAttachments = emptyList(),
                     )
                     if (nextSession != null) hydrateFromSession(base, nextSession, target, snapshot.settingsData) else base
                 }
+                if (!isCurrentlyHome) navigateToScreen(ArWorkspaceKey)
                 // 持久化上次打开项目（fire-and-forget：偏好写失败不阻断切换，见 ArRepository.setLastProjectId KDoc）
                 viewModelScope.launch {
                     runCatching { repository.setLastProjectId(target.id) }
@@ -925,8 +1121,9 @@ class ArWorkspaceViewModel(
                                 val next = snapshot.workspaces.firstOrNull { it.id != intent.workspaceId }
                                 if (next != null) {
                                     _localState.update {
-                                        it.copy(currentWorkspace = next, currentSession = null, activeRoute = ArScreenRoute.HOME)
+                                        it.copy(currentWorkspace = next, currentSession = null)
                                     }
+                                    navigateToScreen(ArHomeKey)
                                 }
                             }
                         }
@@ -954,7 +1151,6 @@ class ArWorkspaceViewModel(
                         currentWorkspace = targetWorkspace,
                         currentSession = session,
                         subagentPanelAgentId = null,
-                        activeRoute = ArScreenRoute.WORKSPACE,
                         appMode = if (isAssistant) ArAppMode.CHAT else ArAppMode.AGENT,
                         pendingAttachments = emptyList(),
                         // 仅联动切工作区时同步目标工作区配置（同 SelectWorkspace 分支）；同工作区选择不动
@@ -975,6 +1171,10 @@ class ArWorkspaceViewModel(
                     )
                     hydrateFromSession(next, session, targetWorkspace, snapshot.settingsData)
                 }
+                navigateToScreen(ArWorkspaceKey)
+                // 未读接真：打开会话即推进 sessions.last_read_at，列表 hasUnread 随之收敛；
+                // 走 Result 上浮（写失败 Toast），不新建 UI 交互。
+                launchWithFailureToast { repository.markSessionRead(intent.sessionId) }
             }
             is ArWorkspaceIntent.RenameSession -> launchWithFailureToast {
                 repository.renameSession(intent.sessionId, intent.title)
@@ -987,11 +1187,11 @@ class ArWorkspaceViewModel(
                                 _localState.update {
                                     it.copy(
                                         currentSession = null,
-                                        activeRoute = ArScreenRoute.HOME,
                                         sessionDrafts = it.sessionDrafts - intent.sessionId,
                                         clearedDrafts = it.clearedDrafts - intent.sessionId,
                                     )
                                 }
+                                navigateToScreen(ArHomeKey)
                             }
                         }
                         .onFailure { emitErrorToast(it) }
@@ -1026,14 +1226,16 @@ class ArWorkspaceViewModel(
                     persistConversationSettings(sessionId, _localState.value.copy(settingsData = snapshot.settingsData))
                 }
             }
+
             is ArWorkspaceIntent.ChangeModel -> {
                 val resolvedLevel = resolveReasoningForModel(intent.model, _localState.value.currentReasoning, snapshot.settingsData.providers)
-                _localState.update { it.copy(currentReasoning = resolvedLevel) }
+                updateResolvedReasoning(snapshot.currentSession?.id, resolvedLevel)
                 val sessionId = snapshot.currentSession?.id ?: return true
                 viewModelScope.launch {
                     persistConversationSettings(sessionId, _localState.value.copy(settingsData = snapshot.settingsData))
                 }
             }
+
             // 合并选择器：模型 + 档位一次应用一次落库。Reducer 已写入两者；
             // 显式档位仍需按目标模型菜单校验（配置变更后可能失效 → 回落默认档），
             // null = 该模型无推理档位 → 空白档位（发送侧解析为关闭，不沿用旧模型档位）。
@@ -1046,8 +1248,9 @@ class ArWorkspaceViewModel(
                     ?: ReasoningMenu.resolve(null, targetMenu)
                     ?: ""
                 if (level != _localState.value.currentReasoning) {
-                    _localState.update { it.copy(currentReasoning = level) }
+                    updateResolvedReasoning(snapshot.currentSession?.id, level)
                 }
+
                 val sessionId = snapshot.currentSession?.id ?: return true
                 viewModelScope.launch {
                     persistConversationSettings(sessionId, _localState.value.copy(settingsData = snapshot.settingsData))
@@ -1062,6 +1265,22 @@ class ArWorkspaceViewModel(
             else -> return false
         }
         return true
+    }
+
+    /**
+     * Reducer 快照后的档位收敛补写：ChangeModel / ChangeModelAndReasoning 在 Reducer 写入快照后
+     * 仍需按目标模型菜单校准档位（配置变更后旧值可能失效），全局 currentReasoning 与本会话
+     * [ArSessionComposerSettings.reasoning] 必须同步更新——否则延迟落库读快照会写进旧模型档位。
+     */
+    private fun updateResolvedReasoning(sessionId: String?, level: String) {
+        _localState.update { local ->
+            val patched = sessionId?.let { sid ->
+                local.sessionComposerSettings[sid]?.let { cur ->
+                    local.sessionComposerSettings + (sid to cur.copy(reasoning = level))
+                }
+            } ?: local.sessionComposerSettings
+            local.copy(currentReasoning = level, sessionComposerSettings = patched)
+        }
     }
 
     private fun handleOverviewIntent(intent: ArWorkspaceIntent, snapshot: ArWorkspaceUiState): Boolean {
@@ -1404,6 +1623,27 @@ class ArWorkspaceViewModel(
 
     private fun handleBoardIntent(intent: ArWorkspaceIntent, snapshot: ArWorkspaceUiState): Boolean {
         when (intent) {
+            is ArWorkspaceIntent.OpenBoard -> {
+                navigateToScreen(ArBoardKey)
+                loadProjectCenterUsage(snapshot.currentWorkspace)
+            }
+            is ArWorkspaceIntent.ProjectCenterRefreshUsage ->
+                if (intent.workspaceId == snapshot.currentWorkspace.id) {
+                    loadProjectCenterUsage(snapshot.currentWorkspace)
+                } else Unit
+            // 文档中心行点击：翻译为统一阅读壳请求，读正文 + 标记已读的副作用在 handleReaderIntent。
+            is ArWorkspaceIntent.BoardPaneOpenDoc -> {
+                processIntent(
+                    ArWorkspaceIntent.OpenReader(
+                        ArReaderRequest.DocCenter(
+                            projectId = snapshot.currentWorkspace.id,
+                            docId = intent.item.docId,
+                            title = intent.item.title,
+                        ),
+                        ArReaderShell.DRAWER,
+                    )
+                )
+            }
             is ArWorkspaceIntent.AddNewRequirement -> launchWithFailureToast {
                 repository.addRequirement(
                     snapshot.currentWorkspace.id,
@@ -1471,6 +1711,19 @@ class ArWorkspaceViewModel(
             }
             is ArWorkspaceIntent.LoadRequirementDetail -> {
                 loadRequirementDetail(intent.requirementId)
+            }
+            is ArWorkspaceIntent.StartRequirementPlanning -> {
+                viewModelScope.launch {
+                    runCatching {
+                        getString(Res.string.ar_task_drawer_plan_message, intent.title, intent.requirementId)
+                    }.onSuccess { message ->
+                        // 关闭详情页覆盖层：会话即将接管视口，留在原地会盖住新建会话（还得手动返回）
+                        _localState.update {
+                            it.copy(activeRequirementDrawer = null)
+                        }
+                        submitNewWorkSessionPrompt(message, snapshot)
+                    }.onFailure { emitErrorToast(it) }
+                }
             }
             is ArWorkspaceIntent.ApproveRequirement -> {
                 viewModelScope.launch {
@@ -1596,10 +1849,10 @@ class ArWorkspaceViewModel(
                             _localState.update {
                                 it.copy(
                                     currentSession = main,
-                                    activeRoute = ArScreenRoute.WORKSPACE,
                                     appMode = ArAppMode.CHAT,
                                 )
                             }
+                            navigateToScreen(ArWorkspaceKey)
                         }
                         .onFailure { emitErrorToast(it) }
                 }
@@ -1653,10 +1906,10 @@ class ArWorkspaceViewModel(
                         _localState.update {
                             it.copy(
                                 currentSession = newSideChat,
-                                activeRoute = ArScreenRoute.WORKSPACE,
                                 appMode = ArAppMode.CHAT,
                             )
                         }
+                        navigateToScreen(ArWorkspaceKey)
                         postOptimisticUserMessage(newSideChat.id, messageId, promptText, pastedTexts, images)
                         sendConversationMessage(
                             newSideChat.id, promptText, snapshot, attachments, pastedTexts, images,
@@ -1666,26 +1919,44 @@ class ArWorkspaceViewModel(
                     .onFailure { emitErrorToast(it) }
             }
         } else {
-            val currentWs = snapshot.currentWorkspace
-            // WORK 传空标题：仓储保留 core 默认标题，首条消息后由 SessionTitleService 自动命名
-            viewModelScope.launch {
-                repository.createSession(currentWs.id, "", ArSessionType.WORK)
-                    .onSuccess { newSession ->
-                        _localState.update {
-                            it.copy(
-                                currentSession = newSession,
-                                activeRoute = ArScreenRoute.WORKSPACE,
-                                appMode = ArAppMode.AGENT,
-                            )
-                        }
-                        postOptimisticUserMessage(newSession.id, messageId, promptText, pastedTexts, images)
-                        sendConversationMessage(
-                            newSession.id, promptText, snapshot, attachments, pastedTexts, images,
-                            messageId = messageId,
+            submitNewWorkSessionPrompt(promptText, snapshot, attachments, pastedTexts, images, messageId)
+        }
+    }
+
+    /**
+     * 新建工作会话并发首条消息：首页 WORK 首发与详情页「制定开发计划」共用。
+     *
+     * 只负责「建会话 → 乐观用户气泡 → 发送 → 切 WORKSPACE」核心段，首页草稿清理 / 附件草稿读取
+     * 仍留在 [submitHomePrompt]；[messageId] 由调用方给定（首页沿用既有稳定 ID），新入口缺省时生成。
+     */
+    @OptIn(ExperimentalUuidApi::class)
+    private fun submitNewWorkSessionPrompt(
+        promptText: String,
+        snapshot: ArWorkspaceUiState,
+        attachments: List<FileAttachment> = emptyList(),
+        pastedTexts: List<PastedTextAttachment> = emptyList(),
+        images: List<ImageAttachment> = emptyList(),
+        messageId: String = "msg_${Uuid.random()}",
+    ) {
+        val currentWs = snapshot.currentWorkspace
+        // WORK 传空标题：仓储保留 core 默认标题，首条消息后由 SessionTitleService 自动命名
+        viewModelScope.launch {
+            repository.createSession(currentWs.id, "", ArSessionType.WORK)
+                .onSuccess { newSession ->
+                    _localState.update {
+                        it.copy(
+                            currentSession = newSession,
+                            appMode = ArAppMode.AGENT,
                         )
                     }
-                    .onFailure { emitErrorToast(it) }
-            }
+                    navigateToScreen(ArWorkspaceKey)
+                    postOptimisticUserMessage(newSession.id, messageId, promptText, pastedTexts, images)
+                    sendConversationMessage(
+                        newSession.id, promptText, snapshot, attachments, pastedTexts, images,
+                        messageId = messageId,
+                    )
+                }
+                .onFailure { emitErrorToast(it) }
         }
     }
 
@@ -1726,6 +1997,41 @@ class ArWorkspaceViewModel(
         }
     }
 
+    /**
+     * 项目中心「项目消耗」：进项目中心页 / 手动刷新共用。Reducer 先置 loading 清 error，
+     * 回包带 workspaceId 防陈旧；失败写 projectCenterUsageError 并经统一 Toast 通道上浮。
+     *
+     * 冷启动时 uiState 的 currentWorkspace 由 workspaces 流投影同步，_localState 仍留占位 ID；
+     * 刷新时把已解析工作区带入 _localState，Reducer 的 workspaceId 防陈旧校验才不会误丢真回包。
+     */
+    private fun loadProjectCenterUsage(workspace: ArWorkspaceItem) {
+        val workspaceId = workspace.id
+        if (workspaceId.isBlank()) return
+        _localState.update {
+            ArWorkspaceReducer.reduce(
+                it.copy(currentWorkspace = workspace),
+                ArWorkspaceIntent.ProjectCenterRefreshUsage(workspaceId),
+            )
+        }
+        viewModelScope.launch {
+            repository.getProjectUsageStatistics(workspaceId)
+                .onSuccess { stats ->
+                    _localState.update {
+                        ArWorkspaceReducer.reduce(it, ArWorkspaceIntent.ProjectUsageLoaded(workspaceId, stats))
+                    }
+                }
+                .onFailure { error ->
+                    _localState.update {
+                        ArWorkspaceReducer.reduce(
+                            it,
+                            ArWorkspaceIntent.ProjectUsageFailed(workspaceId, error.message ?: "操作失败"),
+                        )
+                    }
+                    emitErrorToast(error)
+                }
+        }
+    }
+
     private suspend fun sendConversationMessage(
         conversationId: String,
         text: String,
@@ -1750,33 +2056,64 @@ class ArWorkspaceViewModel(
             }
         }
         val promptInput = buildPromptInput(input, state, attachments, pastedTexts, keptImages, messageId)
-        // ST4 发送在途：置位 isSending（会话流尾「工作中」指示覆盖「已提交、turn 未开始」空窗），
-        // 发送结果返回后清除（turn 级运行态由 core 快照接棒，两者并集驱动指示）
+        // ST4 发送在途：置位 isSending（会话流尾「工作中」指示覆盖「已提交、turn 未开始」空窗）。
+        // sendMessage 返回≠turnStarted 快照到达：成功路径粘住到 core run 快照确认再撤，
+        // 失败 / 异常路径仍立即撤（turn 级运行态由 core 快照接棒，两者并集驱动指示）。
         _localState.update { it.copy(sendingSessionIds = it.sendingSessionIds + conversationId) }
+        var awaitingConfirmation = false
         try {
-            repository.sendMessage(conversationId, promptInput).onFailure { failure ->
-                emitErrorToast(failure)
-                // 首发乐观气泡在发送失败时必须撤下：core 没有接纳这条消息，留着就是假成功
-                // （错误条 + toast 已给出失败反馈，气泡只剩误导）。
-                messageId?.let { failedId ->
-                    _localState.update {
-                        ArWorkspaceReducer.reduce(it, ArWorkspaceIntent.SettleOptimisticUserMessage(conversationId, failedId))
+            repository.sendMessage(conversationId, promptInput)
+                .onSuccess { awaitingConfirmation = true }
+                .onFailure { failure ->
+                    emitErrorToast(failure)
+                    // 首发乐观气泡在发送失败时必须撤下：core 没有接纳这条消息，留着就是假成功
+                    // （错误条 + toast 已给出失败反馈，气泡只剩误导）。
+                    messageId?.let { failedId ->
+                        _localState.update {
+                            ArWorkspaceReducer.reduce(it, ArWorkspaceIntent.SettleOptimisticUserMessage(conversationId, failedId))
+                        }
+                    }
+                    // 直发失败：core 快照无 errorMessage（turn 未启动），本地补一条输入框上方可关错误条
+                    // （与 toast 并存，可经 DismissConversationFeedback 清除；会话重启 / 重发成功自然清零）
+                    _localState.update { cur ->
+                        cur.copy(
+                            localSendFeedbacks = cur.localSendFeedbacks + (
+                                conversationId to ArConversationFeedback(
+                                    id = "local-send-$conversationId",
+                                    summary = failure.message ?: getString(Res.string.ar_error_send_failed),
+                                    diagnostic = failure.stackTraceToString(),
+                                )
+                            ),
+                        )
                     }
                 }
-                // 直发失败：core 快照无 errorMessage（turn 未启动），本地补一条输入框上方可关错误条
-                // （与 toast 并存，可经 DismissConversationFeedback 清除；会话重启 / 重发成功自然清零）
-                _localState.update { cur ->
-                    cur.copy(
-                        localSendFeedbacks = cur.localSendFeedbacks + (
-                            conversationId to ArConversationFeedback(
-                                id = "local-send-$conversationId",
-                                summary = failure.message ?: getString(Res.string.ar_error_send_failed),
-                                diagnostic = failure.stackTraceToString(),
-                            )
-                        ),
-                    )
-                }
+            if (awaitingConfirmation) awaitRunConfirmation(conversationId)
+        } finally {
+            // 成功路径由 awaitRunConfirmation 收尾；失败 / 异常保持现状即时撤下
+            if (!awaitingConfirmation) {
+                _localState.update { it.copy(sendingSessionIds = it.sendingSessionIds - conversationId) }
             }
+        }
+    }
+
+    /**
+     * 发送成功后等 core run 快照接棒撤 isSending：isRunning==true（turnStarted）或 feedback!=null（错误快照）算确认。
+     * 共享流 replay=1，重复订阅开销可接受；会话删除导致流静默完成 / core 异常 / 超时都按未确认收尾，
+     * 保证不会永久卡在「工作中」（确认流异常不另报 Toast：发送结果本身已处理）。
+     */
+    private suspend fun awaitRunConfirmation(conversationId: String) {
+        try {
+            withTimeout(runConfirmationTimeoutMs) {
+                repository.observeConversationRun(conversationId)
+                    .map { it.isRunning || it.feedback != null }
+                    .firstOrNull { it }
+            }
+        } catch (failure: TimeoutCancellationException) {
+            // 10s 兜底：core 无快照也要撤
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: Throwable) {
+            // 观察流异常等同未确认：照常撤下，不冒泡覆盖发送结果
         } finally {
             _localState.update { it.copy(sendingSessionIds = it.sendingSessionIds - conversationId) }
         }
@@ -1814,7 +2151,11 @@ class ArWorkspaceViewModel(
         state: ArWorkspaceUiState,
         draftTextOverride: String? = null,
     ): Result<Unit> {
-        val modelOption = findModelOption(state.currentModel, state.settingsData.providers)
+        // 延迟落库（草稿防抖 / 切会话冲刷）执行时全局 current* 可能已属于别的会话：
+        // 读本会话快照，避免 core 整列覆盖写把别的会话模型 / Key / 档位串写进来。
+        // 快照缺失（如新会话首条消息）才回落全局 current*，维持原行为。
+        val settings = state.sessionComposerSettings[sessionId]
+        val modelOption = findModelOption(settings?.model ?: state.currentModel, state.settingsData.providers)
         val draft = draftTextOverride ?: state.sessionDrafts[sessionId] ?: ""
         return repository.updateConversationSettings(
             sessionId,
@@ -1822,9 +2163,9 @@ class ArWorkspaceViewModel(
                 model = modelOption,
                 // 写侧：下发当前计划审批档位（manual→APPROVAL）。updateConversationSettings 是整列覆盖写，
                 // agent=null 会把会话静默重置为 AUTONOMOUS，故此处与 model/apiKey/thinking/draft 一同落库
-                agent = state.currentPlanApproval.toCoreAgentOption(),
-                apiKeyId = state.currentApiKeyId,
-                thinkingLevel = state.currentReasoning.takeIf { it.isNotBlank() },
+                agent = (settings?.planApproval ?: state.currentPlanApproval).toCoreAgentOption(),
+                apiKeyId = settings?.apiKeyId ?: state.currentApiKeyId,
+                thinkingLevel = (settings?.reasoning ?: state.currentReasoning).takeIf { it.isNotBlank() },
                 draftText = draft,
             ),
         )
@@ -1873,6 +2214,14 @@ class ArWorkspaceViewModel(
             currentPlanApproval = session.planApprovalMode ?: workspace.planApprovalMode,
             sessionDrafts = nextDrafts,
             clearedDrafts = nextClearedDrafts,
+            sessionComposerSettings = local.sessionComposerSettings + (
+                session.id to ArSessionComposerSettings(
+                    model,
+                    reasoning,
+                    keyId,
+                    session.planApprovalMode ?: workspace.planApprovalMode,
+                )
+            ),
         )
     }
 
@@ -2047,6 +2396,7 @@ private data class SlicesBundle(
     val assistant: AssistantSlice,
     val allWorkSessions: List<ArSessionItem> = emptyList(),
     val projectPlans: List<ProjectPlanItem> = emptyList(),
+    val docCenterItems: List<ProjectDocCenterItem> = emptyList(),
 )
 
 private data class AssistantSlice(

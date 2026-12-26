@@ -129,6 +129,10 @@ enum class ToolName(val value: String) {
     @SerialName("kanban_tool")
     KANBAN_TOOL("kanban_tool"),
 
+    // 文档中心写入工具（DocCenterTools）
+    @SerialName("write_document")
+    WRITE_DOCUMENT("write_document"),
+
     @SerialName("set_timer")
     SET_TIMER("set_timer"),
 
@@ -147,6 +151,9 @@ enum class ToolName(val value: String) {
 
     @SerialName("shadow_restore")
     SHADOW_RESTORE("shadow_restore"),
+
+    @SerialName("shadow_reset")
+    SHADOW_RESET("shadow_reset"),
 
     // MCP 懒加载：目录常驻、工具细节与连接按需（McpLazyTools）
     @SerialName("mcp_catalog")

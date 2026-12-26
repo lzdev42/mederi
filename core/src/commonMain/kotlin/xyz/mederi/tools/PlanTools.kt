@@ -5,6 +5,7 @@ import ai.koog.agents.core.tools.annotations.LLMDescription
 import ai.koog.serialization.typeToken
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.serialization.Serializable
+import xyz.mederi.api.exception.MederiValidationException
 import xyz.mederi.domain.model.AgentMode
 import xyz.mederi.domain.model.EventType
 import xyz.mederi.domain.model.MederiEvent
@@ -25,6 +26,7 @@ import xyz.mederi.plan.PlannedChange
 import xyz.mederi.plan.SpecChange
 import xyz.mederi.plan.Subtask
 import xyz.mederi.plan.SubtaskStatus
+import xyz.mederi.store.SessionStore
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -96,55 +98,11 @@ internal val WRITE_PLAN_ARGS_STRUCTURE: String = """
 }
 """.trimIndent()
 
-/** Judgment-level spec-writing guide migrated from the former system-prompt guide into generate_spec. */
-private val SPEC_WRITING_GUIDE = """
-# Spec Writing Guide — software Plan Loop only
-
-The executor receives the stored spec, not the parent's conversation or AGENTS.md. The spec encodes
-the decisions and context the main agent established during analysis — it is NOT a second investigation
-pass. Avoid re-reading code to write the spec; reference what analysis already found. Give the executor
-as much useful context as you already have from investigation.
-
-## What the spec contains
-
-- **Core problem / root cause**: what's wrong or what's needed, and why. The executor fixes the cause,
-  not a symptom.
-- **Decided approach**: the implementation logic the main agent has already chosen. The executor follows
-  it — do not re-decide what's already decided.
-- **Requirement architecture**: which components this change touches, how data/control flows through them.
-  Enough for the executor to navigate — not a line-level blueprint. Reference the files and code regions
-  analysis already identified.
-- **Key decisions and constraints**: non-obvious choices the main agent made (cross-component trade-offs,
-  project rules relevant to this task, traps to avoid). Encode a decision if it requires system-level
-  understanding the executor lacks, or if getting it wrong causes expensive rework. Leave local,
-  verifiable details to the executor.
-- **Contract cases**: behavior-level assertions pinned by the parent at plan time. The spec lists
-  their contract case IDs (the parent runs verification via verify_subtask), not the executor.
-  The executor never authors or edits its own acceptance checks; if the task legitimately
-  requires changing test or check files, say so explicitly in the spec — any undeclared such
-  change fails acceptance.
-
-## What the spec does NOT contain
-
-- Exact signatures, line-level changes, imports, syntax — the executor reads files and writes code.
-- A re-verification of every path/signature — analysis already established the facts; the spec references
-  them, it does not re-derive them. If a fact is uncertain, mark it; the executor verifies against actual
-  code and reports SPEC_FEEDBACK(vs-reality) if it contradicts.
-- The executor's implementation details — those are the executor's job. The spec defines the approach and
-  constraints; the executor fills in the mechanical realization.
-
-## Build checks and boundaries
-
-Supply the applicable build/compile command and working directory. If compilation is inapplicable, state
-why and specify an appropriate non-test check. Plan test verification belongs to the parent via
-verify_subtask; the executor runs the build check but does NOT run tests.
-The executor may run the subtask checkCommand as a self-check to iterate before reporting; the
-parent's own run remains the sole authority.
-
-Resolve material choices before delegation; do not leave business semantics as "handle reasonably".
-Replacing an existing spec requires reason and preserves the prior version. This guide does not apply
-to ad-hoc non-software assignments.
-""".trimIndent()
+/**
+ * SPEC_WRITING_GUIDE 已随工具描述 API 文档化（2026-12-18 用户拍板：工具描述只写契约，
+ * 不教用法）整体退役——spec 撰写方法论归系统提示词层。生成/修正 spec 的行为契约见
+ * GenerateSpecTool description。
+ */
 
 class PlanTools(
     private val sessionId: String,
@@ -163,6 +121,12 @@ class PlanTools(
      * 没有看板能力的装配不得静默接受绑定。
      */
     private val cardExists: suspend (String) -> Boolean = { false },
+    /**
+     * 会话已激活 skill 的读取入口（生产由 ToolFactory 注入真 SessionStore，读
+     * [xyz.mederi.domain.model.Session.activeSkills]；load_skill 也写同一处，故激活后重试即时生效）。
+     * null = 本装配没有会话级 skill 激活概念（纯内存/直调单测），无门禁对象可查。
+     */
+    private val sessionStore: SessionStore? = null,
 ) {
 
     @Serializable
@@ -284,17 +248,16 @@ class PlanTools(
         @LLMDescription("Language and toolchain with version, e.g. 'Go 1.22', 'Kotlin 2.1 + Gradle 8.10'.")
         val languageStack: String = "",
         @LLMDescription(
-            "Optional. Business logic: where the requirement enters (UI/API/command — which " +
-                "function/call chain receives it), how behavior changes (before vs after), where new " +
-                "logic hooks into the call chain. If included, also weave the key business logic into " +
-                "the approach field so the user sees it at a glance."
+            "Optional. Business logic in user-readable terms, no code identifiers: for each key node — " +
+                "trigger condition, processing rule (inputs, format, order), failure semantics (what " +
+                "counts as failure, retry or not, where the error goes), and result destination."
         )
         val businessLogic: String = "",
         @LLMDescription("Optional. Background context; omit when the task has no distinct background. Empty fields are not rendered in plan.md.")
         val background: String = "",
         @LLMDescription("Optional. What is wrong or what is needed; omit when redundant with the Goal narrative.")
         val problemAnalysis: String = "",
-        @LLMDescription("Required. Approach: how you will fix/implement it, including the business logic (rules, data flow, key algorithms). Not line-level implementation — the 'how it works' level.")
+        @LLMDescription("Required. How the change works, at the level a reviewer can validate: what happens, under which conditions, and in which order. Technical identifiers belong in subtasks, not here.")
         val approach: String = "",
         @LLMDescription("Optional. What will be different after; omit when folded into the Goal.")
         val expectedOutcome: String = "",
@@ -401,29 +364,52 @@ class PlanTools(
         appendix = st.appendix
     )
 
+    /**
+     * 计划类工具 skill 门禁：写操作前检查本会话是否已激活对应 skill（不是本地是否安装）。
+     * 未激活抛 [MederiValidationException]，调用栈在落库前终止——计划/spec 零副作用。
+     */
+    private suspend fun requirePlanSkill(skill: String) {
+        val store = sessionStore ?: return
+        val activeSkills = store.get(sessionId)?.activeSkills.orEmpty()
+        if (skill !in activeSkills) {
+            throw MederiValidationException(
+                "计划类工具需先加载对应技能：$skill。请先 load_skill(\"$skill\") 加载后重新提交本次调用。"
+            )
+        }
+    }
+
     inner class WritePlanTool : SimpleTool<WritePlanArgs>(
         argsType = typeToken<WritePlanArgs>(),
         name = ToolName.WRITE_PLAN.value,
-        description = "Software-development workflow only; not for browser, research, office, or document tasks, " +
-            "even when temporary scripts are used. Resolve substantive decisions via ask_user first; " +
-            "leave openQuestions empty. Record only an agreed solution: a flowing goal, a concrete approach " +
-            "(behavior, data flow, call chain, or algorithm), independently verifiable subtasks, and linked " +
-            "contract cases (input -> observation point -> expected result). No unresolved defaults and no " +
-            "PRD or User Review Required sections. Each subtask carries a cases array and a checkCommand; " +
-            "cases use expectedExact, or expectedMin/expectedMax, and the plan has a baselines array. " +
-            "Without planId: " +
-            "submits the complete plan as a NEW plan (a fresh id; existing plans are never touched — " +
-            "to revise the session's active plan you must pass its planId explicitly). With planId: revises the existing plan in place — only provide fields " +
-            "you want to change, blank/empty fields keep their existing values. Every revision requires a " +
-            "one-line revisionSummary (what changed), increments version, and returns to PENDING_APPROVAL " +
-            "for re-approval. Approval mode waits for the user; AUTONOMOUS auto-approves. Execution-status-only " +
-            "writes neither increment the version nor create a revision file. " +
-            "Approved plans are tamper-proof: never edit projects/<projectId>/plans/<planId>/plan.json directly " +
-            "via bash or scripts — only write_plan updates plan files. " +
-            "When a plan is created for a kanban card, pass " +
-            "kanbanCardId (the card must exist); omit it only for plans not tied to a card."
+        description = "Create a new plan, or revise an existing plan in place. " +
+            "Without planId: creates a new plan (fresh id; existing plans are never touched). " +
+            "With planId: updates that plan — only provided fields change; blank/empty/null fields keep " +
+            "their existing values. Revision requires a one-line revisionSummary, increments the plan " +
+            "version, and returns the plan to PENDING_APPROVAL.\n" +
+            "Approval semantics: in APPROVAL mode the call suspends until the user approves or rejects; " +
+            "in AUTONOMOUS mode it is approved immediately.\n" +
+            "Validation on create (all errors returned at once): required fields title/approach/" +
+            "languageStack/changes/keyDecisions; every subtask needs name, targetFiles, >=1 contract " +
+            "case, and a checkCommand (single ASCII command, no CJK); case ids unique; dependsOn " +
+            "indices in range; GREENFIELD plans must make the first subtask project bootstrap.\n" +
+            "Contract case format: each case has id, kind (DERIVED|BASELINE|CLARIFIED), input, " +
+            "observationSource, detects, and exactly one expected shape — expectedExact (string, " +
+            "machine-compared by strict equality) or expectedMin/expectedMax (numbers, closed interval; " +
+            "either bound alone = one-sided). Content-free literals (PASS, ALL PASS, BUILD SUCCESSFUL, " +
+            "CHECK_PASS, BEHAVIOR_CHECK_PASS) are rejected as expected values. kind=BASELINE requires " +
+            "baselineId referencing the plan-level baselines array. checkCommand must print exactly one " +
+            "JSON object on stdout mapping case ids to observed scalars — it is executed unconditionally " +
+            "by verify_subtask at verification time.\n" +
+            "Errors: 'kanban card not found' (kanbanCardId does not exist), 'Cannot revise plan' " +
+            "(plan is in terminal status), missing revisionSummary on update, validation failure " +
+            "listing every violated item.\n" +
+            "Returns: approval flow text (PENDING_APPROVAL) or the plan id with execution guidance " +
+            "(auto-approved). Plan files live at projects/<projectId>/plans/<planId>/ — writable only " +
+            "through this tool, never by direct file writes.\n" +
+            "Full argument structure example: see the WRITE_PLAN_ARGS_STRUCTURE constant in the source."
     ) {
         override suspend fun execute(args: WritePlanArgs): String {
+            requirePlanSkill("plan-writing")
             // 绑定卡片必须真实存在；缺看板能力时默认校验恒 false，绝不静默接受假绑定。
             val cardId = args.kanbanCardId?.trim()?.takeIf { it.isNotEmpty() }
             if (cardId != null && !cardExists(cardId)) {
@@ -637,11 +623,17 @@ class PlanTools(
     inner class ConvergePlanTool : SimpleTool<ConvergePlanArgs>(
         argsType = typeToken<ConvergePlanArgs>(),
         name = ToolName.CONVERGE_PLAN.value,
-        description = "When verify_subtask reports PARTIAL or FAIL, append remediation subtasks to the plan. " +
-            "Append-only: never rewrites or renumbers existing subtasks. " +
-            "Requires revisionSummary; the revision increments the plan version and returns it to PENDING_APPROVAL."
+        description = "Append remediation subtasks to an existing plan (this session's, non-terminal). " +
+            "Append-only: existing subtasks keep their indices; new ones are added at the end. " +
+            "Parameters: planId, remediationSubtasks (>=1, same shape as write_plan subtasks incl. " +
+            "cases + checkCommand), revisionSummary (required, one line). " +
+            "The revision increments the plan version; in APPROVAL mode the plan returns to " +
+            "PENDING_APPROVAL for re-approval, in AUTONOMOUS mode it is approved immediately. " +
+            "Returns the appended subtask index range. Errors: plan not found, wrong session, " +
+            "terminal status, empty remediationSubtasks, blank revisionSummary."
     ) {
         override suspend fun execute(args: ConvergePlanArgs): String {
+            requirePlanSkill("plan-writing")
             val plan = planStore.load(args.planId)
                 ?: return "Error: Plan not found: ${args.planId}"
             // converge 对新旧格式计划均开放（2026-12-09 用户方向：计划可修改，补救回路是设计内路径；
@@ -731,21 +723,22 @@ class PlanTools(
     inner class GenerateSpecTool : SimpleTool<GenerateSpecArgs>(
         argsType = typeToken<GenerateSpecArgs>(),
         name = ToolName.GENERATE_SPEC.value,
-        description = "Generate the implementation spec for ONE subtask of an APPROVED plan; the executor " +
-            "reads files and fills in signatures and syntax. Call it before executing the subtask, directly " +
-            "or via an optional subagent — and re-call it (with reason=) to CORRECT the spec whenever verification shows " +
-            "the spec itself is wrong. Corrections are append-only: the full old spec text is preserved " +
-            "in the audit trail (specChanges). The spec is stored per (planId, subtaskIndex); " +
-            "make the spec reference this subtask's contract case IDs and the same test class as its " +
-            "checkCommand — misaligned specs (e.g. a spec written for a different subtaskIndex) are rejected. " +
-            "Corrections return the prior revision log (why each earlier revision happened) — read it before " +
-            "deciding, and never revert an earlier correction without stating why in reason=. " +
-            "subagent(SPAWN) will execute exactly this spec. The executor does NOT guess — the spec is " +
-            "its sole source of implementation requirements. Include an applicable build/compile check, " +
-            "or explain why compilation is inapplicable and specify a non-test check. " +
-            "Do NOT include test-running steps; you test via verify_subtask.\n\n" + SPEC_WRITING_GUIDE
+        description = "Store the implementation spec for ONE subtask of an APPROVED (or IN_PROGRESS) plan. " +
+            "Parameters: planId (required), subtaskIndex (0-based, must be in range and not COMPLETED), " +
+            "spec (required, non-empty), reason (required only when overwriting an existing spec).\n" +
+            "Alignment gate enforced on write: the spec must reference this subtask's contract case ids, " +
+            "and every test class named in its checkCommand (--tests '<class>') must appear verbatim in " +
+            "the spec. Misaligned specs are rejected with an error.\n" +
+            "Overwriting an existing spec requires reason; the full old spec text is preserved in the " +
+            "append-only audit trail (specChanges), and the previous revision log (each past reason) is " +
+            "returned with the result.\n" +
+            "Returns: 'Spec saved for Subtask <index> (<name>)' plus the revision log when correcting.\n" +
+            "Errors: plan not found / wrong status, subtask index out of range, subtask COMPLETED " +
+            "(use converge_plan), empty spec, missing reason on correction, alignment-gate rejection.\n" +
+            "The stored spec is the sole input subagent(SPAWN, planId, subtaskIndex) executes."
     ) {
         override suspend fun execute(args: GenerateSpecArgs): String {
+            requirePlanSkill("spec-writing")
             val plan = planStore.load(args.planId)
                 ?: return "Error: Plan not found: ${args.planId}"
             if (plan.sessionId != sessionId || (plan.status != PlanStatus.APPROVED && plan.status != PlanStatus.IN_PROGRESS))

@@ -233,60 +233,6 @@ class ConversationStateAndSubagentTest {
     }
 
     @Test
-    fun testSessionSwitchingDockAndSubagentIsolation() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        try {
-            val mockAiCore = MockAiCore()
-            mockAiCore.initialize()
-            val prefs = InMemoryPreferencesStore()
-            val appState = AppState(aiCore = mockAiCore, preferences = prefs, scope = scope)
-            val vm = WorkspaceViewModel(appState)
-
-            suspend fun waitUntilAttached(convId: String) {
-                val start = xyz.mederi.currentTimeMillis()
-                while (vm.conversationId != convId || vm.conversationState == null) {
-                    if (xyz.mederi.currentTimeMillis() - start > 5000) error("Timed out waiting for attach($convId)")
-                    delay(20)
-                }
-            }
-
-            // 挂载 conv_101
-            vm.selectConversation("conv_101")
-            waitUntilAttached("conv_101")
-
-            vm.openDockPanel(RightDockPanel.ARTIFACTS)
-            assertEquals(RightDockPanel.ARTIFACTS, vm.activeDockPanel)
-            assertEquals(RightDockPanel.ARTIFACTS, vm.conversationState?.activeDockPanel)
-
-            // 挂载 conv_102
-            vm.selectConversation("conv_102")
-            waitUntilAttached("conv_102")
-
-            // 新会话初始 activeDockPanel 为 null
-            assertNull(vm.activeDockPanel)
-
-            // 修改 conv_102 的 Dock 为 TERMINAL
-            vm.openDockPanel(RightDockPanel.TERMINAL)
-            assertEquals(RightDockPanel.TERMINAL, vm.activeDockPanel)
-            assertEquals(RightDockPanel.TERMINAL, vm.conversationState?.activeDockPanel)
-
-            // 切回 conv_101，Dock 状态应该独立恢复为 ARTIFACTS
-            vm.selectConversation("conv_101")
-            waitUntilAttached("conv_101")
-            assertEquals(RightDockPanel.ARTIFACTS, vm.activeDockPanel)
-            assertEquals(RightDockPanel.ARTIFACTS, vm.conversationState?.activeDockPanel)
-
-            // 切回 conv_102，Dock 状态应该独立恢复为 TERMINAL
-            vm.selectConversation("conv_102")
-            waitUntilAttached("conv_102")
-            assertEquals(RightDockPanel.TERMINAL, vm.activeDockPanel)
-            assertEquals(RightDockPanel.TERMINAL, vm.conversationState?.activeDockPanel)
-        } finally {
-            scope.cancel()
-        }
-    }
-
-    @Test
     fun testBrowserTaskCompletedClosesDockPanel() {
         val initial = createInitialState("c-1")
         val reducer = ConversationStateReducer

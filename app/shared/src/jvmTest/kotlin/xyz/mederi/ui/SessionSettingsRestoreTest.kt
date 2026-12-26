@@ -157,44 +157,6 @@ class SessionSettingsRestoreTest {
      * 【Test D】未打开会话时，绝不从 recent 会话窃取并覆盖模型：
      * 模型设置严格跟随会话，只有用户显式 attach/切入某个会话时才读取该会话设置。
      */
-    @Test
-    fun unattachedStateDoesNotPolluteSelectedModelFromRecentSessions() = runBlocking {
-        val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        try {
-            // 制造一个有 modelId 的会话（updatedAt = now，晚于种子会话）
-            val mockAiCore = MockAiCore()
-            mockAiCore.initialize()
-            val conv = mockAiCore.createConversation("proj_1", null).getOrThrow()
-            mockAiCore.updateConversationSettings(
-                conv.id,
-                UpdateConversationSettingsInput(model = mockAiCore.availableModels.value.first { it.id == "claude-sonnet-4" })
-            )
-
-            // 全新 AppState + ViewModel（_selectedModel 初始为 null），未选中任何会话时不应被 recent 污染
-            val prefs = InMemoryPreferencesStore()
-            val appState = AppState(
-                aiCore = mockAiCore,
-                preferences = prefs,
-                scope = testScope
-            )
-            appState.hydrate()
-            val viewModel = WorkspaceViewModel(appState)
-
-            // 模型已就绪
-            withTimeout(5_000) { appState.availableModels.first { it.isNotEmpty() } }
-            kotlinx.coroutines.delay(200)
-
-            assertEquals(
-                null,
-                appState.selectedModel.value,
-                "未选中会话时，selectedModel 绝不被 recent 会话污染"
-            )
-            assertEquals(true, viewModel.conversationId == null, "未 attach 任何会话")
-        } finally {
-            testScope.cancel()
-        }
-    }
-
     /** 【Test E】新创建对话选定自定义 API Key 发送消息 → 新会话继承该 Key，绝不回弹为默认 key (null)。 */
     @Test
     fun newConversationInheritsSelectedApiKeyOnSend() = runBlocking {

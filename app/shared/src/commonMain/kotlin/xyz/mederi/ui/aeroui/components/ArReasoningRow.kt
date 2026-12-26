@@ -7,14 +7,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import mederi.app.shared.generated.resources.Res
@@ -67,11 +65,8 @@ internal fun ArReasoningRow(
         summaryContent = {
             val preview = reasoningPreview(msg.content)
             if (preview.isNotEmpty()) {
-                Text(
+                ArOneLineDesc(
                     text = preview,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Clip,
                     fontSize = 11.sp,
                     color = colors.textMuted,
                 )

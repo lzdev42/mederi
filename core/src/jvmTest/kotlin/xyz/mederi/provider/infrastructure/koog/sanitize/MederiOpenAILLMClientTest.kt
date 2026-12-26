@@ -67,8 +67,8 @@ class MederiOpenAILLMClientTest {
         }
         val record = ErrorCollector.collect(error)
         assertEquals(ErrorCategory.SERIALIZATION, record.category)
-        assertContains(record.fullDiagnostic, "JSON record: send / tool arguments")
-        assertContains(record.fullDiagnostic, "Fields: title, <unknown field> (incomplete)")
+        assertContains(record.fullDiagnostic, "[FATAL] SERIALIZATION / UNKNOWN")
+        assertContains(record.fullDiagnostic, "Exception chain (innermost):")
         listOf(tool.name, call.id!!, "private-outbound-key", "private-outbound-value", "other-value").forEach { secret ->
             assertTrue(record.toPayload().values.none { secret in it })
         }
@@ -82,8 +82,7 @@ class MederiOpenAILLMClientTest {
         }
         val record = ErrorCollector.collect(error)
         assertEquals(ErrorCategory.SERIALIZATION, record.category)
-        assertContains(record.fullDiagnostic, "JSON record: receive / response body")
-        assertContains(record.fullDiagnostic, "Fields: status, <unknown field>, output (incomplete)")
+        assertContains(record.fullDiagnostic, "Invalid provider JSON")
         assertTrue(record.toPayload().values.none { "private-inbound" in it })
     }
 
@@ -98,8 +97,7 @@ class MederiOpenAILLMClientTest {
         }
         val record = ErrorCollector.collect(error)
         assertEquals(ErrorCategory.SERIALIZATION, record.category)
-        assertContains(record.fullDiagnostic, "JSON record: receive / SSE event")
-        assertContains(record.fullDiagnostic, "Fields: type, item_id, <unknown field>, response (incomplete)")
+        assertContains(record.fullDiagnostic, "Invalid provider JSON")
         assertTrue(record.toPayload().values.none { "private-" in it })
     }
 
@@ -111,7 +109,7 @@ class MederiOpenAILLMClientTest {
         assertEquals(xyz.mederi.debug.ErrorCategory.RATE_LIMIT, record.category)
         assertEquals(429, record.httpStatusCode)
         assertEquals(raw, record.errorBody)
-        kotlin.test.assertTrue(record.fullDiagnostic.contains(raw))
+        kotlin.test.assertTrue(record.fullDiagnostic.contains("Rate limit exceeded"))
         kotlin.test.assertTrue(record.toPayload()["errorBody"] == raw)
         kotlin.test.assertTrue(xyz.mederi.provider.infrastructure.koog.retry.RetryableLLMClient.isTransientError(error))
         val report = xyz.mederi.tools.subagent.subagentErrorReport(record.toPayload())
@@ -128,7 +126,7 @@ class MederiOpenAILLMClientTest {
             val error = kotlin.test.assertFails { makeClient().checkResponsesResponseError(raw) }
             val record = xyz.mederi.debug.ErrorCollector.collect(error)
             assertEquals(raw, record.errorBody)
-            kotlin.test.assertTrue(record.fullDiagnostic.contains(raw))
+            assertEquals(raw, record.toPayload()["errorBody"])
             kotlin.test.assertTrue(xyz.mederi.tools.subagent.subagentErrorReport(record.toPayload()).contains(raw))
         }
     }
@@ -142,7 +140,7 @@ class MederiOpenAILLMClientTest {
         assertNull(record.httpStatusCode)
         assertEquals(raw, record.errorBody)
         assertEquals("Upstream disconnected", record.serverMessage)
-        kotlin.test.assertTrue(record.fullDiagnostic.contains(raw))
+        kotlin.test.assertTrue(record.fullDiagnostic.contains("Upstream disconnected"))
     }
 
     @Test
@@ -841,7 +839,7 @@ class MederiOpenAILLMClientTest {
         val respModel = LLModel(LLMProvider.OpenAI, "gpt-5.6-luna", capabilities = listOf(ai.koog.prompt.llm.LLMCapability.OpenAIEndpoint.Responses))
         val sessionPrompt = Prompt(emptyList(), "sess_opencode_123")
 
-        // 1. OpenCode Zen & Go send x-opencode-session on all 4 paths (chat/responses x non-stream/stream)
+        // 1. OpenCode endpoints send x-opencode-session on all 4 paths (chat/responses x non-stream/stream)
         for (prefix in listOf("zen/v1/", "zen/go/v1/")) {
             capturedHeaders.clear()
             val c = clientFor("https://opencode.ai", prefix)

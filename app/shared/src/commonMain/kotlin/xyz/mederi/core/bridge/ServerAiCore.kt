@@ -786,8 +786,11 @@ class ServerAiCore(
         refreshProvidersAndModels()
     }
 
-    override suspend fun refreshProviderModels(providerId: String): Result<List<String>> = runCatching {
-        val ids = httpSend<List<String>>("/v1/providers/$providerId/models/refresh")
+    override suspend fun refreshProviderModels(providerId: String, overrideExisting: Boolean): Result<List<String>> = runCatching {
+        val ids = httpSend<List<String>>(
+            "/v1/providers/$providerId/models/refresh",
+            requestBody = xyz.mederi.core.contract.dto.RefreshModelsInput(overrideExisting)
+        )
         refreshProvidersAndModels()
         ids
     }
@@ -914,6 +917,35 @@ class ServerAiCore(
         )
     }
 
+    /** 项目文档列表概要：只读通道，与桌面同一契约 DTO。 */
+    override suspend fun listProjectDocuments(projectId: String): Result<List<ProjectDocumentSummary>> = runCatching {
+        httpGet("/v1/projects/${projectId.encodeURLParameter()}/documents")
+    }
+
+    // === 项目文档中心（commonMain：okio/字符串处理，禁 java.io） ===
+    override suspend fun listProjectDocCenter(projectId: String): Result<List<ProjectDocCenterItem>> = runCatching {
+        httpGet("/v1/projects/${projectId.encodeURLParameter()}/doc-center")
+    }
+
+    override suspend fun readProjectDocCenterDoc(projectId: String, docId: String): Result<ProjectDocCenterDoc> = runCatching {
+        httpGet("/v1/projects/${projectId.encodeURLParameter()}/doc-center/${docId.encodeURLParameter()}")
+    }
+
+    override suspend fun markProjectDocRead(projectId: String, docId: String): Result<Unit> = runCatching {
+        httpCall("/v1/projects/${projectId.encodeURLParameter()}/doc-center/${docId.encodeURLParameter()}/read")
+    }
+
+    override suspend fun markSessionRead(conversationId: String): Result<Unit> {
+        val written = runCatching {
+            httpCall("/v1/sessions/${conversationId.encodeURLParameter()}/read")
+        }
+        // 写成功后整表重读：server 端 last_read_at 推进 → Conversation.lastReadAt 更新 → hasUnread 收敛。
+        // 写入失败不重读（未写入不冒充已读）；重读失败不覆盖写入结果。commonMain 无 java.*，refreshProjects 全 KMP。
+        @Suppress("UNUSED_VARIABLE")
+        val ignoredRefresh = if (written.isSuccess) runCatching { refreshProjects() }.getOrNull() else null
+        return written
+    }
+
     override suspend fun compressHistory(conversationId: String): Result<Unit> = runCatching {
         httpCall("/v1/sessions/$conversationId/compress")
     }
@@ -940,6 +972,10 @@ class ServerAiCore(
 
     override suspend fun getUsageStatistics(): Result<UsageStatistics> = runCatching {
         httpGet("/v1/usage/statistics")
+    }
+
+    override suspend fun getProjectUsageStatistics(projectId: String): Result<UsageStatistics> = runCatching {
+        httpGet("/v1/projects/${projectId.encodeURLParameter()}/usage")
     }
 
     override fun events(): Flow<CoreEvent> = sharedEvents

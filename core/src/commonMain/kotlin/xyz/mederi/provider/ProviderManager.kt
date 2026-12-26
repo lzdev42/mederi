@@ -49,6 +49,20 @@ interface ProviderManager {
     ): Provider
 
     /**
+     * [update] 的开关扩展入口（与原签名共存，既有实现零改动）：
+     * 合并语义 null = 不改；[metadataOverridesManual] 控制用户点「刷新模型」时是否覆盖存量元数据。
+     */
+    suspend fun update(
+        id: String,
+        name: String?,
+        baseUrl: String?,
+        reasoningParameter: ReasoningParameter?,
+        modelsDevKey: String? = null,
+        type: ProviderType? = null,
+        metadataOverridesManual: Boolean? = null
+    ): Provider = update(id, name, baseUrl, reasoningParameter, modelsDevKey, type)
+
+    /**
      * 设置供应商 LLM 限流重试配置（**replace 语义**，与 [update] 的合并语义刻意不同）。
      *
      * 本方法是显式写入，retryMaxDelaySeconds 的 null 表示清除设置、恢复全局默认区间，**不是**"不改动"：
@@ -125,6 +139,18 @@ interface ProviderManager {
         endpoint: RemoteModelInfo?,
         catalog: ModelMetadata?
     ): AIModel
+
+    /**
+     * [applyRemoteMetadata] 的覆盖模式入口（与原签名共存，既有实现零改动）：
+     * [override] = true 时忽略用户手动设置的图片能力覆盖，但不改写覆盖字段本身。
+     */
+    suspend fun applyRemoteMetadata(
+        providerId: String,
+        modelId: String,
+        endpoint: RemoteModelInfo?,
+        catalog: ModelMetadata?,
+        override: Boolean = false
+    ): AIModel = applyRemoteMetadata(providerId, modelId, endpoint, catalog)
 
     /**
      * 用户编辑模型（设置页对话框唯一通道）。

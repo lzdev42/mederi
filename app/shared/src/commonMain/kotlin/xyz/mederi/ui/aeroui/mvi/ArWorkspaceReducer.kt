@@ -6,7 +6,6 @@ import xyz.mederi.core.contract.models.PastedTextAttachment
 import xyz.mederi.core.contract.models.UpdateSubagentGlobalSettingsInput
 import xyz.mederi.currentTimeMillis
 import xyz.mederi.ui.aeroui.ArAppMode
-import xyz.mederi.ui.aeroui.ArScreenRoute
 import xyz.mederi.ui.aeroui.ArSessionType
 import xyz.mederi.ui.aeroui.ArTimelineItem
 import xyz.mederi.ui.aeroui.interaction.ArInteractionKey
@@ -284,8 +283,8 @@ object ArWorkspaceReducer {
 
             // 工作目录已接真：真值经 observeWorkingDirectory 回流收敛；本地不抢先改值，杜绝假成功
 
-            // 1. 导航与布局
-            is ArWorkspaceIntent.NavigateTo -> state.copy(activeRoute = intent.route)
+            // 1. 导航与布局（路由副作用统一上移 VM navigateToScreen；Reducer 只保留非路由字段）
+            is ArWorkspaceIntent.NavigateTo -> state
             is ArWorkspaceIntent.SwitchAppMode -> {
                 if (intent.mode == ArAppMode.CHAT) {
                     val chatSession = state.assistantSessions.firstOrNull { it.type == ArSessionType.ASSISTANT_MAIN }
@@ -317,7 +316,8 @@ object ArWorkspaceReducer {
             is ArWorkspaceIntent.ChangeBranch -> state.copy(currentBranch = intent.branch)
             is ArWorkspaceIntent.ChangeSandbox -> state.copy(currentSandbox = intent.sandbox)
             is ArWorkspaceIntent.ChangeAssistantSandbox -> state.copy(assistantSandbox = intent.sandbox)
-            is ArWorkspaceIntent.ChangePlanApproval -> state.copy(currentPlanApproval = intent.approval)
+            is ArWorkspaceIntent.ChangePlanApproval ->
+                state.copy(currentPlanApproval = intent.approval).withSessionComposerSnapshot()
             is ArWorkspaceIntent.ChangeApiKey -> {
                 // 显式选择：更新 keyId/label，并按当前模型所属供应商写入 per-provider 记忆（解析不出供应商则不写）
                 val providers = state.settingsData.providers
@@ -334,15 +334,17 @@ object ArWorkspaceReducer {
                     } else {
                         state.selectedApiKeyIds
                     },
-                )
+                ).withSessionComposerSnapshot()
             }
             is ArWorkspaceIntent.ChangeModel -> {
-                state.withModelSelection(intent.model)
+                state.withModelSelection(intent.model).withSessionComposerSnapshot()
             }
             // 合并选择器：模型 + 档位一次应用（API Key 联动与 ChangeModel 同口径；
             // 档位 null = 该模型无推理档位 → 清空，发送侧按关闭处理，禁止沿用旧模型的档位值）
             is ArWorkspaceIntent.ChangeModelAndReasoning ->
-                state.withModelSelection(intent.model).copy(currentReasoning = intent.reasoning.orEmpty())
+                state.withModelSelection(intent.model)
+                    .copy(currentReasoning = intent.reasoning.orEmpty())
+                    .withSessionComposerSnapshot()
             is ArWorkspaceIntent.UpdateComposerDraft -> {
                 val sid = state.currentSession?.id
                 if (sid == null) state.copy(homeDraft = intent.text)
@@ -448,7 +450,6 @@ object ArWorkspaceReducer {
                 // 用户创建新会话：统一导航至首页（无对话态），由首页 Composer 输入首条指令或选择历史会话
                 state.copy(
                     currentSession = null,
-                    activeRoute = ArScreenRoute.HOME,
                     pendingAttachments = emptyList(),
                     pendingImages = emptyList(),
                     pendingPastedTexts = emptyList(),
@@ -457,15 +458,28 @@ object ArWorkspaceReducer {
                 val session = state.assistantSessions.find { it.id == intent.chatId }
                     ?: state.assistantSessions.firstOrNull()
                 state.copy(
-                    activeRoute = ArScreenRoute.WORKSPACE,
                     appMode = ArAppMode.CHAT,
                     currentSession = session
                 )
             }
 
             // 4. 需求看板导航与抽屉
-            is ArWorkspaceIntent.OpenBoard -> state.copy(activeRoute = ArScreenRoute.BOARD)
-            is ArWorkspaceIntent.CloseBoard -> state.copy(activeRoute = ArScreenRoute.WORKSPACE)
+            is ArWorkspaceIntent.OpenBoard, is ArWorkspaceIntent.CloseBoard -> state
+            // 项目中心「项目消耗」用量：进项目中心页由 VM 派发 Refresh，手动刷新复用同一 Intent。
+            is ArWorkspaceIntent.ProjectCenterRefreshUsage -> state.copy(
+                projectCenterUsageLoading = true,
+                projectCenterUsageError = null,
+            )
+            is ArWorkspaceIntent.ProjectUsageLoaded ->
+                if (intent.workspaceId != state.currentWorkspace.id) state
+                else state.copy(
+                    projectCenterUsage = intent.stats,
+                    projectCenterUsageLoading = false,
+                    projectCenterUsageError = null,
+                )
+            is ArWorkspaceIntent.ProjectUsageFailed ->
+                if (intent.workspaceId != state.currentWorkspace.id) state
+                else state.copy(projectCenterUsageError = intent.message, projectCenterUsageLoading = false)
             is ArWorkspaceIntent.OpenRequirementDetail ->
                 state.copy(activeRequirementDrawer = intent.requirement, activeRequirementDetail = null)
             is ArWorkspaceIntent.CloseRequirementDetail ->
@@ -554,6 +568,19 @@ object ArWorkspaceReducer {
                 currentApiKey = resolveArApiKeyName(keyId, settingsData.providers) ?: "",
             )
         }
+    }
+
+    /**
+     * 写入当前会话的输入框设置快照（无当前会话不记）。必须在各设置分支收敛 current* 之后调用，
+     * 保证快照即用户所见；延迟落库据此还原本会话设置，不随全局态切换而串档。
+     */
+    private fun ArWorkspaceUiState.withSessionComposerSnapshot(): ArWorkspaceUiState {
+        val sid = currentSession?.id ?: return this
+        return copy(
+            sessionComposerSettings = sessionComposerSettings + (
+                sid to ArSessionComposerSettings(currentModel, currentReasoning, currentApiKeyId, currentPlanApproval)
+            ),
+        )
     }
 
     private fun ArWorkspaceUiState.updateRollbackDraft(

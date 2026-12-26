@@ -158,7 +158,10 @@ object SingleMermaidWorker {
         }
 
         // 2. 严格串行排队（单例 Worker 保证同一时刻只渲染一张图）
+        val queueWaitStart = System.currentTimeMillis()
         return queueMutex.withLock {
+            MermaidDiskCache.timingLog("queue_wait", key, System.currentTimeMillis() - queueWaitStart)
+
             // 二次检查（排队期间可能前序相同图已落盘）
             val doubleCheck = MermaidDiskCache.readValidBitmap(key)
             if (doubleCheck != null) {
@@ -176,6 +179,7 @@ object SingleMermaidWorker {
             val seq = ++renderSequence
 
             val jsCode = "window.doRender('$seq', ${jsonString(code)}, $widthCss, ${jsonString(configJson)});"
+            val renderStart = System.currentTimeMillis()
             withContext(Dispatchers.Main) {
                 currentView.evaluateJavascript(jsCode)
             }
@@ -183,6 +187,7 @@ object SingleMermaidWorker {
             val response = withTimeoutOrNull(12000.milliseconds) {
                 deferred.await()
             }
+            MermaidDiskCache.timingLog("jcef_render", key, System.currentTimeMillis() - renderStart)
 
             pendingDeferred = null
 
@@ -195,6 +200,7 @@ object SingleMermaidWorker {
                 return@withLock MermaidWorkerResult(null, err)
             }
 
+            val decodeStart = System.currentTimeMillis()
             val pngBytes = try {
                 Base64.getDecoder().decode(response.base64)
             } catch (e: Throwable) {
@@ -202,10 +208,13 @@ object SingleMermaidWorker {
             }
 
             // 3. 原子落盘
+            val writeStart = System.currentTimeMillis()
             MermaidDiskCache.savePng(key, pngBytes)
+            MermaidDiskCache.timingLog("disk_write", key, System.currentTimeMillis() - writeStart)
 
             // 4. 读取生成 ImageBitmap
             val bitmap = MermaidDiskCache.readValidBitmap(key)
+            MermaidDiskCache.timingLog("decode", key, System.currentTimeMillis() - decodeStart)
             if (bitmap != null) {
                 MermaidWorkerResult(bitmap, null)
             } else {

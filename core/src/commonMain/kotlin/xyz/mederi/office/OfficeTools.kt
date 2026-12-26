@@ -5,6 +5,7 @@ import ai.koog.agents.core.tools.annotations.LLMDescription
 import ai.koog.serialization.typeToken
 import kotlinx.serialization.Serializable
 import xyz.mederi.tools.ToolName
+import xyz.mederi.tools.boundedToolResult
 import java.io.File
 
 /**
@@ -56,7 +57,7 @@ class OfficeTools(
                     return "Error: unsupported format. Only .docx/.xlsx/.pptx are supported."
                 }
                 val markdown = OfficeConverter.toMarkdown(file.absolutePath)
-                if (markdown.isBlank()) "(empty document)" else markdown
+                if (markdown.isBlank()) "(empty document)" else boundedToolResult(markdown)
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 "Error reading office file: ${e.message}"
@@ -68,7 +69,7 @@ class OfficeTools(
     inner class OfficeWriteTool : SimpleTool<OfficeWriteArgs>(
         argsType = typeToken<OfficeWriteArgs>(),
         name = ToolName.OFFICE_WRITE.value,
-        description = "Generate or overwrite an Office document (.docx/.xlsx) from markdown content. docx: #/##/### headings, - lists, | tables, paragraphs; xlsx: ## sheet names, | rows. Read existing files before overwriting. The content fully replaces the file; outside or protected writes request one-time user approval in Needs Approval mode."
+        description = "Generate or overwrite an Office document from markdown content; the content fully replaces the existing file. Supported formats: .docx (#/##/### headings, '-' lists, '|' tables, plain paragraphs) and .xlsx ('## sheet name' starts a sheet, '|' rows, first row = header). Rejections: unsupported extension, path outside writable roots (requires approval in NEEDS_APPROVAL mode). Returns the written path or the rejection reason."
     ) {
         override suspend fun execute(args: OfficeWriteArgs): String {
             if (args.path.isBlank()) return "Error: path must not be empty."

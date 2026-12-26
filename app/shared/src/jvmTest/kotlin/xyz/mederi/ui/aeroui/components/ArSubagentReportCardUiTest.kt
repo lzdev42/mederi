@@ -9,6 +9,9 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
+import mederi.app.shared.generated.resources.Res
+import mederi.app.shared.generated.resources.worktrace_expand
+import org.jetbrains.compose.resources.stringResource
 import xyz.mederi.ui.aeroui.ArAgentJob
 import xyz.mederi.ui.aeroui.ArAgentStatus
 import xyz.mederi.ui.aeroui.theme.ArTheme
@@ -30,8 +33,10 @@ class ArSubagentReportCardUiTest {
 
     @Test
     fun report_feedback_is_collapsed_until_expanded() = runComposeUiTest {
+        var expandLabel = ""
         setContent {
             ArTheme {
+                expandLabel = stringResource(Res.string.worktrace_expand)
                 ArSubagentReportCard(
                     agent = ArAgentJob(
                         id = "agent-1",
@@ -47,7 +52,7 @@ class ArSubagentReportCardUiTest {
 
         onNodeWithText("子代理汇报正文").assertDoesNotExist()
         screenshot("subagent-report-card-collapsed")
-        onNodeWithText("展开").performClick()
+        onNodeWithText(expandLabel).performClick()
         onNodeWithText("子代理汇报正文").assertExists()
         screenshot("subagent-report-card-expanded")
     }

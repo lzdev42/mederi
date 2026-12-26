@@ -50,6 +50,19 @@ are independent read-only HTTP tools, not grants of network permission to comman
 
 On macOS, use stop_process to stop mederi-started processes: sandboxed kill/pkill cannot
 send the required cross-process signals. Never stop processes not started by Mederi.
+
+# Scan discipline
+
+Never run broad scans rooted at the home directory (find ~, ls ~, rg/fd/grep with ~ or
+the HOME variable as the search root, or any search whose scope exceeds the project). macOS raises a
+system permission prompt for every protected personal directory a command touches —
+Desktop, Documents, Downloads, Music, other apps' data — and merely passing through counts,
+so one careless scan spams the user with prompts. Scope every search to the smallest
+directory that can answer the question (usually the project root or working directory;
+~/Projects/<specific project> when relevant). Only touch a protected personal directory when
+the task genuinely needs a file inside it: address that exact path, and tell the user a
+single system prompt will appear before you run it. A denied or empty result from such a
+directory is not a reason to retry with a wider scan.
 """.trimIndent()
 
 internal expect fun ProcessBuilder.withSystemRuntimePath(): ProcessBuilder
@@ -168,7 +181,7 @@ class ShellTools(
                 "\nIf sandbox permissions are the cause, request sandbox=network for networking, or sandbox=off for this exact unsandboxed command. User approval is required."
             } else ""
             keepRegisteredGroup = completed && wrapped.processGroupLeader && !reapDescendantsOnCompletion
-            return CommandResult((wrapped.warning ?: "") + text + hint, if (completed) process.exitValue() else -1, !completed)
+            return CommandResult((wrapped.warning ?: "") + truncateForContext(text) + hint, if (completed) process.exitValue() else -1, !completed)
         } finally {
             // 取消同样收割命令树，不能留下继续写盘的后台孤儿。
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.IO) {
@@ -184,6 +197,18 @@ class ShellTools(
                 output.cancel(true)
             }
         }
+    }
+
+    /**
+     * bash 前台输出面向上下文的截断：超出上限时保留前缀并提示省略字符数与收窄命令的办法。
+     * 提示语长度从保留前缀里扣除——**含提示的总返回长度也不超过 [TOOL_RESULT_MAX_CHARS]**，
+     * 不变量是「工具结果整体 ≤ 64k 字符」，提示语本身不能成为超限漏网之鱼。
+     */
+    private fun truncateForContext(raw: String): String {
+        if (raw.length <= TOOL_RESULT_MAX_CHARS) return raw
+        val omitted = raw.length - TOOL_RESULT_MAX_CHARS
+        val note = "\n... [output truncated, ~$omitted chars omitted. Re-run with narrower output: pipe through head/tail/grep -c, or redirect to a file and read it with read_file pagination.]"
+        return raw.take(TOOL_RESULT_MAX_CHARS - note.length) + note
     }
 
     /**
@@ -287,12 +312,19 @@ class ShellTools(
     inner class BashTool : SimpleTool<BashArgs>(
         argsType = typeToken<BashArgs>(),
         name = ToolName.BASH.value,
-        description = "Execute a shell command in the given working directory (empty cwd = project root) and return its stdout and stderr. " +
-            "Use sandbox=network or sandbox=off to request a one-time permission grant. " +
-            "Set background=true for long-running commands (compilation, tests, servers) — runs in background, you get notified with output when done, and can continue working meanwhile; track/stop your processes with list_processes/stop_process. " +
-            "Set compilation=true for build/compile commands — concurrent compiles from parallel subagents queue per-project (one at a time) instead of colliding; waiting does not count against timeout_seconds. " +
-            "set_timer schedules reminders or later checks. " +
-            "Default background=false blocks until the command finishes.\n\n" + SANDBOX_USAGE
+        description = "Execute a shell command and return its combined stdout+stderr, prefixed with " +
+            "'[exit code: N]' when non-zero. Parameters: command (string), cwd (empty = project root), " +
+            "timeout_seconds (default 120), background (default false: blocks until the command exits; " +
+            "true: returns a taskId immediately and the result is delivered later as a notification), " +
+            "compilation (default false; true: build commands hold a per-project lock — concurrent " +
+            "compiles queue one at a time, queue waiting does not count against timeout_seconds; only " +
+            "effective with background=false), sandbox (default|network|off; network = this one command " +
+            "may use the network, off = this one command runs without the sandbox — elevated requests " +
+            "require user approval in NEEDS_APPROVAL mode).\n" +
+            "Limits: foreground output longer than 65536 chars is truncated — a trailing note states how " +
+            "many chars were omitted; a timeout kills the process and returns timedOut=true in the " +
+            "result note (inconclusive, not a failure exit). Background commands have no output-size " +
+            "limit at start.\n\n" + SANDBOX_USAGE
     ) {
         override suspend fun execute(args: BashArgs): String {
             if (args.background && backgroundTaskManager != null) {
@@ -383,12 +415,11 @@ class ShellTools(
     inner class WebSearchTool : SimpleTool<WebSearchArgs>(
         argsType = typeToken<WebSearchArgs>(),
         name = ToolName.WEB_SEARCH.value,
-        description = "Search the web via Bing. Returns structured results: title, URL, snippet for each hit. " +
-            "Read-only: no POST/PUT/DELETE, no file writes. Use for finding documentation, API references, " +
-            "release notes, and current information. Search snippets are leads, not full-page evidence: " +
-            "use web_search first to locate sources, then web_fetch to read the promising pages and confirm " +
-            "what a page actually says before citing it. Independent read-only HTTP tool, not a grant of " +
-            "network permission to shell commands."
+        description = "Search the web via Bing. Parameters: query (string), max_chars (default 8000, " +
+            "minimum 100 — the result is truncated with an omitted-chars note when exceeded), " +
+            "timeout_seconds (default 30). Returns a list of hits, each with title, URL, and snippet. " +
+            "Read-only HTTP (no POST/PUT/DELETE, no file writes); independent of command-network " +
+            "permissions."
     ) {
         override suspend fun execute(args: WebSearchArgs): String {
             val query = args.query.trim()
@@ -450,11 +481,11 @@ class ShellTools(
     inner class WebFetchTool : SimpleTool<WebFetchArgs>(
         argsType = typeToken<WebFetchArgs>(),
         name = ToolName.WEB_FETCH.value,
-        description = "Fetch a URL via HTTP GET and return cleaned text content. Strips scripts, styles, SVG, " +
-            "and HTML tags to return readable text. Read-only: no POST/PUT/DELETE, no file writes. " +
-            "Use to read a specific page (docs, release notes, search results) and verify your findings " +
-            "reflect the current state of the art; read the page rather than trusting a search snippet. " +
-            "Independent read-only HTTP tool, not a grant of network permission to shell commands."
+        description = "Fetch a URL via HTTP GET and return the page content as cleaned, readable text " +
+            "(scripts, styles, SVG, and HTML tags stripped; common HTML entities decoded). Parameters: " +
+            "url (http/https only), max_chars (default 8000, minimum 100 — truncated with an " +
+            "omitted-chars note when exceeded), timeout_seconds (default 30). Read-only; independent " +
+            "of command-network permissions."
     ) {
         override suspend fun execute(args: WebFetchArgs): String {
             val url = args.url.trim()

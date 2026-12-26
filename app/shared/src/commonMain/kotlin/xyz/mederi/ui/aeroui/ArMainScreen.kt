@@ -24,6 +24,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -43,9 +48,12 @@ import org.jetbrains.compose.resources.stringResource
 import xyz.mederi.core.contract.models.SubagentGlobalSettings
 import xyz.mederi.isMacPlatform
 import xyz.mederi.ui.aeroui.board.ArBoardView
+import xyz.mederi.ui.aeroui.board.ArProjectCenterPendingQuestion
 import xyz.mederi.ui.aeroui.board.ArDocCreateModal
 import xyz.mederi.ui.aeroui.board.ArDocDrawer
 import xyz.mederi.ui.aeroui.board.ArRequirementDetailPage
+import xyz.mederi.ui.aeroui.board.computeProjectCenterDashboard
+import xyz.mederi.ui.aeroui.interaction.ArConversationInteraction
 import xyz.mederi.ui.aeroui.components.ArAddTaskModal
 import xyz.mederi.ui.aeroui.components.ArAmbientGlow
 import xyz.mederi.ui.aeroui.components.ArCompactConfirmModal
@@ -67,6 +75,8 @@ import xyz.mederi.ui.aeroui.mvi.ArReaderShell
 import xyz.mederi.ui.aeroui.mvi.ArReaderRequest
 import xyz.mederi.ui.aeroui.mvi.resolveArReasoningMenus
 import xyz.mederi.ui.aeroui.mvi.ArWorkspaceIntent
+import xyz.mederi.ui.aeroui.navigation.ArNavEntries
+import xyz.mederi.ui.aeroui.navigation.ArNavHost
 import xyz.mederi.ui.aeroui.settings.ArSettingsScreen
 import xyz.mederi.ui.aeroui.settings.ArSettingsTab
 import xyz.mederi.ui.aeroui.theme.ArDimens
@@ -199,6 +209,17 @@ private fun ArMainScreenContent(
             modifier = modifier
                 .fillMaxSize()
                 .background(colors.bgBase)
+                // 桌面端 ESC 统一返回通道：只消费 Escape（KeyUp），交给 VM 统一出口 onSystemBack。
+                // 用 onKeyEvent（主阶段，子→父）而非 onPreviewKeyEvent（捕获阶段，父→子）：
+                // 深层 composer / media viewer 的 onPreviewKeyEvent 先于本根部执行并在局部消费 ESC，
+                // 未消费才冒泡到此处，故局部回滚/关闭语义不被抢占（实测顺序见 ESC 冒泡探针）。
+                // 仅 Escape 返回 true，其余键 false（不拦截其它按键）。
+                .onKeyEvent { event ->
+                    if (event.type == KeyEventType.KeyUp && event.key == Key.Escape) {
+                        viewModel.onSystemBack()
+                        true
+                    } else false
+                }
         ) {
             // 全屏最底层环境漫反射光晕（自顶向底贯穿 TopBar 与主内容区）
             ArAmbientGlow()
@@ -281,183 +302,257 @@ private fun ArMainScreenContent(
 
                 // 2. 核心路由视图
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    when (uiState.activeRoute) {
-                        ArScreenRoute.WELCOME, ArScreenRoute.HOME -> {
-                            ArHomeScreen(
-                                appMode = uiState.appMode,
-                                workspaces = uiState.workspaces,
-                                currentWorkspace = uiState.currentWorkspace,
-                                assistantSessions = uiState.assistantSessions,
-                                recentSessions = uiState.recentSessions,
-                                allWorkSessions = uiState.allWorkSessions,
-                                currentBranch = uiState.currentBranch,
-                                currentSandbox = uiState.currentSandbox,
-                                currentPlanApproval = uiState.currentPlanApproval,
-                                currentModel = uiState.currentModel,
-                                currentReasoning = uiState.currentReasoning,
-                                onSubmitPrompt = { prompt ->
-                                    viewModel.processIntent(ArWorkspaceIntent.SubmitHomePrompt(prompt))
-                                },
-                                onSelectSession = { session ->
-                                    viewModel.processIntent(ArWorkspaceIntent.SelectSession(session.id))
-                                },
-                                onWorkspaceChipClick = {
-                                    viewModel.processIntent(ArWorkspaceIntent.OpenWorkspaceModal)
-                                },
-                                onSelectBranch = { branch ->
-                                    viewModel.processIntent(ArWorkspaceIntent.ChangeBranch(branch))
-                                },
-                                onSelectSandbox = { sandbox ->
-                                    viewModel.processIntent(ArWorkspaceIntent.ChangeSandbox(sandbox))
-                                },
-                                onSelectApproval = { approval ->
-                                    viewModel.processIntent(ArWorkspaceIntent.ChangePlanApproval(approval))
-                                },
-                                onConfirmModelReasoning = { model, reasoning ->
-                                    viewModel.processIntent(ArWorkspaceIntent.ChangeModelAndReasoning(model, reasoning))
-                                },
-                                draftText = uiState.homeDraft,
-                                onPersistHomeDraft = {
-                                    viewModel.processIntent(ArWorkspaceIntent.PersistHomeDraft(it))
-                                },
-                                models = enabledModels,
-                                providerNames = providerNames,
-                                reasoningMenus = reasoningMenus,
-                                apiKeys = activeApiKeys,
-                                currentApiKeyId = uiState.currentApiKeyId,
-                                currentApiKeyLabel = uiState.currentApiKey,
-                                onSelectApiKey = { viewModel.processIntent(ArWorkspaceIntent.ChangeApiKey(it)) },
-                                attachments = uiState.pendingAttachments,
-                                availableFiles = uiState.dock.snapshot.files.map { it.path },
-                                skills = uiState.skills,
-                                onAddAttachment = { viewModel.processIntent(ArWorkspaceIntent.AddComposerAttachment(it)) },
-                                onRemoveAttachment = { viewModel.processIntent(ArWorkspaceIntent.RemoveComposerAttachment(it)) },
-                                onInsertSkill = { name, baseText ->
-                                    viewModel.processIntent(ArWorkspaceIntent.InsertSkillCommand(name, baseText = baseText))
-                                },
-                                reducedMotion = uiState.settingsData.reducedMotion,
-                                pendingImages = uiState.pendingImages,
-                                pendingPastedTexts = uiState.pendingPastedTexts,
-                                modelSupportsImages = uiState.modelSupportsImages,
-                                imageStrippedNotice = uiState.imageStrippedNotice,
-                                onAttachImage = { viewModel.processIntent(ArWorkspaceIntent.AttachImage(it.bytes, it.mimeType, it.width, it.height)) },
-                                onRemoveImage = { viewModel.processIntent(ArWorkspaceIntent.RemoveImage(it)) },
-                                onAttachPastedText = { viewModel.processIntent(ArWorkspaceIntent.AttachPastedText(it)) },
-                                onRemovePastedText = { viewModel.processIntent(ArWorkspaceIntent.RemovePastedText(it)) },
-                                onDismissImageStrippedNotice = { viewModel.processIntent(ArWorkspaceIntent.DismissImageStrippedNotice) },
-                            )
-                        }
-
-                        ArScreenRoute.WORKSPACE -> {
-                            ArWorkspaceScreen(
-                                appMode = uiState.appMode,
-                                assistantSessions = uiState.assistantSessions,
-                                currentWorkspace = uiState.currentWorkspace,
-                                currentSession = uiState.currentSession,
-                                requirements = uiState.requirements,
-                                documents = uiState.documents,
-                                sessions = uiState.sessions,
-                                timeline = uiState.timeline,
-                                isTimelineLoaded = uiState.isTimelineLoaded,
-                                dock = uiState.dock,
-                                reducedMotion = uiState.settingsData.reducedMotion,
-                                interactions = uiState.interactions,
-                                run = uiState.run,
-                                rollbackDraft = uiState.rollbackDraft,
-                                onIntent = viewModel::processIntent,
-                                onRebindDirectory = { workspaceId ->
-                                    viewModel.processIntent(ArWorkspaceIntent.RebindProjectDirectory(workspaceId))
-                                },
-                                agentJobs = uiState.agentJobs,
-                                isLeftPaneVisible = uiState.isLeftPaneVisible,
-                                isRightPaneVisible = uiState.isRightPaneVisible,
-                                currentBranch = uiState.currentBranch,
-                                currentSandbox = uiState.currentSandbox,
-                                assistantSandbox = uiState.assistantSandbox,
-                                currentPlanApproval = uiState.currentPlanApproval,
-                                currentModel = uiState.currentModel,
-                                currentReasoning = uiState.currentReasoning,
-                                overviewExpandedRow = uiState.overviewExpandedRow,
-                                usedTokens = uiState.usedTokens,
-                                maxTokens = uiState.maxTokens,
-                                thresholdPercent = uiState.thresholdPercent,
-                                requestCount = uiState.requestCount,
-                                cacheHitPercent = uiState.cacheHitPercent,
-                                inputTokensSummary = uiState.inputTokensSummary,
-                                cacheHitSummary = uiState.cacheHitSummary,
-                                outputTokensSummary = uiState.outputTokensSummary,
-                                bgTasks = uiState.bgTasks,
-                                plans = uiState.plans,
-                                 projectPlans = uiState.projectPlans,
-                                 onOpenPlanReport = { plan ->
-                                     viewModel.processIntent(
-                                         ArWorkspaceIntent.OpenReader(
-                                             ArReaderRequest.PlanReport(
-                                                 projectId = uiState.currentWorkspace.id,
-                                                 planId = plan.id,
-                                                 sessionId = plan.sessionId,
-                                                 title = plan.title,
+                    ArNavHost(
+                        backStack = viewModel.arBackStack,
+                        onBackPressed = viewModel::onSystemBack,
+                        entries = ArNavEntries(
+                            home = {
+                                ArHomeScreen(
+                                    appMode = uiState.appMode,
+                                    workspaces = uiState.workspaces,
+                                    currentWorkspace = uiState.currentWorkspace,
+                                    assistantSessions = uiState.assistantSessions,
+                                    recentSessions = uiState.recentSessions,
+                                    allWorkSessions = uiState.allWorkSessions,
+                                    currentBranch = uiState.currentBranch,
+                                    currentSandbox = uiState.currentSandbox,
+                                    currentPlanApproval = uiState.currentPlanApproval,
+                                    currentModel = uiState.currentModel,
+                                    currentReasoning = uiState.currentReasoning,
+                                    onSubmitPrompt = { prompt ->
+                                        viewModel.processIntent(ArWorkspaceIntent.SubmitHomePrompt(prompt))
+                                    },
+                                    onSelectSession = { session ->
+                                        viewModel.processIntent(ArWorkspaceIntent.SelectSession(session.id))
+                                    },
+                                    onWorkspaceChipClick = {
+                                        viewModel.processIntent(ArWorkspaceIntent.OpenWorkspaceModal)
+                                    },
+                                    onSelectBranch = { branch ->
+                                        viewModel.processIntent(ArWorkspaceIntent.ChangeBranch(branch))
+                                    },
+                                    onSelectSandbox = { sandbox ->
+                                        viewModel.processIntent(ArWorkspaceIntent.ChangeSandbox(sandbox))
+                                    },
+                                    onSelectApproval = { approval ->
+                                        viewModel.processIntent(ArWorkspaceIntent.ChangePlanApproval(approval))
+                                    },
+                                    onConfirmModelReasoning = { model, reasoning ->
+                                        viewModel.processIntent(ArWorkspaceIntent.ChangeModelAndReasoning(model, reasoning))
+                                    },
+                                    draftText = uiState.homeDraft,
+                                    onPersistHomeDraft = {
+                                        viewModel.processIntent(ArWorkspaceIntent.PersistHomeDraft(it))
+                                    },
+                                    models = enabledModels,
+                                    providerNames = providerNames,
+                                    reasoningMenus = reasoningMenus,
+                                    apiKeys = activeApiKeys,
+                                    currentApiKeyId = uiState.currentApiKeyId,
+                                    currentApiKeyLabel = uiState.currentApiKey,
+                                    onSelectApiKey = { viewModel.processIntent(ArWorkspaceIntent.ChangeApiKey(it)) },
+                                    attachments = uiState.pendingAttachments,
+                                    availableFiles = uiState.dock.snapshot.files.map { it.path },
+                                    skills = uiState.skills,
+                                    onAddAttachment = { viewModel.processIntent(ArWorkspaceIntent.AddComposerAttachment(it)) },
+                                    onRemoveAttachment = { viewModel.processIntent(ArWorkspaceIntent.RemoveComposerAttachment(it)) },
+                                    onInsertSkill = { name, baseText ->
+                                        viewModel.processIntent(ArWorkspaceIntent.InsertSkillCommand(name, baseText = baseText))
+                                    },
+                                    reducedMotion = uiState.settingsData.reducedMotion,
+                                    pendingImages = uiState.pendingImages,
+                                    pendingPastedTexts = uiState.pendingPastedTexts,
+                                    modelSupportsImages = uiState.modelSupportsImages,
+                                    imageStrippedNotice = uiState.imageStrippedNotice,
+                                    onAttachImage = { viewModel.processIntent(ArWorkspaceIntent.AttachImage(it.bytes, it.mimeType, it.width, it.height)) },
+                                    onRemoveImage = { viewModel.processIntent(ArWorkspaceIntent.RemoveImage(it)) },
+                                    onAttachPastedText = { viewModel.processIntent(ArWorkspaceIntent.AttachPastedText(it)) },
+                                    onRemovePastedText = { viewModel.processIntent(ArWorkspaceIntent.RemovePastedText(it)) },
+                                    onDismissImageStrippedNotice = { viewModel.processIntent(ArWorkspaceIntent.DismissImageStrippedNotice) },
+                                )
+                            },
+                            workspace = {
+                                ArWorkspaceScreen(
+                                    appMode = uiState.appMode,
+                                    assistantSessions = uiState.assistantSessions,
+                                    currentWorkspace = uiState.currentWorkspace,
+                                    currentSession = uiState.currentSession,
+                                    requirements = uiState.requirements,
+                                    documents = uiState.documents,
+                                    sessions = uiState.sessions,
+                                    timeline = uiState.timeline,
+                                    isTimelineLoaded = uiState.isTimelineLoaded,
+                                    dock = uiState.dock,
+                                    reducedMotion = uiState.settingsData.reducedMotion,
+                                    interactions = uiState.interactions,
+                                    run = uiState.run,
+                                    rollbackDraft = uiState.rollbackDraft,
+                                    onIntent = viewModel::processIntent,
+                                    onRebindDirectory = { workspaceId ->
+                                        viewModel.processIntent(ArWorkspaceIntent.RebindProjectDirectory(workspaceId))
+                                    },
+                                    agentJobs = uiState.agentJobs,
+                                    isLeftPaneVisible = uiState.isLeftPaneVisible,
+                                    isRightPaneVisible = uiState.isRightPaneVisible,
+                                    currentBranch = uiState.currentBranch,
+                                    currentSandbox = uiState.currentSandbox,
+                                    assistantSandbox = uiState.assistantSandbox,
+                                    currentPlanApproval = uiState.currentPlanApproval,
+                                    currentModel = uiState.currentModel,
+                                    currentReasoning = uiState.currentReasoning,
+                                    overviewExpandedRow = uiState.overviewExpandedRow,
+                                    usedTokens = uiState.usedTokens,
+                                    maxTokens = uiState.maxTokens,
+                                    thresholdPercent = uiState.thresholdPercent,
+                                    requestCount = uiState.requestCount,
+                                    cacheHitPercent = uiState.cacheHitPercent,
+                                    inputTokensSummary = uiState.inputTokensSummary,
+                                    cacheHitSummary = uiState.cacheHitSummary,
+                                    outputTokensSummary = uiState.outputTokensSummary,
+                                    bgTasks = uiState.bgTasks,
+                                    plans = uiState.plans,
+                                     projectPlans = uiState.projectPlans,
+                                     docCenterItems = uiState.docCenterItems,
+                                     onOpenPlanReport = { plan ->
+                                         viewModel.processIntent(
+                                             ArWorkspaceIntent.OpenReader(
+                                                 ArReaderRequest.PlanReport(
+                                                     projectId = uiState.currentWorkspace.id,
+                                                     planId = plan.id,
+                                                     sessionId = plan.sessionId,
+                                                     title = plan.title,
+                                                 ),
+                                                 ArReaderShell.MODAL,
                                              ),
-                                             ArReaderShell.MODAL,
-                                         ),
-                                     )
-                                 },
-                                todos = uiState.todos,
-                                mcps = uiState.mcps,
-                                skills = uiState.skills,
-                                rawMessages = uiState.rawMessages,
-                                expandedRawSeqs = uiState.expandedRawSeqs,
-                                // ST1R：composer 草稿种子只取当前会话草稿（不再经 composerDraft 兜底 homeDraft，防跨域串草稿）
-                                draftText = uiState.currentSession?.id?.let { uiState.sessionDrafts[it] },
-                                onActiveDraft = { activeComposerDraft.value = it },
-                                models = enabledModels,
-                                providerNames = providerNames,
-                                reasoningMenus = reasoningMenus,
-                                apiKeys = activeApiKeys,
-                                currentApiKeyId = uiState.currentApiKeyId,
-                                currentApiKeyLabel = uiState.currentApiKey,
-                                attachments = uiState.pendingAttachments,
-                                pendingImages = uiState.pendingImages,
-                                pendingPastedTexts = uiState.pendingPastedTexts,
-                                modelSupportsImages = uiState.modelSupportsImages,
-                                imageStrippedNotice = uiState.imageStrippedNotice,
-                                // 助理模式右侧三 Tab 面板（任务 / 身份 / 密码）
-                                assistantPanelTab = uiState.assistantPanelTab,
-                                assistantTaskDetailId = uiState.assistantTaskDetailId,
-                                assistantTasks = uiState.assistantTasks,
-                                assistantPersona = uiState.assistantPersona,
-                                assistantMemories = uiState.assistantMemories,
-                                assistantCredentialSites = uiState.assistantCredentialSites,
-                                assistantCredentials = uiState.assistantCredentials,
-                                // ST3：子代理详情面板数据切片（开合/停止经下方 onIntent 转发 CloseSubagentPanel / CancelAgentJob）
-                                subagentPanel = uiState.subagentPanel,
-                                sessionAgentDialog = uiState.sessionAgentDialog,
-                                settingsProviders = uiState.settingsData.providers,
-                            )
-                        }
-
-                        ArScreenRoute.BOARD -> {
-                            ArBoardView(
-                                workspace = uiState.currentWorkspace,
-                                requirements = uiState.requirements,
-                                onBackToChat = {
-                                    viewModel.processIntent(ArWorkspaceIntent.CloseBoard)
-                                },
-                                onAddRequirement = {
-                                    viewModel.processIntent(ArWorkspaceIntent.OpenAddTaskModal)
-                                },
-                                onOpenRequirementDetail = { req ->
-                                    viewModel.processIntent(ArWorkspaceIntent.OpenRequirementDetail(req))
+                                         )
+                                     },
+                                    todos = uiState.todos,
+                                    mcps = uiState.mcps,
+                                    skills = uiState.skills,
+                                    rawMessages = uiState.rawMessages,
+                                    expandedRawSeqs = uiState.expandedRawSeqs,
+                                    // ST1R：composer 草稿种子只取当前会话草稿（不再经 composerDraft 兜底 homeDraft，防跨域串草稿）
+                                    draftText = uiState.currentSession?.id?.let { uiState.sessionDrafts[it] },
+                                    onActiveDraft = { activeComposerDraft.value = it },
+                                    models = enabledModels,
+                                    providerNames = providerNames,
+                                    reasoningMenus = reasoningMenus,
+                                    apiKeys = activeApiKeys,
+                                    currentApiKeyId = uiState.currentApiKeyId,
+                                    currentApiKeyLabel = uiState.currentApiKey,
+                                    attachments = uiState.pendingAttachments,
+                                    pendingImages = uiState.pendingImages,
+                                    pendingPastedTexts = uiState.pendingPastedTexts,
+                                    modelSupportsImages = uiState.modelSupportsImages,
+                                    imageStrippedNotice = uiState.imageStrippedNotice,
+                                    // 助理模式右侧三 Tab 面板（任务 / 身份 / 密码）
+                                    assistantPanelTab = uiState.assistantPanelTab,
+                                    assistantTaskDetailId = uiState.assistantTaskDetailId,
+                                    assistantTasks = uiState.assistantTasks,
+                                    assistantPersona = uiState.assistantPersona,
+                                    assistantMemories = uiState.assistantMemories,
+                                    assistantCredentialSites = uiState.assistantCredentialSites,
+                                    assistantCredentials = uiState.assistantCredentials,
+                                    // ST3：子代理详情面板数据切片（开合/停止经下方 onIntent 转发 CloseSubagentPanel / CancelAgentJob）
+                                    subagentPanel = uiState.subagentPanel,
+                                    sessionAgentDialog = uiState.sessionAgentDialog,
+                                    settingsProviders = uiState.settingsData.providers,
+                                )
+                            },
+                            board = {
+                                // 挂起提问（ask_user pending）：从当前会话时间线的交互卡投影，失效卡不计入。
+                                val pendingQuestions = remember(uiState.sessionTimeline, uiState.interactions.expired) {
+                                    uiState.sessionTimeline?.items?.flatMap { item ->
+                                        val messages = when (item) {
+                                            is ArTimelineItem.Message -> listOf(item.message)
+                                            is ArTimelineItem.Tools -> item.messages
+                                            is ArTimelineItem.Process, is ArTimelineItem.Artifacts -> emptyList()
+                                        }
+                                        messages.mapNotNull { message ->
+                                            val card = message.interaction as? ArConversationInteraction.Question
+                                                ?: return@mapNotNull null
+                                            if (card.answers != null || card.declined ||
+                                                card.key in uiState.interactions.expired
+                                            ) return@mapNotNull null
+                                            ArProjectCenterPendingQuestion(
+                                                key = card.key,
+                                                title = card.request.questions.firstOrNull()?.prompt
+                                                    ?.takeIf { it.isNotBlank() } ?: card.request.id,
+                                            )
+                                        }
+                                    } ?: emptyList()
                                 }
-                            )
-                        }
-                    }
+                                val centerDashboard = remember(
+                                    uiState.requirements,
+                                    uiState.projectPlans,
+                                    pendingQuestions,
+                                ) {
+                                    computeProjectCenterDashboard(
+                                        uiState.requirements,
+                                        uiState.projectPlans,
+                                        pendingQuestions,
+                                    )
+                                }
+                                ArBoardView(
+                                    workspace = uiState.currentWorkspace,
+                                    requirements = uiState.requirements,
+                                    docCenterItems = uiState.docCenterItems,
+                                    sessions = uiState.sessions,
+                                    plans = uiState.projectPlans,
+                                    projectCenterDashboard = centerDashboard,
+                                    projectUsage = uiState.projectCenterUsage,
+                                    projectUsageLoading = uiState.projectCenterUsageLoading,
+                                    projectUsageError = uiState.projectCenterUsageError,
+                                    onBackToChat = {
+                                        viewModel.processIntent(ArWorkspaceIntent.CloseBoard)
+                                    },
+                                    onAddRequirement = {
+                                        viewModel.processIntent(ArWorkspaceIntent.OpenAddTaskModal)
+                                    },
+                                    onOpenRequirementDetail = { req ->
+                                        viewModel.processIntent(ArWorkspaceIntent.OpenRequirementDetail(req))
+                                    },
+                                    // 点文档中心条目发 Intent；VM 读真契约正文 + 标记已读，复用阅读壳三态。
+                                    onOpenDocument = { doc ->
+                                        viewModel.processIntent(ArWorkspaceIntent.BoardPaneOpenDoc(doc))
+                                    },
+                                    onCreateDocument = {
+                                        viewModel.processIntent(ArWorkspaceIntent.OpenDocCreateModal)
+                                    },
+                                    onOpenPlan = { planId ->
+                                        viewModel.processIntent(
+                                            ArWorkspaceIntent.OpenPlanDetail(uiState.currentWorkspace.id, planId)
+                                        )
+                                    },
+                                    // 项目中心会话行走与提问一致的「选中会话 → 回工作区」两连 Intent。
+                                    onOpenSession = { session ->
+                                        viewModel.processIntent(ArWorkspaceIntent.SelectSession(session.id))
+                                        viewModel.processIntent(
+                                            ArWorkspaceIntent.NavigateTo(ArScreenRoute.WORKSPACE)
+                                        )
+                                    },
+                                    onOpenQuestion = { conversationId, _ ->
+                                        viewModel.processIntent(ArWorkspaceIntent.SelectSession(conversationId))
+                                        viewModel.processIntent(
+                                            ArWorkspaceIntent.NavigateTo(ArScreenRoute.WORKSPACE)
+                                        )
+                                    },
+                                    onRetryUsage = {
+                                        viewModel.processIntent(
+                                            ArWorkspaceIntent.ProjectCenterRefreshUsage(uiState.currentWorkspace.id)
+                                        )
+                                    },
+                                )
+                            },
+                        ),
+                    )
                 }
             }
 
             // 全局需求详情整窗推入页：保留上一张卡作为退出动画帧
             var detailPageCard by remember { mutableStateOf<ArRequirementItem?>(null) }
             val openCard = uiState.activeRequirementDrawer
+            // 退出动画需要上一张卡做末帧；退出时（openCard==null）保留旧值直到动画收尾，仅由动画分支消费
             if (openCard != null) detailPageCard = openCard
             if (uiState.settingsData.reducedMotion) {
                 if (openCard != null) {
@@ -481,6 +576,9 @@ private fun ArMainScreenContent(
                         }.orEmpty(),
                         // 当前项目工作会话流：页面内「正在处理」由 RUNNING 实时派生，不落库
                         sessions = uiState.sessions,
+                        onPlanDevelopment = { id, title ->
+                            viewModel.processIntent(ArWorkspaceIntent.StartRequirementPlanning(id, title))
+                        },
                         onSaveChanges = { staged, note, decision ->
                             viewModel.processIntent(
                                 ArWorkspaceIntent.SaveRequirementChanges(
@@ -562,6 +660,9 @@ private fun ArMainScreenContent(
                             }.orEmpty(),
                             // 当前项目工作会话流：页面内「正在处理」由 RUNNING 实时派生，不落库
                             sessions = uiState.sessions,
+                            onPlanDevelopment = { id, title ->
+                                viewModel.processIntent(ArWorkspaceIntent.StartRequirementPlanning(id, title))
+                            },
                             onSaveChanges = { staged, note, decision ->
                                 viewModel.processIntent(
                                     ArWorkspaceIntent.SaveRequirementChanges(

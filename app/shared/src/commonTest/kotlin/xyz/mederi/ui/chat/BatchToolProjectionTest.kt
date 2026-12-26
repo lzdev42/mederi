@@ -57,7 +57,7 @@ class BatchToolProjectionTest {
     fun parentBatchFailureKeepsOneGenericRowAndOriginalError() {
         val call = ToolCallUi("batch-1", "batch", ToolCallState.Failed(input, "original failure"), isFailed = true)
         val group = groupToolCallsByAction(listOf(call)).single()
-        assertEquals(ToolActionKind.OTHER, group.kind)
+        assertEquals(ToolActionKind.BATCH, group.kind)
         assertEquals(listOf(call), group.calls)
     }
 

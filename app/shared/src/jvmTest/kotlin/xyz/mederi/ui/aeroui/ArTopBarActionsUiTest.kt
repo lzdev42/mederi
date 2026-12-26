@@ -188,59 +188,6 @@ class ArTopBarActionsUiTest {
     }
 
     /** 菜单与删除确认的实际渲染截图，供交付验收查看。 */
-    @Test
-    fun `workspace action menu and delete confirmation render`() = withChineseLocale {
-        val pending = mutableStateOf<Pair<ArWorkspaceItem, ArItemActionKind>?>(null)
-        runDesktopComposeUiTest(width = 900, height = 700) {
-            setContent {
-                ArTheme(mode = ArThemeMode.DARK) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(LocalArColors.current.bgBase),
-                    ) {
-                        ArWorkspaceDropdownPopup(
-                            isOpen = true,
-                            workspaces = listOf(
-                                ArWorkspaceItem(id = "ws-1", name = "Alpha", path = "/tmp/alpha"),
-                                ArWorkspaceItem(id = "ws-2", name = "Beta", path = "/tmp/beta"),
-                            ),
-                            currentWorkspaceId = "ws-1",
-                            onSelectWorkspace = {},
-                            onActionRequest = { ws, kind -> pending.value = ws to kind },
-                            onClose = {},
-                        )
-                        val target = pending.value?.first
-                        ArItemActionModals(
-                            action = pending.value?.second,
-                            currentName = target?.name.orEmpty(),
-                            deleteTitle = "删除项目",
-                            deleteMessage = target?.let { "确定删除项目「${it.name}」吗？" }.orEmpty(),
-                            renameTitle = "重命名",
-                            onDelete = {},
-                            onRename = {},
-                            onClose = { pending.value = null },
-                        )
-                    }
-                }
-            }
-            val outputDir = File("build/reports/arui-item-actions").apply { mkdirs() }
-            onAllNodesWithContentDescription("更多操作")[0].performClick()
-            // 下拉弹层是独立 Compose 根窗口，onRoot() 会命中多根；按真实节点抓渲染结果
-            ImageIO.write(
-                onNodeWithText("删除").captureToImage().toAwtImage(),
-                "PNG",
-                File(outputDir, "workspace-actions-menu-delete.png"),
-            )
-            onNodeWithText("删除").performClick()
-            ImageIO.write(
-                onNodeWithText("删除项目").captureToImage().toAwtImage(),
-                "PNG",
-                File(outputDir, "workspace-delete-confirm-title.png"),
-            )
-        }
-    }
-
     private inline fun withChineseLocale(block: () -> Unit) {
         val locale = Locale.getDefault()
         Locale.setDefault(Locale.SIMPLIFIED_CHINESE)

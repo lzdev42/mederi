@@ -22,7 +22,6 @@ import xyz.mederi.core.contract.models.PlanApprovalRequest
 import xyz.mederi.theme.AppTheme
 import xyz.mederi.ui.aeroui.components.ArPlanApprovalCard
 import xyz.mederi.ui.aeroui.theme.ArTheme
-import xyz.mederi.ui.components.PlanApprovalCard
 import java.io.File
 import javax.imageio.ImageIO
 import kotlin.test.Test
@@ -49,28 +48,6 @@ class PlanReapprovalCardUiTest {
         status = "PENDING",
         version = 2,
     )
-
-    @Test
-    fun legacyCardShowsRevisionVersion() = runComposeUiTest {
-        val label = mutableStateOf("")
-        setContent {
-            AppTheme {
-                label.value = if (revisedPending.version > 1) {
-                    stringResource(Res.string.plan_version_reapproval, revisedPending.version)
-                } else stringResource(Res.string.plan_version_label, revisedPending.version)
-                Box(Modifier.width(360.dp)) {
-                    PlanApprovalCard(
-                        request = revisedPending,
-                        onApprove = {},
-                        onOpenInExtension = {},
-                        modifier = Modifier.testTag("legacy-plan-card"),
-                    )
-                }
-            }
-        }
-        onNodeWithText(label.value).assertIsDisplayed()
-        screenshot("legacy-plan-card", "legacy-reapproval-v2")
-    }
 
     @Test
     fun arCardShowsRevisionVersion() = runComposeUiTest {

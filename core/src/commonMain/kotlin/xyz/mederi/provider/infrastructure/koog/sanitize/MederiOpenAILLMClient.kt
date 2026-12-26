@@ -52,9 +52,11 @@ import ai.koog.agents.core.tools.ToolDescriptor
 import kotlin.time.TimeSource
 import xyz.mederi.config.MederiIdentity
 import xyz.mederi.debug.DebugLog
+import xyz.mederi.debug.ErrorCollector
 import xyz.mederi.debug.StreamCloseDiagnostics
 import xyz.mederi.debug.StreamTimingLog
 import xyz.mederi.debug.StreamTrace
+import xyz.mederi.domain.model.EMPTY_TOOL_OUTPUT_PLACEHOLDER
 import xyz.mederi.http.SseIdleTimeoutException
 import xyz.mederi.http.SSE_IDLE_TIMEOUT
 import xyz.mederi.infrastructure.koog.InboundToolArgumentsResult
@@ -190,7 +192,7 @@ class MederiOpenAILLMClient(
         return chatParams.copy(store = false)
     }
 
-    /** OpenCode API（Zen / Go）要求每条会话请求携带稳定的 `x-opencode-session` 请求头（值为会话 ID）。 */
+    /** OpenCode API（opencode.ai 端点，如内置的 OpenCode Go）要求每条会话请求携带稳定的 `x-opencode-session` 请求头（值为会话 ID）。 */
     private fun openCodeSessionHeaders(prompt: Prompt): Map<String, String> =
         if (isOpenCodeOrigin) {
             promptCacheKey(prompt)?.let { mapOf(OPENCODE_SESSION_HEADER to it) }.orEmpty()
@@ -600,7 +602,8 @@ class MederiOpenAILLMClient(
                                         val text = part.parts.singleOrNull() as? MessagePart.Text
                                         if (text != null || custom) {
                                             require(text != null) { "Responses custom tool result must be text" }
-                                            put("output", text.text)
+                                            // 空 output 会被严格校验的端点判为缺少必填参数（400）；统一占位文本
+                                            put("output", text.text.ifBlank { EMPTY_TOOL_OUTPUT_PLACEHOLDER })
                                         } else {
                                             put("output", buildJsonArray {
                                                 part.parts.forEach { add(encodeResponsesContent(it)) }
@@ -1398,6 +1401,10 @@ class MederiOpenAILLMClient(
         var sawDone = false
         var bytesReceived = 0L
         var linesReceived = 0
+        // 流遥测：起始时间进入流式时记录一次，按已收 SSE data 帧累计帧数与字符数。
+        val streamStartNanos = System.nanoTime()
+        var streamCharsReceived = 0L
+        var streamChunksReceived = 0
         // 原始 SSE 行 ring buffer（data: 过滤前）+ 非 data: 错误信号行——供断流诊断
         val lastRawLines = ArrayDeque<String>()
         val errorSseLines = mutableListOf<String>()
@@ -1447,6 +1454,8 @@ class MederiOpenAILLMClient(
                     .map { line -> line.removePrefix("data:").trim() }
                     .onEach { data ->
                         if (data == "[DONE]" || (stopOnEmptyData && data.isEmpty())) sawDone = true
+                        streamChunksReceived++
+                        streamCharsReceived += data.length
                     }
                     .takeWhile { data -> data != "[DONE]" && (!stopOnEmptyData || data.isNotEmpty()) }
                     .onCompletion { error ->
@@ -1486,6 +1495,14 @@ class MederiOpenAILLMClient(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            // 采集边界：collect 在 TurnExecutor 等上层调用，拿不到帧循环计数；
+            // 将遥测挂到异常上随异常传递，由 ErrorCollector.collect 填入 ErrorContext 对应字段。
+            ErrorCollector.attachStreamTelemetry(
+                e,
+                elapsedMs = (System.nanoTime() - streamStartNanos) / 1_000_000L,
+                charsReceived = streamCharsReceived,
+                chunksReceived = streamChunksReceived
+            )
             DebugLog.error(
                 "SSE",
                 "$logPrefix streaming failed: lines=$linesReceived, bytes=$bytesReceived, sawDone=$sawDone, " +

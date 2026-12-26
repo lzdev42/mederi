@@ -395,6 +395,26 @@ class VerticalTextBlock(
 }
 
 /**
+ * HTML 原型块：```html 围栏且内容为自包含 HTML 页面时由 HtmlPrototypeProcessor 转换。
+ * 桌面 JVM 端以 KBrowser 活 webview 内嵌渲染，其余平台降级源码展示。
+ */
+class HtmlPrototypeBlock(
+    /** HTML 源码（自包含页面或完整页面片段）；文件引用形态（sourceFile 非空）下为空串 */
+    override var literal: String = "",
+    /**
+     * 原型文件引用（文件形态）：绝对路径或 file:// URL，指向宿主文件系统上的自包含 HTML 文件。
+     * null = 内联形态（literal 携带源码）。
+     */
+    var sourceFile: String? = null,
+    /** 容器固定高度约束，如 "640dp"、"640px"；null = 渲染层用默认高度 */
+    var height: String? = null,
+    /** Kramdown / Pandoc 风格扩展属性集 */
+    var attributes: Attributes = Attributes(),
+) : LeafNode() {
+    override fun <R> accept(visitor: NodeVisitor<R>): R = visitor.visitHtmlPrototypeBlock(this)
+}
+
+/**
  * 多列布局容器：`:::columns` 到 `:::`。
  *
  * 语法：

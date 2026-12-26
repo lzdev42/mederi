@@ -23,7 +23,7 @@ enum class ProviderAuthentication { API_KEY, CHATGPT_OAUTH }
  * @param responseSanitization 是否需要响应清洗（供应商返回字段不标准，如 vLLM 兼容端点）。
  *   注意：配了 [reasoningParameter] 的供应商会自动使用 [MederiOpenAILLMClient]（能解析推理内容），
  *   无需额外开启此标志。此标志主要用于无推理但有非标准字段名的供应商。
- * @param modelsDevKey models.dev 目录的供应商 key（如 "agnes"、"opencode"）。
+ * @param modelsDevKey models.dev 目录的供应商 key（如 "agnes"、"opencode-go"）。
  *   用于模型元数据同步时的精确匹配；null = 按端点 baseUrl 自动匹配目录。
  *   内置供应商创建时写入，自定义供应商通常为 null。
  */
@@ -52,6 +52,14 @@ data class Provider(
      * null 表示未按供应商设置，走全局默认区间。
      */
     val retryMaxDelaySeconds: Int? = null,
+    /**
+     * 用户点「刷新模型」时，端点 + 目录元数据是否覆盖存量（含用户手动设置的图片能力覆盖）：
+     * - false（默认）= 刷新只增删列表，不改写存量模型元数据；
+     * - true = 远端仍在的 FETCHED 存量按 端点 > 目录 > 本地 重算元数据；MANUAL 模型永不进自动合并，仅列表层面保留。
+     *
+     * 系统任何时候都不会主动写存量：本开关只改变用户显式点「刷新模型」时的行为。
+     */
+    val metadataOverridesManual: Boolean = false,
     @Transient
     val apiKeys: List<ProviderApiKey> = emptyList(),
     val authentication: ProviderAuthentication = ProviderAuthentication.API_KEY,

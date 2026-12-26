@@ -87,6 +87,10 @@ class SessionManagerImpl(
     private val projectsDir: java.io.File? = null,
     /** artifact 物化器（持久化模式注入；纯内存/测试为 null）。 */
     private val artifactMaterializer: xyz.mederi.artifact.ArtifactMaterializer? = null,
+    /** 文档引用存在性守卫（持久化模式注入；读取消息时内存降级悬空引用，绝不写库）。 */
+    private val artifactReferenceGuard: xyz.mederi.artifact.ArtifactReferenceGuard? = null,
+    /** 影子仓库服务（持久化模式由 Mederi.create 单例注入；纯内存/测试为 null）。 */
+    private val shadowRepoService: xyz.mederi.shadow.ShadowRepoService? = null,
 ) : SessionManager {
 
     private val turnExecutor = TurnExecutor(
@@ -110,6 +114,7 @@ class SessionManagerImpl(
         modelRequestStore = modelRequestStore,
         projectsDir = projectsDir,
         artifactMaterializer = artifactMaterializer,
+        shadowRepoService = shadowRepoService,
     )
 
     override suspend fun list(): List<Session> = sessionStore.list()
@@ -382,8 +387,13 @@ class SessionManagerImpl(
         turnExecutor.compressHistory(id)
     }
 
-    override suspend fun listMessages(id: String): List<Message> =
-        historyStore.load(id)
+    override suspend fun listMessages(id: String): List<Message> {
+        val messages = historyStore.load(id)
+        val guard = artifactReferenceGuard ?: return messages
+        // 读取路径只在返回值里降级，不调用 updateMessage；持久清理归物化/启动对账。
+        val projectId = sessionStore.get(id)?.projectId ?: return messages
+        return messages.map { guard.sanitizeAssistantMessage(it, projectId) }
+    }
 
     override suspend fun listModelRequests(id: String): List<ModelRequestRecord> =
         modelRequestStore.list(id)
@@ -418,8 +428,11 @@ class SessionManagerImpl(
         turnExecutor.stopBrowserTask(taskId)
 
     override suspend fun getMessage(id: String, messageId: String): Message {
-        return historyStore.load(id).firstOrNull { it.id == messageId }
+        val message = historyStore.load(id).firstOrNull { it.id == messageId }
             ?: throw NoSuchElementException("Message not found: $messageId")
+        val guard = artifactReferenceGuard ?: return message
+        val projectId = sessionStore.get(id)?.projectId ?: return message
+        return guard.sanitizeAssistantMessage(message, projectId)
     }
 
     override suspend fun getFileDiffs(id: String, messageId: String?): List<FileDiff> {

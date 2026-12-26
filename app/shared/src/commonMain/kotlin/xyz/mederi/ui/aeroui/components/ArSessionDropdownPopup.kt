@@ -19,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
@@ -45,6 +46,8 @@ fun ArSessionDropdownPopup(
     onNewSession: () -> Unit,
     onActionRequest: (ArSessionItem, ArItemActionKind) -> Unit,
     onClose: () -> Unit,
+    /** false 时隐藏行尾的删除/改名入口（概览「更多」菜单只需选择 + 新建） */
+    showInlineActions: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalArColors.current
@@ -116,7 +119,7 @@ fun ArSessionDropdownPopup(
                         onClose()
                         onSelectSession(s)
                     },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).testTag("ar-session-dropdown-${s.id}")
                 ) {
                     Box(
                         modifier = Modifier
@@ -140,16 +143,18 @@ fun ArSessionDropdownPopup(
                     )
                 }
                 // 选中态仅靠颜色/字重区分，行尾改放更多操作入口
-                ArItemActionsMenu(
-                    onDeleteRequest = {
-                        onClose()
-                        onActionRequest(s, ArItemActionKind.DELETE)
-                    },
-                    onRenameRequest = {
-                        onClose()
-                        onActionRequest(s, ArItemActionKind.RENAME)
-                    },
-                )
+                if (showInlineActions) {
+                    ArItemActionsMenu(
+                        onDeleteRequest = {
+                            onClose()
+                            onActionRequest(s, ArItemActionKind.DELETE)
+                        },
+                        onRenameRequest = {
+                            onClose()
+                            onActionRequest(s, ArItemActionKind.RENAME)
+                        },
+                    )
+                }
             }
         }
     }

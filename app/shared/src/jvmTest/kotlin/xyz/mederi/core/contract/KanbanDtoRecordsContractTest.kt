@@ -49,7 +49,8 @@ class KanbanDtoRecordsContractTest {
                     type = "REQUIREMENT",
                     title = "原始卡",
                     summary = "摘要",
-                    detail = "详情",
+                    // REQUIREMENT 卡走 PRD 五章门禁，夹具须齐备五章。
+                    detail = "# 问题定义\n夹具\n# 范围边界\n夹具\n# 需求与场景\n夹具\n# 规则模型\n夹具\n# 验收标准\n夹具",
                     status = "BACKLOG",
                 ),
             ).getOrThrow()

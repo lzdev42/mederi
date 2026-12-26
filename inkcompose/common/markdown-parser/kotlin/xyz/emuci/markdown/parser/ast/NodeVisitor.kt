@@ -36,6 +36,7 @@ interface NodeVisitor<R> {
     fun visitCustomContainer(node: CustomContainer): R
     fun visitDiagramBlock(node: DiagramBlock): R
     fun visitVerticalTextBlock(node: VerticalTextBlock): R
+    fun visitHtmlPrototypeBlock(node: HtmlPrototypeBlock): R
     fun visitColumnsLayout(node: ColumnsLayout): R
     fun visitColumnItem(node: ColumnItem): R
     fun visitPageBreak(node: PageBreak): R

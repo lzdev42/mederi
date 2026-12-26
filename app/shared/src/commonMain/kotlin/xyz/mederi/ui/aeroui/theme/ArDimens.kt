@@ -11,6 +11,9 @@ import kotlin.math.roundToInt
  * 页面与组件统一引用此处常量，修改一处即可全局联动生效。
  */
 object ArDimens {
+    /** 滚动跟随贴底判定容差：firstVisibleItemScrollOffset ≤ 此像素值视为已贴底（reverseLayout 下 index 0 = 底部） */
+    const val BottomFollowTolerancePx: Int = 12
+
     // -------------------------------------------------------------
     // 1. 内容区最大宽度 (Content Max Widths)
     // -------------------------------------------------------------
@@ -52,6 +55,17 @@ object ArDimens {
 
     /** 需求看板单列泳道固定宽度（横向滚动布局；伴聊面板已移除，列宽取原 236dp 的 1.5 倍填满宽屏，小屏横向滚动） */
     val BoardColumnWidth: Dp = 354.dp
+
+    /** 需求看板第四栏（项目知识库 + 仪表盘）固定宽度；三列泳道宽度不受影响。 */
+    val BoardSidePaneWidth: Dp = 300.dp
+
+    /**
+     * 显示看板第四栏所需的最小容器宽度。
+     * 推导：3 × BoardColumnWidth(354) + 2 × 12（泳道间距）+ 12（第四栏间距）
+     *       + BoardSidePaneWidth(300) + 2 × 20（页面 padding）= 1438dp，
+     * 再留约 42dp 给左右栏/边框预留 → 取整 1480dp。窄于此值仅显示三列并横向滚动。
+     */
+    val BoardSidePaneMinContainerWidth: Dp = 1480.dp
 
     // -------------------------------------------------------------
     // 3. 输入框人体工学规格 (Composer Dimensions)

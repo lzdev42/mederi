@@ -38,6 +38,7 @@ import xyz.emuci.markdown.renderer.block.RenderCustomContainerBlockModel
 import xyz.emuci.markdown.renderer.block.RenderDefinitionListBlockModel
 import xyz.emuci.markdown.renderer.block.RenderDefinitionListLayoutBlockModel
 import xyz.emuci.markdown.renderer.block.RenderDiagramBlockWidgetModel
+import xyz.emuci.markdown.renderer.block.RenderHtmlPrototypeWidgetModel
 import xyz.emuci.markdown.renderer.block.RenderVerticalTextBlockWidgetModel
 import xyz.emuci.markdown.renderer.block.RenderDirectiveFallbackBlockModel
 import xyz.emuci.markdown.renderer.block.RenderFigureBlockModel
@@ -71,6 +72,8 @@ import xyz.emuci.markdown.renderer.internal.core.model.FigureBlockModel
 import xyz.emuci.markdown.renderer.internal.core.model.FootnoteDefinitionBlockModel
 import xyz.emuci.markdown.renderer.internal.core.model.HeadingBlockModel
 import xyz.emuci.markdown.renderer.internal.core.model.HtmlBlockModel
+import xyz.emuci.markdown.renderer.internal.core.model.HtmlPrototypeBlockModel
+import xyz.emuci.markdown.renderer.internal.core.model.HtmlPrototypeWidgetModel
 import xyz.emuci.markdown.renderer.internal.core.model.InternalRenderBlockModel
 import xyz.emuci.markdown.renderer.internal.core.model.ListBlockModel
 import xyz.emuci.markdown.renderer.internal.core.model.MathBlockModel
@@ -452,6 +455,11 @@ private fun PaintRenderBlock(block: LayoutRenderBlockModel) {
             modifier = Modifier.fillMaxWidth(),
         )
 
+        is HtmlPrototypeBlockModel -> RenderHtmlPrototypeWidgetModel(
+            model = renderBlock.widget as HtmlPrototypeWidgetModel,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
         is ThematicBreakBlockModel -> ThematicBreakRenderer(
             modifier = Modifier.fillMaxWidth(),
         )
@@ -602,6 +610,11 @@ private fun PaintWidgetBlock(
         )
 
         is VerticalTextBlockWidgetModel -> RenderVerticalTextBlockWidgetModel(
+            model = widget,
+            modifier = modifier,
+        )
+
+        is HtmlPrototypeWidgetModel -> RenderHtmlPrototypeWidgetModel(
             model = widget,
             modifier = modifier,
         )

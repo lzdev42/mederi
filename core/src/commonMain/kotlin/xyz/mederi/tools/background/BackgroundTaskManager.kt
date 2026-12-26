@@ -139,7 +139,20 @@ class BackgroundTaskManager(
                     )
                 )
                 val outputFuture = FutureTask {
-                    process.inputStream.bufferedReader().use { it.readText() }
+                    val maxChars = 4 * 1024 * 1024
+                    val captured = StringBuilder()
+                    val buffer = CharArray(4096)
+                    process.inputStream.bufferedReader().use { reader ->
+                        while (true) {
+                            val count = reader.read(buffer)
+                            if (count < 0) break
+                            // 超上限后继续 drain 到流尾，避免管道写满令子进程阻塞。
+                            if (captured.length < maxChars) {
+                                captured.append(buffer, 0, minOf(count, maxChars - captured.length))
+                            }
+                        }
+                    }
+                    captured.toString()
                 }
                 Thread(outputFuture, MederiIdentity.PRODUCT_NAME + "-background-command-output").apply { isDaemon = true; start() }
 

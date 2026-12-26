@@ -20,16 +20,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.ChevronDown
 import compose.icons.feathericons.ChevronRight
@@ -91,12 +87,12 @@ fun ArAccordionRow(
                     Spacer(modifier = Modifier.width(6.dp))
                 }
                 // 标题非加权 + 限宽（对齐 ProcessRow 成熟模式）：Row 先量非 weighted 子项，
-                // 若标题挂 weight(1f) 而长摘要（如推理预览 softWrap=false 单行）先量吃光宽度，
-                // 标题会分到 0 宽逐字换行（竖排假象）。标题限 200dp 内自适应、单行省略；
+                // 若标题挂 weight(1f) 而长摘要（如推理预览）先量吃光宽度，
+                // 标题会分到 0 宽逐字换行（竖排假象）。标题限 200dp 内自适应，最多换 2 行；
                 // 剩余宽度全部留给 summaryContent（Box weight(1f) 弹性）。
                 // 因此默认分支必须保留旧布局（推理行长预览需要占满剩余宽度）；工具行另走
                 // titleFillsWidth：状态文案短且需贴紧箭头，改由标题加权吃满。
-                Text(
+                ArWrapTitle(
                     text = title,
                     modifier = if (titleFillsWidth) {
                         Modifier
@@ -107,11 +103,7 @@ fun ArAccordionRow(
                             .widthIn(max = 200.dp)
                             .padding(end = ArDimens.SpacingSm)
                     },
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
                     color = if (isExpanded) colors.textPrimary else colors.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
 
                 if (summaryContent != null) {

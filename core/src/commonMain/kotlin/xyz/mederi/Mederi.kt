@@ -1,5 +1,7 @@
 package xyz.mederi
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import xyz.mederi.api.McpMarketApi
 import xyz.mederi.api.McpServerApi
 import xyz.mederi.api.ModelApi
@@ -20,14 +22,20 @@ import xyz.mederi.api.impl.SkillApiImpl
 import xyz.mederi.api.impl.SubagentConfigApiImpl
 import xyz.mederi.artifact.ArtifactMaterializer
 import xyz.mederi.artifact.ArtifactEnvelopeRestore
+import xyz.mederi.artifact.ArtifactReferenceGuard
 import xyz.mederi.artifact.DocumentFileStore
 import xyz.mederi.artifact.DocumentStore
+import xyz.mederi.artifact.ProjectDocumentSummary
 import xyz.mederi.artifact.SqliteDocumentCascade
+import xyz.mederi.doccenter.ProjectDocCenterDoc
+import xyz.mederi.doccenter.ProjectDocCenterItem
+import xyz.mederi.doccenter.ProjectDocStore
 import xyz.mederi.tools.subagent.SubagentConfigManager
 import xyz.mederi.config.ConfigMigrationRequester
 import xyz.mederi.config.MederiConfig
 import xyz.mederi.config.MederiIdentity
 import xyz.mederi.config.MederiPaths
+import xyz.mederi.domain.model.ModelRequestRecord
 import xyz.mederi.mcp.market.McpMarketManagerImpl
 import xyz.mederi.mcp.market.infrastructure.OfficialRegistrySource
 import xyz.mederi.mcp.engine.McpConnector
@@ -38,6 +46,7 @@ import xyz.mederi.provider.ProviderManager
 import xyz.mederi.provider.ProviderManagerImpl
 import xyz.mederi.session.SessionManager
 import xyz.mederi.session.SessionManagerImpl
+import xyz.mederi.skills.CdnSkillFileSync
 import xyz.mederi.skills.OfficialSkillSync
 import xyz.mederi.skills.SkillsRoot
 import xyz.mederi.skills.SkillManager
@@ -150,8 +159,12 @@ class Mederi private constructor(
     val documentStore: DocumentStore? = null,
     /** 项目文档正文文件存储；纯内存模式为 null。 */
     val documentFileStore: DocumentFileStore? = null,
+    /** 项目文档中心存储（docs/ 目录即真理源）；纯内存模式（无 paths）为 null。 */
+    val projectDocStore: ProjectDocStore? = null,
     /** 官方 skill 自动安装/更新引擎；纯内存模式（无 paths）为 null。 */
-    val officialSkills: OfficialSkillSync? = null
+    val officialSkills: OfficialSkillSync? = null,
+    /** CDN 逐文件条件 GET 同步引擎；纯内存模式（无 paths）为 null。 */
+    val cdnSkills: CdnSkillFileSync? = null
 ) {
     /**
      * 设置软件工作目录（真持久化：settings [ProjectManager.WORKING_DIRECTORY_KEY]）。
@@ -208,6 +221,21 @@ class Mederi private constructor(
         }
     }
 
+    /** CDN 逐文件同步：失败逐技能隔离并记日志，异常不外抛。 */
+    suspend fun syncCdnSkills() {
+        val sync = cdnSkills ?: return
+        try {
+            sync.sync().forEach { result ->
+                xyz.mederi.debug.DebugLog.info(
+                    "CdnSkills",
+                    "${result.skill}: ${result.outcome}" + (result.detail?.let { "; $it" } ?: ""),
+                )
+            }
+        } catch (e: Exception) {
+            xyz.mederi.debug.DebugLog.error("AiCore", "CDN skill 同步失败: ${e.message}", e)
+        }
+    }
+
     /**
      * 按项目 + docId 读取已物化的文档正文：只信 documents 索引里的 (projectId, path)，
      * 绝不采用消息里的绝对/展示路径。优先 content_md 备份，备份为空时读索引中的项目文档文件；
@@ -226,6 +254,96 @@ class Mederi private constructor(
             ?: throw xyz.mederi.api.exception.MederiNotFoundException("Document content unavailable: $docId")
         return content
     }
+
+    /** 项目文档列表（只读概要，不含正文/内部路径）；纯内存模式无 documents 索引时为空列表。 */
+    suspend fun listProjectDocuments(projectId: String): List<ProjectDocumentSummary> =
+        withContext(Dispatchers.IO) {
+            documentStore?.listByProject(projectId).orEmpty().map { doc ->
+                ProjectDocumentSummary(
+                    docId = doc.docId,
+                    title = doc.title,
+                    status = doc.status,
+                    mimeType = doc.mimeType,
+                    sizeBytes = doc.sizeBytes,
+                    lineCount = doc.lineCount,
+                    charCount = doc.charCount,
+                    createdAt = doc.createdAt,
+                )
+            }
+        }
+
+    // === 文档中心（目录即真理源；已读状态在 data.db，不进 meta.json） ===
+
+    /** 文档中心列表：最新版元数据 + 已读投影（read_at < 更新时间 = 未读）。纯内存模式为空。 */
+    suspend fun listProjectDocCenter(projectId: String): List<ProjectDocCenterItem> =
+        withContext(Dispatchers.IO) {
+            val store = projectDocStore ?: return@withContext emptyList()
+            store.list(projectId).map { item ->
+                val readAt = documentStore?.projectDocReadAt(projectId, item.docId) ?: 0L
+                ProjectDocCenterItem(
+                    docId = item.docId,
+                    title = item.title,
+                    category = item.category,
+                    version = item.version,
+                    updatedAt = item.updatedAt,
+                    author = item.author,
+                    description = item.description,
+                    unread = readAt < item.updatedAt,
+                    readOnly = item.readOnly,
+                )
+            }
+        }
+
+    /** 打开文档中心文档：最新版正文 + meta 修订记录（展示层拼接）。 */
+    suspend fun readProjectDocCenterDoc(projectId: String, docId: String): ProjectDocCenterDoc =
+        withContext(Dispatchers.IO) {
+            val store = projectDocStore ?: throw xyz.mederi.api.exception.MederiStateException(
+                "Project doc center unavailable (in-memory mode)"
+            )
+            val doc = store.read(projectId, docId) ?: throw xyz.mederi.api.exception.MederiNotFoundException(
+                "Project doc not found: $docId"
+            )
+            val latest = doc.meta.revisions.lastOrNull()
+            ProjectDocCenterDoc(
+                docId = doc.docId,
+                title = doc.meta.title,
+                category = doc.meta.category,
+                description = doc.meta.description,
+                version = doc.meta.currentVersion,
+                updatedAt = latest?.time ?: 0L,
+                author = latest?.author.orEmpty(),
+                content = doc.content,
+                readOnly = doc.readOnly,
+                revisions = doc.meta.revisions,
+            )
+        }
+
+    /** 标记文档中心文档已读（按项目键控，upsert；重复标记幂等）。 */
+    suspend fun markProjectDocRead(projectId: String, docId: String) = withContext(Dispatchers.IO) {
+        val store = documentStore ?: throw xyz.mederi.api.exception.MederiStateException(
+            "Project doc center unavailable (in-memory mode)"
+        )
+        store.markProjectDocRead(projectId, docId, System.currentTimeMillis())
+    }
+
+    /** 标记会话已读到当前时间（最后已读消息时间 epoch 毫秒）。 */
+    suspend fun markSessionRead(conversationId: String) = withContext(Dispatchers.IO) {
+        val store = sessionStore ?: throw xyz.mederi.api.exception.MederiStateException(
+            "Session store unavailable (in-memory mode)"
+        )
+        store.markRead(conversationId, System.currentTimeMillis())
+    }
+
+    /**
+     * 项目账本记录：会话 ID 集来自 [sessionManager]，用量条目来自 [sessions] 全库账本，
+     * 按 ownerSessionId（子代理请求归父会话）过滤后交给桥层与全局统计同一聚合管线。
+     */
+    suspend fun listModelRequestsForProject(projectId: String): List<ModelRequestRecord> =
+        withContext(Dispatchers.IO) {
+            val sessionIds = sessionManager.listByProject(projectId).map { it.id }.toSet()
+            if (sessionIds.isEmpty()) emptyList()
+            else sessions.listAllModelRequests().filter { it.ownerSessionId in sessionIds }
+        }
 
     companion object {
 
@@ -341,17 +459,18 @@ class Mederi private constructor(
             }
 
             val paths = configRoot?.let { MederiPaths(it, workingRoot).also { p -> p.ensureDirectories() } }
-            val officialSkills = paths?.let {
+            val skillsRoot = paths?.let {
+                SkillsRoot(settingsStore, java.io.File(workingRoot, MederiPaths.SKILLS_DIR_NAME).absolutePath)
+            }
+            val officialSkills = skillsRoot?.let {
                 OfficialSkillSync(
-                    skillsRoot = SkillsRoot(
-                        settingsStore,
-                        java.io.File(workingRoot, MederiPaths.SKILLS_DIR_NAME).absolutePath,
-                    ),
+                    skillsRoot = it,
                     sources = config.officialSkillSources,
                     refResolver = config.officialSkillRefResolver,
                     downloader = config.officialSkillArchiveDownloader,
                 )
             }
+            val cdnSkills = skillsRoot?.let { CdnSkillFileSync(skillsRoot = it, fetcher = config.cdnSkillFetcher) }
             // 诊断落盘目录由装配层单点注入；纯内存模式清空注入，不写家目录。
             xyz.mederi.debug.DebugLog.logDirectory = paths?.debugDir
 
@@ -375,6 +494,7 @@ class Mederi private constructor(
             // 必须先于 historyStore 建好，才能把级联注入其删除事务（无循环依赖）。
             val documentStore = dataDbm?.let(::DocumentStore)
             val documentFileStore = paths?.projectsDir?.let(::DocumentFileStore)
+            val projectDocStore = paths?.projectsDir?.let(::ProjectDocStore)
             val documentCascade = dataDbm?.let { db ->
                 documentStore?.let { SqliteDocumentCascade(db, it, documentFileStore) }
             }
@@ -409,8 +529,13 @@ class Mederi private constructor(
                 paths?.authDir
             )
             val providerManager = ProviderManagerImpl(providerStore, apiKeyStore, chatGptAuth)
+            // 影子仓服务必须单例复用（内部 knownRepos/repoLocks 依赖同实例）；纯内存/测试模式（无 paths）不装配。
+            val shadowRepoService = paths?.let { xyz.mederi.shadow.ShadowRepoService(it.shadowDir) }
             // settingsStore 供隐藏助理项目惰性读取软件工作目录（[ProjectManager.getOrCreateAssistantProject]）。
-            val projectManager = ProjectManagerImpl(projectStore, sessionStore, historyStore, diffStore, modelRequestStore, settingsStore = settingsStore)
+            val projectManager = ProjectManagerImpl(
+                projectStore, sessionStore, historyStore, diffStore, modelRequestStore,
+                settingsStore = settingsStore, shadowRepoService = shadowRepoService,
+            )
             val mcpServerManager = McpServerManagerImpl(mcpServerStore, mcpConnector)
             val mcpMarketManager = McpMarketManagerImpl(OfficialRegistrySource())
             // skills 需在 sessionManager 构造前就绪（注入系统提示词：所有工作角色一律挂目录清单）
@@ -455,7 +580,11 @@ class Mederi private constructor(
                 sessionStore = sessionStore
             )
             val artifactMaterializer = if (documentStore != null && documentFileStore != null) {
-                ArtifactMaterializer(historyStore, documentStore, documentFileStore, sessionStore)
+                ArtifactMaterializer(historyStore, documentStore, documentFileStore, sessionStore, projectDocStore)
+            } else null
+            // 引用守卫与物化器同源：纯内存/测试（无 documents Store）时保持 null。
+            val artifactReferenceGuard = if (documentStore != null && documentFileStore != null) {
+                ArtifactReferenceGuard(documentStore, documentFileStore)
             } else null
             val artifactEnvelopeRestore = if (artifactMaterializer != null && documentStore != null) {
                 ArtifactEnvelopeRestore(historyStore, sessionStore, documentStore)
@@ -488,6 +617,8 @@ class Mederi private constructor(
                 // 项目计划根来自软件工作目录注册表，执行链与 UI 链共用同一 projectsDir。
                 projectsDir = paths?.projectsDir,
                 artifactMaterializer = artifactMaterializer,
+                artifactReferenceGuard = artifactReferenceGuard,
+                shadowRepoService = shadowRepoService,
             )
 
             // === API 层装配 ===
@@ -532,7 +663,9 @@ class Mederi private constructor(
                 artifactEnvelopeRestore = artifactEnvelopeRestore,
                 documentStore = documentStore,
                 documentFileStore = documentFileStore,
-                officialSkills = officialSkills
+                projectDocStore = projectDocStore,
+                officialSkills = officialSkills,
+                cdnSkills = cdnSkills
             )
         }
 
@@ -612,6 +745,13 @@ class Mederi private constructor(
                     "CREATE INDEX IF NOT EXISTS idx_documents_project_doc ON documents(project_id, doc_id)",
                     "CREATE INDEX IF NOT EXISTS idx_documents_session ON documents(session_id)",
                     "CREATE INDEX IF NOT EXISTS idx_documents_message ON documents(message_id)"
+                ),
+                10 to listOf(
+                    // 文档中心已读状态：artifact documents 与会话各加一列（列已存在时 ALTER 报错被吞）；
+                    // 文档中心文档按 (project_id, doc_id) 单独键控，不污染 artifact 文档索引。
+                    "ALTER TABLE documents ADD COLUMN read_at INTEGER NOT NULL DEFAULT 0",
+                    "ALTER TABLE sessions ADD COLUMN last_read_at INTEGER NOT NULL DEFAULT 0",
+                    "CREATE TABLE IF NOT EXISTS doc_center_reads (project_id TEXT NOT NULL, doc_id TEXT NOT NULL, read_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (project_id, doc_id))"
                 )
             )
 
@@ -652,7 +792,7 @@ class Mederi private constructor(
         }
 
         /** 当前 data.db schema 版本（每次改 .sq schema 递增 + 加迁移脚本）。 */
-        internal const val DATA_DB_VERSION = 9
+        internal const val DATA_DB_VERSION = 10
 
         /** 创建 SQLite driver（WAL + 外键约束），建表。 */
         private fun createDriver(dbPath: String): app.cash.sqldelight.db.SqlDriver {

@@ -67,6 +67,7 @@ class PromptSkeletonContractTest {
         // WORKER 枚举值已删除，forSubagent 的 WORKER 分支随之消失——结构性保证不再生成该提示词。
         val workerRemoved = SubagentRole.entries.none { it.name == "WORKER" }
         val vlrInMain = approval.countOccurrences("vlr")
+        val htmlPrototypeInMain = approval.countOccurrences("HTML prototype")
         val reportingInMain = approval.contains("how it was verified")
 
         record("SK1_main_static_chars", staticChars.toString())
@@ -79,6 +80,7 @@ class PromptSkeletonContractTest {
         record("SK8_kanban_separator", kanbanSeparated.toString())
         record("SK9_worker_prompt_removed", if (workerRemoved) "removed" else "not_removed")
         record("SK10_vlr_in_main", vlrInMain.toString())
+        record("SK12_html_prototype_in_main", htmlPrototypeInMain.toString())
         record("SK11_reporting_in_main", reportingInMain.toString())
 
         assertTrue(staticChars > 0, "主代理骨架不得为空")
@@ -91,6 +93,7 @@ class PromptSkeletonContractTest {
         assertTrue(kanbanSeparated, "看板段必须以空行与顶层标题起始: $composed")
         assertTrue(workerRemoved, "WORKER 角色必须从枚举移除（提示词分支随之消失）")
         assertTrue(vlrInMain >= 1, "vlr 竖排渲染规则必须常驻主代理骨架（无工具承载，只有提示词）")
+        assertTrue(htmlPrototypeInMain >= 1, "html 原型活 webview 渲染规则必须常驻主代理骨架（无工具承载，只有提示词）")
         assertTrue(reportingInMain, "验收汇报四要素格式必须常驻主代理骨架（无工具承载，只有提示词）")
     }
 }

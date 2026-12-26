@@ -10,7 +10,7 @@ internal object AndroidMermaidDiskCache {
 
     private val defaultBaseDir: File by lazy {
         val tmp = System.getProperty("java.io.tmpdir") ?: "/data/local/tmp"
-        val dir = File(tmp, "inkcompose")
+        val dir = File(tmp, "inkcompose/mermaid")
         println("[AndroidMermaidDiskCache] defaultBaseDir initialized to: ${dir.absolutePath}")
         dir
     }
@@ -23,22 +23,21 @@ internal object AndroidMermaidDiskCache {
             val userHome = System.getProperty("user.home") ?: "."
             userHome + path.removePrefix("~")
         } else path
-        val candidate = File(expanded)
         // 防御：目标路径不可创建/不可写则拒绝切换并保留当前目录。
         // 场景：遥控端可能收到 server 机器的项目路径（设备上不存在/无权限），盲目切换会让缓存永久失效。
-        val probe = File(candidate, "mermaid")
+        val probe = File(expanded)
         if (!probe.isDirectory && !probe.mkdirs()) {
             println("[AndroidMermaidDiskCache] baseDir not writable, keep current: ${baseDir.absolutePath} (rejected: $expanded)")
             return
         }
-        baseDir = candidate
+        baseDir = probe
         println("[AndroidMermaidDiskCache] baseDir updated to: ${baseDir.absolutePath}")
     }
 
     fun getBaseDir(): String = baseDir.absolutePath
 
     fun getMermaidDir(): File {
-        val dir = File(baseDir, "mermaid")
+        val dir = baseDir
         if (!dir.exists()) {
             dir.mkdirs()
         }

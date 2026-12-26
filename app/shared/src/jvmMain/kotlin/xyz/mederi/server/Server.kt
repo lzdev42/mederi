@@ -81,6 +81,7 @@ import xyz.mederi.core.contract.dto.UpdateConversationSettingsInput
 import xyz.mederi.core.contract.dto.UpdateMcpServerInput
 import xyz.mederi.core.contract.dto.ProviderUpdateInput
 import xyz.mederi.core.contract.dto.ReadyInfo
+import xyz.mederi.core.contract.dto.RefreshModelsInput
 import xyz.mederi.core.contract.dto.RenameConversationInput
 import xyz.mederi.core.contract.dto.RenameProjectInput
 import xyz.mederi.core.contract.dto.ResolveQuestionInput
@@ -476,6 +477,34 @@ fun Route.v1Routes(aiCore: AiCore) {
         )
     }
 
+    // 项目文档列表：只读概要（无正文/内部路径），薄转调 AiCore
+    get("/v1/projects/{projectId}/documents") {
+        call.respondResult(aiCore.listProjectDocuments(call.parameters["projectId"]!!))
+    }
+
+    // 文档中心（目录即真理源）：列表 / 打开 / 已读标记，全部薄转调 AiCore，路由不加工数据。
+    get("/v1/projects/{projectId}/doc-center") {
+        call.respondResult(aiCore.listProjectDocCenter(call.parameters["projectId"]!!))
+    }
+    get("/v1/projects/{projectId}/doc-center/{docId}") {
+        call.respondResult(
+            aiCore.readProjectDocCenterDoc(call.parameters["projectId"]!!, call.parameters["docId"]!!)
+        )
+    }
+    post("/v1/projects/{projectId}/doc-center/{docId}/read") {
+        call.respondResult(
+            aiCore.markProjectDocRead(call.parameters["projectId"]!!, call.parameters["docId"]!!)
+        )
+    }
+    post("/v1/sessions/{id}/read") {
+        call.respondResult(aiCore.markSessionRead(call.parameters["id"]!!))
+    }
+
+    // 项目级累计用量：与全局 /v1/usage/statistics 共用聚合管线，只按项目会话限定账本
+    get("/v1/projects/{projectId}/usage") {
+        call.respondResult(aiCore.getProjectUsageStatistics(call.parameters["projectId"]!!))
+    }
+
     // ------------------------------------------------------------------
     // 需求看板（D06 看板域；observe 复用 GET 列表经 .first()，与助理会话同模式）
     // ------------------------------------------------------------------
@@ -643,7 +672,8 @@ fun Route.v1Routes(aiCore: AiCore) {
         )
     }
     post("/v1/providers/{id}/models/refresh") {
-        call.respondResult(aiCore.refreshProviderModels(call.parameters["id"]!!))
+        val input = call.receive<RefreshModelsInput>()
+        call.respondResult(aiCore.refreshProviderModels(call.parameters["id"]!!, input.overrideExisting))
     }
     post("/v1/providers/{id}/models/auto-setup") {
         call.respondResult(aiCore.autoSetupProviderModels(call.parameters["id"]!!))

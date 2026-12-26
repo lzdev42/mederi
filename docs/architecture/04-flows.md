@@ -145,8 +145,10 @@ sequenceDiagram
         K->>HS: ChatMemory store → HistoryStoreChatHistoryProvider.reconcile<br/>(指纹对齐/插 SUMMARY/补诊断, 失败退回 replace)
         TE->>HS: (压缩触发时) 插入 SUMMARY 标记消息
         TE->>TE: diffTracker.captureSnapshot → diffStore.save(TurnDiff)<br/>装配 turnDiffSummary (files/additions/deletions 单轮文件变更汇总)<br/>回填最后一条 assistant 消息.turnDiffSummary (UI TurnDiffCard)
+        TE->>SR: shadowRepoService.ensureRepo(基线) / commitTurn(turn 提交)【正常完成路径】<br/>turn 开始 ensureRepo 捕获基线；异常/取消 turn 不提交，改动留到下次成功 turn<br/>影子仓失败 runCatching 吸收只记日志，绝不阻断 turn 主流程<br/>(子代理 TurnExecutor 不注入，父 turn 统一提交)
         TE->>AM: materializeTurn(sessionId, turnId, projectId)【MESSAGE_COMPLETED 前】<br/>扫描本 turn 全部 COMPLETED assistant 消息<br/>写 projects/<projectId>/documents/*.md + documents 行<br/>成功后 HistoryStore.updateMessage 文本级替换：正文块 → 紧凑 <mederi artifact .../> 标签（前后 Text 保留）<br/>替换后的消息随 turn 落库；失败保留原文，启动对账重试
         Note over AiCore: initialize 后台先跑 ArtifactEnvelopeRestore.restoreAll<br/>存量 DocumentRef（有 documents 行+contentMd）→ 同款紧凑标签；再跑 reconcileCompleted<br/>读取 listMessages/listMessagesPage 为纯读，不再物化
+        Note over AM,HS: 引用存在性守卫 ArtifactReferenceGuard（同 readProjectDocument 判据）：<br/>materializeTurn / reconcileCompleted 对悬空 Reference（无 documents 行或 contentMd 空且文件不可读）<br/>随 changed 持久写回降级为 {title}（文档未生成），二次对账幂等；<br/>SessionManagerImpl.listMessages/getMessage 只在返回实例里内存降级，绝不 updateMessage
         TE->>TE: sessionStore.updateStatus(IDLE)
         TE->>EB: MESSAGE_COMPLETED (可选 warning)<br/>有文件变更时携 turnDiffSummary/diffMessageId
         TE->>TE: finally 冲刷: pendingEventMessages 补发 + pendingSteerings 残留降级新 turn<br/>(sendMessageInternal 避免 ERROR 污染, 撞 RUNNING 放回队列)
@@ -877,7 +879,7 @@ sequenceDiagram
     M->>M: 观察 remoteControlEnabled → 自动启停内嵌 Server
 ```
 
-**工作目录与双根启动不变量（2026-12 ST3/ST5）**：上图 `config.db 先开 → 读/落 app.workingDirectory → data.db 挂 workingRoot` 即 `MederiPaths` 双根顺序——configRoot（`~/.mederi`）放 config.db + 设备级 preferences.json；workingRoot 放 data.db / skills / auth / debug / plan-evidence / worktrees / workspace-snapshots；`browser/` / `mermaid/` 为应用层槽位，core 只分配路径、永不创建，宿主自建自理（两权分离，AGENTS.md §5.7）。`ArWelcomeModal` 启动引导的工作目录阶段预填当前真值（经 `repository.observeWorkingDirectory()` 回流）：用户「确认」走 `SetWorkingDirectory` → 仓储 `AiCore.setWorkingDirectory`（校验 + 落 settings 键 + 建 core 骨架 + 助理隐藏项目改绑，失败经 Result 上抛 / UI Toast），「跳过」不写盘，随后进入既有 `ArInstallStage` 运行时检测/安装流程；C 盘警示与旧数据残留提示见 `02-app-shared.md` §7.3「工作目录警示与残留提示」。**改路径重启生效**：当前进程的 DB 句柄与已装配目录不迁移、存量数据不搬移，新写入待重启后按新工作目录生效，UI 须明示该提示。
+**工作目录与双根启动不变量（2026-12 ST3/ST5）**：上图 `config.db 先开 → 读/落 app.workingDirectory → data.db 挂 workingRoot` 即 `MederiPaths` 双根顺序——configRoot（`~/.mederi`）放 config.db + 设备级 preferences.json；workingRoot 放 data.db / skills / auth / debug / plan-evidence / worktrees / workspace-snapshots；`browser/` / `cache/mermaid/` 为应用层槽位，core 只分配路径、永不创建，宿主自建自理（两权分离，AGENTS.md §5.7）。`ArWelcomeModal` 启动引导的工作目录阶段预填当前真值（经 `repository.observeWorkingDirectory()` 回流）：用户「确认」走 `SetWorkingDirectory` → 仓储 `AiCore.setWorkingDirectory`（校验 + 落 settings 键 + 建 core 骨架 + 助理隐藏项目改绑，失败经 Result 上抛 / UI Toast），「跳过」不写盘，随后进入既有 `ArInstallStage` 运行时检测/安装流程；C 盘警示与旧数据残留提示见 `02-app-shared.md` §7.3「工作目录警示与残留提示」。**改路径重启生效**：当前进程的 DB 句柄与已装配目录不迁移、存量数据不搬移，新写入待重启后按新工作目录生效，UI 须明示该提示。
 
 ## 12. apply_patch 工具（主代理与 EXECUTOR）
 

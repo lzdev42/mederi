@@ -1,10 +1,14 @@
 package xyz.mederi.provider
 
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
 import xyz.mederi.domain.model.AIModel
 import xyz.mederi.domain.model.ModelOrigin
 import xyz.mederi.metadata.ModelMetadata
 import xyz.mederi.provider.domain.model.ReasoningLevel
 import xyz.mederi.provider.domain.model.RemoteModelInfo
+import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -24,6 +28,7 @@ class ModelMergeTest {
         maxTokens: Int? = null,
         supportsReasoning: Boolean = false,
         supportsImages: Boolean = false,
+        supportsImagesOverride: Boolean? = null,
         reasoningLevels: List<ReasoningLevel> = emptyList(),
         reasoningLevel: ReasoningLevel = ReasoningLevel.NONE,
         isEnabled: Boolean = true,
@@ -38,6 +43,7 @@ class ModelMergeTest {
         contextWindow = contextWindow,
         maxTokens = maxTokens,
         supportsImages = supportsImages,
+        supportsImagesOverride = supportsImagesOverride,
         reasoningLevels = reasoningLevels,
         origin = ModelOrigin.FETCHED,
         isEnabled = isEnabled,
@@ -45,18 +51,26 @@ class ModelMergeTest {
         outputPricePerMillion = outputPrice
     )
 
-    /** 端点解析结果（supportsImages/prices/levels 端点永不提供，字段不存在） */
+    /** 端点解析结果（元数据均为可选，未提供时为 null / 空列表） */
     private fun endpoint(
         name: String? = "new-name",
         contextWindow: Int? = null,
         maxTokens: Int? = null,
-        supportsReasoning: Boolean? = null
+        supportsReasoning: Boolean? = null,
+        supportsImages: Boolean? = null,
+        inputPrice: Double? = null,
+        outputPrice: Double? = null,
+        reasoningLevels: List<ReasoningLevel> = emptyList()
     ) = RemoteModelInfo(
         providerModelId = "gpt-x",
         name = name ?: "gpt-x",
         contextWindow = contextWindow,
         maxTokens = maxTokens,
-        supportsReasoning = supportsReasoning
+        supportsReasoning = supportsReasoning,
+        supportsImages = supportsImages,
+        inputPricePerMillion = inputPrice,
+        outputPricePerMillion = outputPrice,
+        reasoningLevels = reasoningLevels
     )
 
     private fun catalog(
@@ -151,16 +165,16 @@ class ModelMergeTest {
         assertEquals(65_536, backfilled.maxTokens)
     }
 
-    // ==================== supportsReasoning（端点可说·目录优先，单一表达式） ====================
+    // ==================== supportsReasoning（端点可说·目录兜底，单一表达式） ====================
 
     @Test
-    fun `supportsReasoning - 目录优先于端点（单一表达式，两路径恒一致）`() {
+    fun `supportsReasoning - 端点优先于目录（单一表达式，两路径恒一致）`() {
         val merged = ModelMerge.mergeFetched(
             model(supportsReasoning = true),
             endpoint = endpoint(supportsReasoning = false),
             catalog = catalog(supportsReasoning = true)
         )
-        assertEquals(true, merged.supportsReasoning)
+        assertEquals(false, merged.supportsReasoning)
     }
 
     @Test
@@ -193,7 +207,7 @@ class ModelMergeTest {
         assertEquals(true, merged.supportsReasoning)
     }
 
-    // ==================== supportsImages（目录独有，标注即权威） ====================
+    // ==================== supportsImages（用户覆盖 > 端点 > 目录 > 本地） ====================
 
     @Test
     fun `supportsImages - 目录标注覆盖本地（true 或 false 都是权威，自愈）`() {
@@ -385,5 +399,190 @@ class ModelMergeTest {
         // 目录标注图片能力：回填自愈
         current = ModelMerge.mergeFetched(current, endpoint = null, catalog(contextWindow = 200_000, supportsImages = true))
         assertEquals(true, current.supportsImages)
+    }
+
+    // ==================== 子任务 2：端点优先 + 覆盖模式 ====================
+
+    private fun st2ImagesEndpointWins() = ModelMerge.mergeFetched(
+        model(supportsImages = false),
+        endpoint = endpoint(supportsImages = true),
+        catalog = catalog(supportsImages = false)
+    )
+
+    private fun st2OverrideUserWins() = ModelMerge.mergeFetched(
+        model(supportsImages = false, supportsImagesOverride = true),
+        endpoint = endpoint(supportsImages = false),
+        catalog = null
+    )
+
+    private fun st2OverrideMode() = ModelMerge.mergeFetched(
+        model(supportsImages = false, supportsImagesOverride = true),
+        endpoint = endpoint(supportsImages = true),
+        catalog = null,
+        override = true
+    )
+
+    private fun st2OverrideGapFallback() = ModelMerge.mergeFetched(
+        model(supportsImages = true, supportsImagesOverride = true),
+        endpoint = endpoint(supportsImages = null),
+        catalog = null,
+        override = true
+    )
+
+    private fun st2ReasoningEndpointFirst() = ModelMerge.mergeFetched(
+        model(supportsReasoning = false),
+        endpoint = endpoint(supportsReasoning = true),
+        catalog = catalog(supportsReasoning = false)
+    )
+
+    private fun st2CreateFetched() = ModelMerge.createFetched(
+        "x",
+        endpoint = endpoint(
+            supportsImages = true,
+            maxTokens = 131_072,
+            reasoningLevels = listOf(ReasoningLevel.LOW, ReasoningLevel.HIGH)
+        ),
+        catalog = catalog(supportsImages = null)
+    )
+
+    private data class ImageCase(
+        val userOverride: Boolean?,
+        val endpointImage: Boolean?,
+        val catalogImage: Boolean?,
+        val localImage: Boolean = false
+    )
+
+    /** 穷举矩阵：用户覆盖 × 端点 × 目录 = 27 组，每组在 override=false/true 两态下断言。 */
+    private val imageMatrixCases: List<ImageCase> =
+        listOf<Boolean?>(null, true, false).flatMap { userOverride ->
+            listOf<Boolean?>(null, true, false).flatMap { endpointImage ->
+                listOf<Boolean?>(null, true, false).map { catalogImage ->
+                    ImageCase(userOverride, endpointImage, catalogImage)
+                }
+            }
+        }
+
+    /** 穷举矩阵之外的具名图片能力断言用例。 */
+    private val namedImageCases = listOf(
+        "supportsImages - 目录标注覆盖本地（true 或 false 都是权威，自愈）",
+        "supportsImages - 目录未收录时保留本地",
+        "用户覆盖 - true 压过目录 false（目录缺数据或标错时用户显式设置必须赢）",
+        "用户覆盖 - false 压过目录 true，且 refresh 与回填两条路径一致",
+        "用户覆盖 - 跨 refresh-回填循环永不洗掉",
+        "用户覆盖 - 未设置时行为与无覆盖完全一致",
+        "st2_images_endpoint_wins",
+        "st2_override_user_wins",
+        "st2_override_mode",
+        "st2_override_gap_fallback",
+        "st2_create_fetched"
+    )
+
+    @Test
+    fun st2_images_endpoint_wins() {
+        assertEquals(true, st2ImagesEndpointWins().supportsImages)
+    }
+
+    @Test
+    fun st2_override_user_wins() {
+        assertEquals(true, st2OverrideUserWins().supportsImages)
+    }
+
+    @Test
+    fun st2_override_mode() {
+        val merged = st2OverrideMode()
+        assertEquals(true, merged.supportsImages)
+        assertEquals(true, merged.supportsImagesOverride)
+    }
+
+    @Test
+    fun st2_override_gap_fallback() {
+        val merged = st2OverrideGapFallback()
+        assertEquals(true, merged.supportsImages)
+        assertEquals(true, merged.supportsImagesOverride)
+    }
+
+    @Test
+    fun st2_reasoning_endpoint_first() {
+        assertEquals(true, st2ReasoningEndpointFirst().supportsReasoning)
+    }
+
+    @Test
+    fun st2_exhaustive() {
+        for (override in listOf(false, true)) {
+            for (case in imageMatrixCases) {
+                val expected = when {
+                    override -> case.endpointImage ?: case.catalogImage ?: case.localImage
+                    else -> case.userOverride ?: case.endpointImage ?: case.catalogImage ?: case.localImage
+                }
+                val merged = ModelMerge.mergeFetched(
+                    existing = model(supportsImages = case.localImage, supportsImagesOverride = case.userOverride),
+                    endpoint = endpoint(supportsImages = case.endpointImage),
+                    catalog = catalog(supportsImages = case.catalogImage),
+                    override = override
+                )
+                assertEquals(expected, merged.supportsImages)
+                assertEquals(case.userOverride, merged.supportsImagesOverride)
+            }
+        }
+    }
+
+    @Test
+    fun st2_create_fetched() {
+        val created = st2CreateFetched()
+        assertEquals(true, created.supportsImages)
+        assertEquals(131_072, created.maxTokens)
+        assertEquals(listOf(ReasoningLevel.LOW, ReasoningLevel.HIGH), created.reasoningLevels)
+    }
+
+    @Test
+    fun `st2 价格 - 端点优先于目录，回填只补空`() {
+        val refreshed = ModelMerge.mergeFetched(
+            model(inputPrice = 1.0, outputPrice = 2.0),
+            endpoint = endpoint(inputPrice = 3.0, outputPrice = 4.0),
+            catalog = catalog(inputPrice = 5.0, outputPrice = 6.0)
+        )
+        assertEquals(3.0, refreshed.inputPricePerMillion)
+        assertEquals(4.0, refreshed.outputPricePerMillion)
+        val backfilled = ModelMerge.mergeFetched(
+            model(inputPrice = 1.0),
+            endpoint = null,
+            catalog = catalog(inputPrice = 5.0, outputPrice = 6.0)
+        )
+        assertEquals(1.0, backfilled.inputPricePerMillion)
+        assertEquals(6.0, backfilled.outputPricePerMillion)
+    }
+
+    @Test
+    fun `st2 档位 - 端点非空优先，端点目录均空保留本地`() {
+        val refreshed = ModelMerge.mergeFetched(
+            model(reasoningLevels = listOf(ReasoningLevel.LOW)),
+            endpoint = endpoint(reasoningLevels = listOf(ReasoningLevel.MEDIUM, ReasoningLevel.HIGH)),
+            catalog = catalog(reasoningLevels = listOf(ReasoningLevel.MAX))
+        )
+        assertEquals(listOf(ReasoningLevel.MEDIUM, ReasoningLevel.HIGH), refreshed.reasoningLevels)
+        val kept = ModelMerge.mergeFetched(
+            model(reasoningLevels = listOf(ReasoningLevel.LOW)),
+            endpoint = endpoint(reasoningLevels = emptyList()),
+            catalog = catalog(reasoningLevels = emptyList())
+        )
+        assertEquals(listOf(ReasoningLevel.LOW), kept.reasoningLevels)
+    }
+
+    @Test
+    fun `contract output`() {
+        val created = st2CreateFetched()
+        val observations = linkedMapOf(
+            "st2_images_endpoint_wins" to "mergedImages=${st2ImagesEndpointWins().supportsImages}",
+            "st2_override_user_wins" to "mergedImages=${st2OverrideUserWins().supportsImages}",
+            "st2_override_mode" to "mergedImages=${st2OverrideMode().supportsImages}",
+            "st2_override_gap_fallback" to "mergedImages=${st2OverrideGapFallback().supportsImages}",
+            "st2_reasoning_endpoint_first" to "mergedReasoning=${st2ReasoningEndpointFirst().supportsReasoning}",
+            "st2_exhaustive" to (imageMatrixCases.size + namedImageCases.size).toString(),
+            "st2_create_fetched" to "createdImages=${created.supportsImages};createdMax=${created.maxTokens};" +
+                "createdLevels=${created.reasoningLevels.joinToString(",") { it.name }}"
+        )
+        val json = Json { prettyPrint = false }
+        val line = json.encodeToString(MapSerializer(String.serializer(), String.serializer()), observations)
+        File("build/contract-st2.json").apply { parentFile?.mkdirs() }.writeText(line)
     }
 }

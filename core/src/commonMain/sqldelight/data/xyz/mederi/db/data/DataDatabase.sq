@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     pinned          INTEGER NOT NULL DEFAULT 0,
     subagent_configs TEXT NOT NULL DEFAULT '{}',
     subagent_max_concurrent INTEGER,
+    last_read_at    INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (id)
 );
 
@@ -80,6 +81,13 @@ UPDATE sessions SET subagent_configs = ? WHERE id = ?;
 
 updateSessionSubagentMaxConcurrent:
 UPDATE sessions SET subagent_max_concurrent = ? WHERE id = ?;
+
+-- 会话最后已读消息时间（epoch 毫秒，消费状态；列表投影与最后一条消息时间比较得出 hasUnread）
+markSessionRead:
+UPDATE sessions SET last_read_at = ? WHERE id = ?;
+
+getSessionLastReadAt:
+SELECT last_read_at FROM sessions WHERE id = ?;
 
 -- 更新会话状态
 updateSessionStatus:
@@ -497,6 +505,7 @@ CREATE TABLE IF NOT EXISTS documents (
     status       TEXT NOT NULL,
     content_md   TEXT NOT NULL,
     created_at   TEXT NOT NULL,
+    read_at      INTEGER NOT NULL DEFAULT 0,
     UNIQUE (message_id, block_index)
 );
 
@@ -550,3 +559,27 @@ DELETE FROM documents WHERE project_id = ?;
 
 updateDocumentStatus:
 UPDATE documents SET status = ? WHERE doc_id = ?;
+
+-- artifact 文档已读时间（epoch 毫秒；0 = 未读）
+markDocumentRead:
+UPDATE documents SET read_at = ? WHERE doc_id = ?;
+
+-- ============================================================
+-- 文档中心已读表（documents 表存 artifact 文档，文档中心单独键控）
+-- ============================================================
+-- meta.json 不存已读状态（已读是消费状态，落 data.db 全端同步）；
+-- 文档中心的文档按 (project_id, doc_id) 键控，与磁盘 docs/ 目录解耦。
+
+CREATE TABLE IF NOT EXISTS doc_center_reads (
+    project_id   TEXT NOT NULL,
+    doc_id       TEXT NOT NULL,
+    read_at      INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (project_id, doc_id)
+);
+
+markDocCenterRead:
+INSERT INTO doc_center_reads (project_id, doc_id, read_at) VALUES (?, ?, ?)
+ON CONFLICT(project_id, doc_id) DO UPDATE SET read_at = excluded.read_at;
+
+getDocCenterReadAt:
+SELECT read_at FROM doc_center_reads WHERE project_id = ? AND doc_id = ?;

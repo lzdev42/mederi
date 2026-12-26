@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -35,6 +36,7 @@ import xyz.emuci.inkcompose.InkImage
 import xyz.emuci.inkcompose.MarkdownView
 import xyz.emuci.inkcompose.RenderType
 import xyz.mederi.theme.MederiMarkdownConfig
+import xyz.mederi.ui.components.ZoomableMedia
 
 /** 模态媒体预览的目标：图片或结构图源码。 */
 internal sealed interface ArMediaTarget {
@@ -91,12 +93,15 @@ internal fun ArMediaViewerDialog(
                 contentAlignment = Alignment.Center,
             ) {
                 when (target) {
-                    is ArMediaTarget.Image -> InkImage(
-                        model = target.url,
-                        contentDescription = target.alt.takeIf { it.isNotBlank() },
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Fit,
-                    )
+                    is ArMediaTarget.Image -> ZoomableMedia(Modifier.fillMaxSize()) {
+                        InkImage(
+                            model = target.url,
+                            contentDescription = target.alt.takeIf { it.isNotBlank() },
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Fit,
+                            filterQuality = FilterQuality.High,
+                        )
+                    }
 
                     is ArMediaTarget.Diagram -> Box(
                         Modifier.fillMaxSize(),

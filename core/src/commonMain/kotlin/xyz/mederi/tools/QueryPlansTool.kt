@@ -18,7 +18,7 @@ class QueryPlansTool(
 ) : SimpleTool<QueryPlansTool.QueryPlansArgs>(
     argsType = typeToken<QueryPlansArgs>(),
     name = ToolName.QUERY_PLANS.value,
-    description = "Read-only. List all plans of the current project, including active (PENDING_APPROVAL/APPROVED/IN_PROGRESS), completed and voided. Returns one line per plan: title (#id) | status | vN | one-line summary. Call this before writing a new plan to check whether a related plan already exists.",
+    description = "Read-only. List all plans of the current project — active (PENDING_APPROVAL/APPROVED/IN_PROGRESS), completed, and voided. Returns one line per plan: title (#id) | status | version | one-line summary.",
 ) {
 
     @Serializable

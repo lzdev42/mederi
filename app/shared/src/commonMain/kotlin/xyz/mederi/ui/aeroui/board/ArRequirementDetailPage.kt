@@ -3,6 +3,7 @@ package xyz.mederi.ui.aeroui.board
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -56,6 +57,7 @@ import mederi.app.shared.generated.resources.ar_task_drawer_linked_plans
 import mederi.app.shared.generated.resources.ar_task_drawer_plan_report_empty
 import mederi.app.shared.generated.resources.ar_task_drawer_plan_version
 import mederi.app.shared.generated.resources.ar_task_drawer_plans_empty
+import mederi.app.shared.generated.resources.ar_task_drawer_plan_button
 import mederi.app.shared.generated.resources.ar_task_drawer_change_status
 import mederi.app.shared.generated.resources.ar_task_drawer_delete
 import mederi.app.shared.generated.resources.ar_task_drawer_detail_hint_bug
@@ -155,6 +157,8 @@ fun ArRequirementDetailPage(
     onOpenPlanReport: ((ProjectPlanItem) -> Unit)? = null,
     /** 卡片汇报条目点击：以行内 Markdown 打开阅读壳。 */
     onOpenInlineReport: ((ArRequirementReport) -> Unit)? = null,
+    /** 详情页「制定开发计划」：上抛卡片 ID 与当前标题，由宿主新建工作会话并发首条消息。 */
+    onPlanDevelopment: ((id: String, title: String) -> Unit)? = null,
     /** 单出口保存：staged=null 表示无字段改动；revisionNote 仅字段改动时需要；reviewDecision=null 表示无验收操作。 */
     onSaveChanges: ((staged: ArRequirementItem?, revisionNote: String, reviewDecision: ArReviewDecision?) -> Unit)? = null,
     topInset: Dp = 0.dp,
@@ -248,6 +252,9 @@ fun ArRequirementDetailPage(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.bgBase)
+            // 覆盖层必须吞掉指针事件：background 只绘制不参与命中测试，
+            // 不加屏障时空白区点击会穿透到底层看板（Compose 无 iOS 式整子树 hitTest 默认遮挡）
+            .pointerInput(Unit) {}
             .testTag("ar-requirement-detail-page")
             .then(modifier),
     ) {
@@ -356,6 +363,17 @@ fun ArRequirementDetailPage(
                                 lineHeight = 17.sp,
                             )
                         }
+                    }
+
+                    // 制定开发计划：所有状态卡片均显示，点击只上抛 (id, 当前标题)，不在此写数据。
+                    if (onPlanDevelopment != null) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        ArButton(
+                            text = stringResource(Res.string.ar_task_drawer_plan_button),
+                            modifier = Modifier.testTag("ar-task-plan-button"),
+                            variant = ArButtonVariant.OUTLINE,
+                            onClick = { onPlanDevelopment.invoke(req.id, editTitle.trim().ifBlank { req.title }) },
+                        )
                     }
 
                     Spacer(modifier = Modifier.height(14.dp))
@@ -1060,5 +1078,6 @@ private val ArRequirementStatus.color: Color
         ArRequirementStatus.BLOCKED -> Color(0xFFEF5350)
         ArRequirementStatus.FAILED -> Color(0xFFAB47BC)
         ArRequirementStatus.DONE -> Color(0xFF66BB6A)
+        ArRequirementStatus.VOIDED -> Color(0xFF8B95A8)
         ArRequirementStatus.NONE -> Color(0xFF8B95A8)
     }

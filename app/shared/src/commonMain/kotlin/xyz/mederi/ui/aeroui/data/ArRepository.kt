@@ -1,12 +1,16 @@
 package xyz.mederi.ui.aeroui.data
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import xyz.mederi.core.contract.dto.ChatPromptInput
 import xyz.mederi.core.contract.dto.CreateProjectInput
 import xyz.mederi.core.contract.dto.UpdateConversationSettingsInput
 import xyz.mederi.core.contract.models.PlanDetail
 import xyz.mederi.core.contract.models.ProjectPlanItem
+import xyz.mederi.core.contract.models.ProjectDocCenterDoc
+import xyz.mederi.core.contract.models.ProjectDocCenterItem
 import xyz.mederi.core.contract.models.QuestionRequest
+import xyz.mederi.core.contract.models.UsageStatistics
 import xyz.mederi.ui.aeroui.ArAgentJob
 import xyz.mederi.ui.aeroui.ArMessageItem
 import xyz.mederi.ui.aeroui.ArRequirementItem
@@ -130,6 +134,37 @@ interface ArRepository : ArSettingsRepository, ArOverviewRepository {
      */
     suspend fun readProjectDocument(projectId: String, docId: String): Result<String> =
         Result.failure(UnsupportedOperationException("Project document unavailable"))
+
+    /**
+     * [Core已有] 项目文档中心列表冷流（对应 `AiCore.listProjectDocCenter`）：项目中心第四栏文档区数据源。
+     * 每次订阅拉取一次最新版元数据（含未读标记）；failure 由调用侧 guardedRead 上浮 Toast + 退避重订阅，
+     * 不在仓储层伪造空态。标记已读后 VM 触发重新订阅刷新未读态。
+     */
+    fun observeProjectDocCenter(projectId: String): Flow<List<ProjectDocCenterItem>> =
+        flow { throw UnsupportedOperationException("Project doc center unavailable") }
+
+    /** [Core已有] 文档中心正文（对应 `AiCore.readProjectDocCenterDoc`）：正文 + 修订记录。 */
+    suspend fun readProjectDocCenterDoc(projectId: String, docId: String): Result<ProjectDocCenterDoc> =
+        Result.failure(UnsupportedOperationException("Project doc center document unavailable"))
+
+    /** [Core已有] 标记文档中心文档已读（对应 `AiCore.markProjectDocRead`，幂等）。 */
+    suspend fun markProjectDocRead(projectId: String, docId: String): Result<Unit> =
+        Result.failure(UnsupportedOperationException("Project doc read state unavailable"))
+
+    /**
+     * [Core已有] 标记会话已读到当前时间（对应 `AiCore.markSessionRead`，幂等）。
+     * 打开/选中会话时由 VM 调用，推进 sessions.last_read_at → 列表 hasUnread 投影收敛。
+     * 默认失败，避免不支持宿主伪装成已读。
+     */
+    suspend fun markSessionRead(conversationId: String): Result<Unit> =
+        Result.failure(UnsupportedOperationException("Session read state unavailable"))
+
+    /**
+     * [Core已有] 项目级用量统计（对应 `AiCore.getProjectUsageStatistics`）：看板第四栏仪表盘数据源。
+     * 默认失败（不支持宿主不伪装成「零用量」），单次读取失败由 VM 上浮 Toast。
+     */
+    suspend fun getProjectUsageStatistics(projectId: String): Result<UsageStatistics> =
+        Result.failure(UnsupportedOperationException("Project usage statistics unavailable"))
 
     /** [Core已有] 对应 `AiCore.sendMessage` */
     suspend fun sendMessage(conversationId: String, input: ChatPromptInput): Result<Unit>

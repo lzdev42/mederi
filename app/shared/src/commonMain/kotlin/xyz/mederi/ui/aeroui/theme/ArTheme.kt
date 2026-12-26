@@ -77,6 +77,12 @@ data class ArColors(
 
     // 状态指示色
     val dotIdle: Color,
+    /**
+     * 「待处理」语义色（看板三列/概览进度条的待处理段共用）。
+     * 与 [dotIdle] 分开：dotIdle 是「空闲/无活动」的弱化点（会话列表、顶栏模式点），
+     * 待处理是进度里的一段实色，必须过非文字图形 3:1 对比度，不能再借用 textMuted。
+     */
+    val dotTodo: Color,
     val dotWorking: Color,
     val dotReview: Color,
     val dotDone: Color,
@@ -180,9 +186,10 @@ val ArDarkColors = ArColors(
     segmentPill = Color(0xFF25282A),
 
     dotIdle = Color(0xFF686F6B),
-    dotWorking = Color(0xFF7EA698),
+    dotTodo = Color(0xFF8A938E),
+    dotWorking = Color(0xFF5E8779),
     dotReview = Color(0xFFD4AE64),
-    dotDone = Color(0xFF5E8779),
+    dotDone = Color(0xFF7EA698),
     dotError = Color(0xFFD47E75),
     activeDot = ActiveSessionDotColor,
     terminal = DefaultTerminalColors,
@@ -228,6 +235,7 @@ val ArLightColors = ArColors(
     segmentPill = Color(0xFFFFFFFF),
 
     dotIdle = Color(0xFF8A938E),
+    dotTodo = Color(0xFF6F7873),
     dotWorking = Color(0xFF5E8779),
     dotReview = Color(0xFFB3883C),
     dotDone = Color(0xFF43675B),
@@ -276,6 +284,7 @@ val ArBlackColors = ArColors(
     segmentPill = Color(0xFF1B1E1F),
 
     dotIdle = Color(0xFF5D6662),
+    dotTodo = Color(0xFF8A938E),
     dotWorking = Color(0xFF7EA698),
     dotReview = Color(0xFFD8B46C),
     dotDone = Color(0xFF76BA9E),

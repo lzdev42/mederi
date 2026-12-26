@@ -848,6 +848,21 @@ class HtmlRenderer(
         sb.append('\n')
     }
 
+    override fun visitHtmlPrototypeBlock(node: HtmlPrototypeBlock) {
+        // 导出场景（toHtml/PDF）不做活渲染：
+        // 文件形态输出路径链接；内联形态输出转义源码容器保证内容完整
+        val file = node.sourceFile
+        if (file != null) {
+            sb.append("<p class=\"html-prototype-ref\"><code>")
+                .append(escape(file))
+                .append("</code></p>\n")
+            return
+        }
+        sb.append("<pre class=\"html-prototype\"><code>")
+            .append(escape(node.literal))
+            .append("</code></pre>\n")
+    }
+
     private fun formatCssDimension(raw: String): String {
         val trimmed = raw.trim()
         val num = trimmed.toDoubleOrNull()

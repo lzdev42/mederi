@@ -354,6 +354,7 @@ private fun ArProviderModels(provider: ProviderConfig, onCommand: (ArSettingsCom
         }
     }
     val autoSetupLabel = stringResource(Res.string.settings_panel_auto_setup)
+    val overrideManualLabel = stringResource(Res.string.settings_provider_override_manual)
     val autoSetupMessage = stringResource(Res.string.auto_setup_confirm_message)
     val deleteLabel = stringResource(Res.string.settings_panel_confirm_delete)
 
@@ -388,6 +389,18 @@ private fun ArProviderModels(provider: ProviderConfig, onCommand: (ArSettingsCom
             ArProviderButton(stringResource(Res.string.settings_panel_refresh_models)) {
                 onCommand(ArSettingsCommand.SyncModels(provider.id))
             }
+            Text(
+                overrideManualLabel,
+                style = MaterialTheme.typography.bodySmall,
+                color = LocalArColors.current.textSecondary,
+            )
+            ArSwitch(
+                checked = provider.metadataOverridesManual,
+                onCheckedChange = {
+                    onCommand(ArSettingsCommand.SetMetadataOverridesManual(provider.id, it))
+                },
+                modifier = Modifier.semantics { contentDescription = overrideManualLabel },
+            )
             ArProviderButton(autoSetupLabel) {
                 confirmation = ArProviderConfirmation(
                     autoSetupLabel,

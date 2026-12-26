@@ -3,7 +3,6 @@ package xyz.mederi.debug
 import ai.koog.http.client.KoogHttpClientException
 import ai.koog.prompt.streaming.IncompleteStreamException
 import xyz.mederi.config.MederiIdentity
-import xyz.mederi.infrastructure.koog.JsonRecordException
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.ConnectException
@@ -70,9 +69,9 @@ object ErrorCollector {
     private val recentErrors = ConcurrentLinkedDeque<ErrorRecord>()
 
     private const val MAX_HISTORY = 50
-    private const val MAX_STACK_FRAMES = 30
+    private const val MAX_STACK_FRAMES = 5
     private const val MAX_CAUSE_DEPTH = 8
-    private const val MAX_STACK_TRACE_LEN = 2000
+    private const val MAX_STACK_TRACE_LEN = 1000
     private const val MAX_SERVER_MESSAGE_LEN = 300
 
     /** 错误体解析：宽容模式（容忍供应商/代理返回的杂 JSON），禁止手拼/手解 JSON。 */
@@ -98,13 +97,21 @@ object ErrorCollector {
      */
     fun collect(throwable: Throwable, context: ErrorContext = ErrorContext()): ErrorRecord {
         val diag = extractDiagnostics(throwable)
+        // 流式异常把帧循环遥测挂在 suppressed 上跨调用链传递；context 显式传入时优先。
+        val telemetry = extractStreamTelemetry(throwable)
 
         val category = categorize(throwable, diag, context.phase)
         val severity = severityOf(category)
         val causeChain = extractCauseChain(throwable)
         val stackTrace = formatStackTrace(throwable, MAX_STACK_FRAMES)
         val recovery = suggestRecovery(category, throwable, diag, context)
-        val fullDiagnostic = buildDiagnostic(throwable, category, severity, diag, causeChain, stackTrace, context, recovery)
+        val serverMessage = extractServerMessage(diag.errorBody)
+        val streamElapsedMs = context.streamElapsedMs ?: telemetry?.streamElapsedMs
+        val streamCharsReceived = context.streamCharsReceived ?: telemetry?.streamCharsReceived
+        val fullDiagnostic = buildDiagnostic(
+            throwable, category, severity, diag, stackTrace, context,
+            serverMessage, streamElapsedMs, streamCharsReceived
+        )
 
         val record = ErrorRecord(
             id = "err_${UUID.randomUUID().toString().take(8)}",
@@ -117,7 +124,7 @@ object ErrorCollector {
             stackTrace = stackTrace,
             httpStatusCode = diag.httpStatusCode,
             errorBody = diag.errorBody,
-            serverMessage = extractServerMessage(diag.errorBody),
+            serverMessage = serverMessage,
             networkErrorType = diag.networkErrorType,
             failureMode = diag.failureMode,
             phase = context.phase,
@@ -127,6 +134,9 @@ object ErrorCollector {
             modelName = context.modelName,
             sessionId = context.sessionId,
             toolName = context.toolName,
+            streamElapsedMs = streamElapsedMs,
+            streamCharsReceived = streamCharsReceived,
+            streamChunksReceived = context.streamChunksReceived ?: telemetry?.streamChunksReceived,
             recoverySuggestion = recovery,
             fullDiagnostic = fullDiagnostic
         )
@@ -155,16 +165,19 @@ object ErrorCollector {
         context: ErrorContext = ErrorContext()
     ): ErrorRecord {
         val fullDiagnostic = buildString {
-            appendLine("WARNING（无异常，静默失败）：$message")
-            appendLine("phase: ${context.phase}  sessionId: ${context.sessionId}")
-            context.providerName?.let { appendLine("Provider: $it (${context.providerId ?: "?"})") }
-            context.modelName?.let { appendLine("Model: $it (${context.modelId ?: "?"})") }
-            if (!detail.isNullOrBlank()) {
-                appendLine()
-                append(detail)
+            appendLine(headerLine(ErrorSeverity.WARNING, ErrorCategory.NETWORK, FailureMode.PREMATURE_CLOSE))
+            appendLine("Problem: The streaming reply may be incomplete.")
+            appendLine("Facts:")
+            appendLine("  Phase: ${context.phase}")
+            context.sessionId?.takeIf { it.isNotBlank() }?.let { appendLine("  Session: $it") }
+            context.providerName?.takeIf { it.isNotBlank() }?.let {
+                appendLine("  Provider: $it (${context.providerId ?: "?"})")
             }
-            appendLine()
-            appendLine("建议：回复可能不完整。可重发该消息让模型继续，或检查网络/代理/供应商稳定性。")
+            context.modelName?.takeIf { it.isNotBlank() }?.let {
+                appendLine("  Model: $it (${context.modelId ?: "?"})")
+            }
+            appendLine("Exception chain (innermost): none (silent stream interruption)")
+            appendLine("Suggestion: Resend the message or press Continue.")
         }
         val record = ErrorRecord(
             id = "err_${UUID.randomUUID().toString().take(8)}",
@@ -183,7 +196,7 @@ object ErrorCollector {
             modelName = context.modelName,
             sessionId = context.sessionId,
             toolName = context.toolName,
-            recoverySuggestion = "回复可能不完整。可重发消息让模型继续，或检查网络/代理/供应商稳定性。",
+            recoverySuggestion = "The reply may be incomplete. Resend the message or press Continue.",
             fullDiagnostic = fullDiagnostic
         )
         DebugLog.error("ErrorCollector", "WARNING: $message")
@@ -203,6 +216,36 @@ object ErrorCollector {
 
     /** 清空历史 */
     fun clearHistory() { recentErrors.clear() }
+
+    /**
+     * 流式遥测载体：以 suppressed 异常挂在流异常上，使 [collect] 无需改变上层调用链即可取到帧循环计数。
+     */
+    internal class StreamTelemetryCarrier(
+        val streamElapsedMs: Long,
+        val streamCharsReceived: Long,
+        val streamChunksReceived: Int
+    ) : Throwable("stream telemetry")
+
+    /** 把断流前累计的流式遥测附加到异常上，随异常传到 [collect]。 */
+    fun attachStreamTelemetry(
+        throwable: Throwable,
+        elapsedMs: Long,
+        charsReceived: Long,
+        chunksReceived: Int
+    ) {
+        throwable.addSuppressed(StreamTelemetryCarrier(elapsedMs, charsReceived, chunksReceived))
+    }
+
+    private fun extractStreamTelemetry(throwable: Throwable): StreamTelemetryCarrier? {
+        var cur: Throwable? = throwable
+        var depth = 0
+        while (cur != null && depth < MAX_CAUSE_DEPTH) {
+            cur.suppressed.firstNotNullOfOrNull { it as? StreamTelemetryCarrier }?.let { return it }
+            cur = cur.cause
+            depth++
+        }
+        return null
+    }
 
     // ==================================================================
     // 诊断提取（原 SseDiagnostics 逻辑，吸收为内部）
@@ -253,7 +296,12 @@ object ErrorCollector {
 
         /** 责任方判定 */
         val responsibleParty: String get() = when (failureMode) {
-            FailureMode.HTTP_ERROR -> "SERVER"
+            // 429 语义是服务端限流，虽属 4xx 仍归 SERVER；无状态码时不翻案，维持 SERVER。
+            FailureMode.HTTP_ERROR -> when {
+                httpStatusCode == 429 || httpStatusCode in 500..599 -> "SERVER"
+                httpStatusCode in 400..499 -> "CLIENT"
+                else -> "SERVER"
+            }
             FailureMode.PREMATURE_CLOSE ->
                 if (networkErrorType == IncompleteStreamException::class.simpleName) "UNKNOWN" else "SERVER"
             FailureMode.NETWORK_ERROR -> "NETWORK"
@@ -550,30 +598,20 @@ object ErrorCollector {
     }
 
     private fun formatStackTrace(throwable: Throwable, maxFrames: Int): String {
-        val frames = throwable.stackTrace.take(maxFrames)
-        val filtered = frames.filterNot { frame ->
+        val frames = throwable.stackTrace.filter { frame ->
             val cls = frame.className
-            cls.startsWith("java.lang.reflect.") ||
-                cls.startsWith("sun.reflect.") ||
-                cls.startsWith("jdk.internal.reflect.")
+            cls.startsWith("xyz.mederi.") || cls.startsWith("ai.koog.")
         }
-        val sb = StringBuilder()
-        sb.append(throwable::class.qualifiedName ?: throwable.javaClass.name)
-        val msg = throwable.message
-        if (!msg.isNullOrBlank()) sb.append(": ").append(msg)
-        sb.append("\n")
-        for (frame in filtered) {
-            val cls = frame.className.substringAfterLast('.')
-            val method = if (frame.methodName != cls) "${cls}.${frame.methodName}" else cls
-            val file = frame.fileName ?: "<unknown>"
-            sb.append("    at $method($file:${frame.lineNumber})\n")
+        if (frames.isEmpty()) return ""
+        val result = buildString {
+            for (frame in frames.take(maxFrames)) {
+                val cls = frame.className.substringAfterLast('.')
+                val method = if (frame.methodName != cls) "${cls}.${frame.methodName}" else cls
+                val file = frame.fileName ?: "<unknown>"
+                appendLine("    at $method($file:${frame.lineNumber})")
+            }
         }
-        if (throwable.cause != null) {
-            sb.append("Caused by: ")
-            sb.append(formatStackTrace(throwable.cause!!, maxFrames / 2))
-        }
-        val result = sb.toString().trim()
-        return if (result.length > MAX_STACK_TRACE_LEN) result.take(MAX_STACK_TRACE_LEN) + "\n... (truncated)" else result
+        return if (result.length > MAX_STACK_TRACE_LEN) result.take(MAX_STACK_TRACE_LEN) else result
     }
 
     private fun searchCauseChain(throwable: Throwable, markers: List<String>): Boolean {
@@ -592,69 +630,158 @@ object ErrorCollector {
     // 完整诊断报告
     // ==================================================================
 
+    private fun appVersion(): String =
+        System.getProperty("app.version")?.takeIf { it.isNotBlank() } ?: "dev"
+
+    private fun headerLine(
+        severity: ErrorSeverity,
+        category: ErrorCategory,
+        failureMode: FailureMode
+    ): String = "[$severity] ${category.name} / ${failureMode.name} · ${Instant.now()} · " +
+        "${MederiIdentity.displayName} ${appVersion()} (${System.getProperty("os.name")}/${System.getProperty("os.arch")})"
+
+    /** 单行事实文本：剥离换行并按上限截断，避免撑爆报告行数。 */
+    private fun singleLineFact(text: String?, stripClientWrapper: Boolean = false): String? {
+        if (text.isNullOrBlank()) return null
+        val cleaned = if (stripClientWrapper) text.replace("Error from client:", "") else text
+        return cleaned.lineSequence()
+            .map { it.trim() }
+            .firstOrNull { it.isNotBlank() }
+            ?.take(200)
+            ?.takeIf { it.isNotEmpty() }
+    }
+
+    /** 表 1：按 ErrorCategory 生成一句话 Problem（带 serverMessage 槽位）。 */
+    private fun problemForCategory(
+        category: ErrorCategory,
+        diag: DiagnosticInfo,
+        serverMessage: String?
+    ): String {
+        val detail = singleLineFact(serverMessage)?.let { ": $it" } ?: ""
+        return when (category) {
+            ErrorCategory.NETWORK -> "The streaming connection was interrupted and the reply may be incomplete.$detail"
+            ErrorCategory.API -> if (diag.responsibleParty == "CLIENT") {
+                "Provider rejected the request.$detail"
+            } else {
+                "Provider returned a server-side error.$detail"
+            }
+            ErrorCategory.AUTH -> "The API key is invalid or expired.$detail"
+            ErrorCategory.RATE_LIMIT -> "The provider is rate-limiting requests or the quota is exhausted.$detail"
+            ErrorCategory.CONFIG -> "Configuration is invalid.$detail"
+            ErrorCategory.SERIALIZATION -> "The response data could not be parsed.$detail"
+            ErrorCategory.STATE -> "Session state is invalid.$detail"
+            ErrorCategory.TOOL -> "Tool execution failed.$detail"
+            ErrorCategory.CANCELLED -> "The operation was cancelled by the user.$detail"
+            ErrorCategory.INTERNAL -> "An internal error occurred.$detail"
+        }
+    }
+
+    /** 表 2：按 FailureMode 选字段；只输出有值的行，并补项目帧/会话/供应商/模型。 */
+    private fun englishNetworkType(type: String?): String? = when (type) {
+        null -> null
+        "连接提前结束(EOF)" -> "PrematureEof"
+        "网络通道已关闭" -> "ChannelClosed"
+        "SocketTimeout" -> "SocketTimeout"
+        "ConnectionRefused" -> "ConnectionRefused"
+        "DNS解析失败" -> "DnsResolutionFailed"
+        "TLS握手失败" -> "TlsHandshakeFailed"
+        "TLS错误" -> "TlsError"
+        "连接被重置" -> "ConnectionReset"
+        "连接已关闭" -> "ConnectionClosed"
+        "连接断裂" -> "BrokenPipe"
+        "Socket异常" -> "SocketError"
+        "HTTP/2流被重置" -> "Http2StreamReset"
+        "网络异常" -> "NetworkError"
+        else -> type
+    }
+
+    private fun factsForMode(
+        diag: DiagnosticInfo,
+        serverMessage: String?,
+        context: ErrorContext,
+        streamElapsedMs: Long?,
+        streamCharsReceived: Long?,
+        innermost: Throwable,
+        stackTrace: String
+    ): List<String> = buildList {
+        when (diag.failureMode) {
+            FailureMode.HTTP_ERROR -> {
+                val message = singleLineFact(serverMessage) ?: singleLineFact(diag.errorBody)
+                val status = diag.httpStatusCode?.let { "HTTP $it" }
+                if (status != null || message != null) {
+                    add(listOfNotNull(status, message).joinToString(" · "))
+                }
+                add("Responsible: ${diag.responsibleParty}")
+            }
+            FailureMode.PREMATURE_CLOSE -> {
+                if (streamElapsedMs != null && streamCharsReceived != null) {
+                    add("Stream duration: ${streamElapsedMs}ms, ${streamCharsReceived} chars received")
+                }
+                englishNetworkType(diag.networkErrorType)?.let { add("Network: $it") }
+            }
+            FailureMode.NETWORK_ERROR -> {
+                englishNetworkType(diag.networkErrorType)?.let { add("Network: $it") }
+                singleLineFact(innermost.message, stripClientWrapper = true)?.let { add("Detail: $it") }
+            }
+            FailureMode.CANCELLED -> add("Cancelled by user")
+            FailureMode.UNKNOWN -> Unit
+        }
+        val firstFrame = stackTrace.lineSequence().firstOrNull { it.isNotBlank() }?.trim()
+        add(firstFrame?.let { "Last project frame: $it" } ?: "no project frames (network-level error)")
+        if (context.phase.isNotBlank()) add("Phase: ${context.phase}")
+        context.sessionId?.takeIf { it.isNotBlank() }?.let { add("Session: $it") }
+        context.providerName?.takeIf { it.isNotBlank() }?.let { name ->
+            val id = context.providerId?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
+            add("Provider: $name$id")
+        }
+        context.modelName?.takeIf { it.isNotBlank() }?.let { name ->
+            val id = context.modelId?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
+            add("Model: $name$id")
+        }
+    }
+
+    /** 表 3：按 ErrorCategory 生成一句可操作的英文建议，不重复 Facts 内容。 */
+    private fun suggestionForCategory(category: ErrorCategory): String = when (category) {
+        ErrorCategory.NETWORK ->
+            "Resend or press Continue. If streams die consistently on this provider, check network/proxy or switch provider."
+        ErrorCategory.RATE_LIMIT -> "Wait and retry, or switch to another provider/model."
+        ErrorCategory.AUTH -> "Check the API key for this provider in Settings."
+        ErrorCategory.API -> "Check the request parameters or model settings, or contact the provider."
+        ErrorCategory.CONFIG -> "Check the provider and model settings, then retry."
+        ErrorCategory.SERIALIZATION -> "Retry or switch to another model if the response format stays invalid."
+        ErrorCategory.STATE -> "Resend the message or restart the session."
+        ErrorCategory.TOOL -> "Check the tool arguments or retry the action."
+        ErrorCategory.CANCELLED -> "No action needed; resend if you want to continue."
+        ErrorCategory.INTERNAL -> "Retry, and restart the app if the error persists."
+    }
+
     private fun buildDiagnostic(
         throwable: Throwable,
         category: ErrorCategory,
         severity: ErrorSeverity,
         diag: DiagnosticInfo,
-        causeChain: List<String>,
         stackTrace: String,
         context: ErrorContext,
-        recovery: String
-    ): String = buildString {
-        appendLine("[$severity] $category: ${throwable::class.simpleName ?: throwable.javaClass.simpleName}")
-        appendLine()
-
-        val msg = throwable.message
-        if (!msg.isNullOrBlank()) {
-            appendLine("Message: $msg")
-            appendLine()
+        serverMessage: String?,
+        streamElapsedMs: Long?,
+        streamCharsReceived: Long?
+    ): String {
+        val innermost = generateSequence(throwable) { it.cause }.take(MAX_CAUSE_DEPTH).last()
+        val exceptionLine = buildString {
+            append(innermost::class.qualifiedName ?: innermost.javaClass.name)
+            singleLineFact(innermost.message, stripClientWrapper = true)?.let { append(": $it") }
         }
-
-        generateSequence(throwable) { it.cause }
-            .take(MAX_CAUSE_DEPTH)
-            .filterIsInstance<JsonRecordException>()
-            .firstOrNull()?.let {
-                appendLine(it.record)
-                appendLine()
-            }
-
-        if (diag.failureMode == FailureMode.HTTP_ERROR) {
-            diag.httpStatusCode?.let { appendLine("Provider Error Status: $it") }
-            diag.errorBody?.let {
-                if (it.isNotBlank()) appendLine("Error Body: $it")
-            }
-            appendLine("Failure Mode: ${diag.failureMode}")
-            appendLine("Responsible Party: ${diag.responsibleParty}")
-            appendLine()
-        } else if (diag.failureMode == FailureMode.NETWORK_ERROR) {
-            appendLine("Network Error: ${diag.networkErrorType ?: "unknown"}")
-            diag.networkErrorMessage?.let { appendLine("Detail: $it") }
-            appendLine()
+        val facts = factsForMode(
+            diag, serverMessage, context, streamElapsedMs, streamCharsReceived, innermost, stackTrace
+        )
+        return buildString {
+            appendLine(headerLine(severity, category, diag.failureMode))
+            appendLine("Problem: ${problemForCategory(category, diag, serverMessage)}")
+            appendLine("Facts:")
+            facts.forEach { appendLine("  $it") }
+            appendLine("Exception chain (innermost): $exceptionLine")
+            appendLine("Suggestion: ${suggestionForCategory(category)}")
         }
-
-        appendLine("Context:")
-        appendLine("  Phase: ${context.phase}")
-        context.sessionId?.let { appendLine("  Session: $it") }
-        context.providerName?.let { appendLine("  Provider: $it (${context.providerId ?: "?"})") }
-        context.modelName?.let { appendLine("  Model: $it (${context.modelId ?: "?"})") }
-        context.toolName?.let { appendLine("  Tool: $it") }
-        appendLine()
-
-        if (causeChain.size > 1) {
-            appendLine("Cause Chain:")
-            causeChain.forEachIndexed { i, entry ->
-                val prefix = if (i == 0) "  → " else "  ↳ "
-                appendLine("$prefix$entry")
-            }
-            appendLine()
-        }
-
-        appendLine("Stack Trace:")
-        appendLine(stackTrace)
-        appendLine()
-
-        appendLine("Suggestion: $recovery")
     }
 
     // ==================================================================
@@ -688,7 +815,13 @@ data class ErrorContext(
     val providerName: String? = null,
     val modelId: String? = null,
     val modelName: String? = null,
-    val toolName: String? = null
+    val toolName: String? = null,
+    /** 流开始到断开的毫秒数 */
+    val streamElapsedMs: Long? = null,
+    /** 断开前已收输出字符数 */
+    val streamCharsReceived: Long? = null,
+    /** 断开前已收 SSE 帧数 */
+    val streamChunksReceived: Int? = null
 )
 
 data class ErrorRecord(
@@ -713,6 +846,9 @@ data class ErrorRecord(
     val sessionId: String? = null,
     val toolName: String? = null,
     val recoverySuggestion: String? = null,
+    val streamElapsedMs: Long? = null,
+    val streamCharsReceived: Long? = null,
+    val streamChunksReceived: Int? = null,
     val fullDiagnostic: String
 ) {
     /**
@@ -736,6 +872,9 @@ data class ErrorRecord(
         providerName?.let { put("providerName", it) }
         modelName?.let { put("modelName", it) }
         toolName?.let { put("toolName", it) }
+        streamElapsedMs?.let { put("streamElapsedMs", it.toString()) }
+        streamCharsReceived?.let { put("streamCharsReceived", it.toString()) }
+        streamChunksReceived?.let { put("streamChunksReceived", it.toString()) }
         recoverySuggestion?.let { put("recoverySuggestion", it) }
         put("fullDiagnostic", fullDiagnostic)
         if (causeChain.isNotEmpty()) put("causeChain", causeChain.joinToString("\n"))

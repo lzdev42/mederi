@@ -68,7 +68,7 @@ object MederiModelMapper {
     // Conversation / Session
     // ------------------------------------------------------------------
 
-    fun toConversation(session: Session, providerId: String? = null): Conversation =
+    fun toConversation(session: Session, providerId: String? = null, lastReadAt: Long = 0L): Conversation =
         Conversation(
             id = session.id,
             projectId = session.projectId,
@@ -91,7 +91,9 @@ object MederiModelMapper {
             archivedAt = session.archivedAt,
             pinned = session.pinned,
             // core SessionType 枚举名透传（WORK/ASSISTANT_MAIN/ASSISTANT_SIDE），UI 按字符串兜底
-            sessionType = session.sessionType.name
+            sessionType = session.sessionType.name,
+            // 会话已读时间真值（core sessions.last_read_at）；调用点从 SessionStore 读取，默认 0 = 未读过
+            lastReadAt = lastReadAt
         )
 
     private fun toConversationStatus(status: SessionStatus): ConversationStatus = when (status) {
@@ -263,6 +265,7 @@ object MederiModelMapper {
             agentMode = message.agentMode,
             thinkingLevel = message.reasoningLevel,
             durationMs = message.durationMs,
+            activeSkills = message.activeSkills,
             turnId = message.turnId,
             isFinalAnswer = message.isFinalAnswer,
             pendingSteering = message.pendingSteering,

@@ -133,7 +133,7 @@ flowchart TB
 | 浏览器自动化 BrowserControl | 可由宿主注册自定义后端 | 可由宿主注册自定义后端 | 经契约遥控 | 经契约遥控 | 经契约遥控 |
 | InkCompose Mermaid 渲染 | Desktop `main.kt` 初始化 JCEF 并注入 InkCompose，同时提供 Markdown PDF 导出 | 托管 Web UI 静态资源 | 系统 WebView | 系统 WKWebView | 浏览器 Canvas |
 | RemoteControlHooks | `DesktopRemoteControlHooks`（Server + cloudflared 隧道） | 本身即 server | — | — | — |
-| Mermaid 缓存目录 | `~/.mederi/mermaid/` | — | `cacheDir`（MainActivity 注入） | NSCachesDirectory | no-op（同文档 DOM 渲染） |
+| Mermaid 缓存目录 | `<workingRoot>/cache/mermaid/`（WorkspaceViewModel 注入 `mermaidCacheDirUnder(workDir)`；inkcompose 语义为「注入即最终目录」，不自拼子目录） | — | `cacheDir/mermaid`（MainActivity 注入） | NSCachesDirectory/inkcompose/mermaid | no-op（同文档 DOM 渲染） |
 | RemoteGate 密码门 | 无 | 无 | 无 | 无 | **有**（包在 MederiApp 外层） |
 | `AppInfo.platformInfo()`（UA 平台信息） | `System.getProperty(os.name/version/arch)` | 同 desktop | `Build.VERSION.RELEASE` + `SUPPORTED_ABIS` | `UIDevice.systemVersion` + `kotlin.native.Platform.cpuArchitecture` | 解析 `navigator.userAgent` |
 | `Platform.isWindowsPlatform`（工作目录 C 盘警示） | `os.name.contains("Windows")` | 同 desktop | `false` | `false` | `false` |

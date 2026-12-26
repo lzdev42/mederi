@@ -3,13 +3,14 @@ set -euo pipefail
 
 # ==========================================
 # Mederi Release Build Script (Compose Multiplatform)
-# Usage: ./build_release.sh [--skip-sign] [--output <dir>] [--no-clean]
+# Usage: ./build_release.sh [--skip-sign] [--output <dir>] [--no-clean] [--fast-wasm]
 # Windows: run in Git Bash. Each invocation builds packages for the current OS/architecture.
 # ==========================================
 
 SKIP_SIGN=false
 OUTPUT_DIR=""
 CLEAN_BUILD=true
+FAST_WASM=false
 APP_NAME="${APP_NAME:-Mederi}"
 
 while [[ $# -gt 0 ]]; do
@@ -27,6 +28,10 @@ while [[ $# -gt 0 ]]; do
             CLEAN_BUILD=false
             shift
             ;;
+        --fast-wasm)
+            FAST_WASM=true
+            shift
+            ;;
         --output|-o)
             [[ $# -ge 2 && -n "$2" ]] || { echo "Missing --output value"; exit 1; }
             OUTPUT_DIR="$2"
@@ -39,6 +44,7 @@ while [[ $# -gt 0 ]]; do
             echo "  --name, -n NAME     Release file name prefix (default: Mederi)"
             echo "  --skip-sign         Skip macOS ad-hoc signing and signature verification"
             echo "  --no-clean          Skip cleaning build artifacts"
+            echo "  --fast-wasm         Skip wasm-opt optimization (use development Web UI; faster build, larger/slower UI)"
             echo "  --output, -o DIR    Output directory (default: ./release)"
             echo "  --help, -h        Show this help"
             echo "Builds desktop, server-bundled (JVM + Web UI), server-api (no JVM/Web UI)."
@@ -144,6 +150,10 @@ echo "☕ Release JBR: $JAVA_HOME"
 cd "$PROJECT_DIR"
 
 GRADLE_ARGS=(--no-configuration-cache "-Pmederi.releaseJavaHome=$RELEASE_JAVA_HOME")
+if [[ "$FAST_WASM" == "true" ]]; then
+    GRADLE_ARGS+=("-Pmederi.wasm.optimize=false")
+    echo "⚡ wasmJs 优化已关闭（developmentExecutable，跳过 wasm-opt）"
+fi
 if [[ "$CLEAN_BUILD" == "true" ]]; then
     echo "🧹 清理旧构建..."
     ./gradlew :app:desktopApp:clean :server:clean "${GRADLE_ARGS[@]}"

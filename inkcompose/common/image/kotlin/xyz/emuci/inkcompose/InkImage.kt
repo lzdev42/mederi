@@ -8,6 +8,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
@@ -81,6 +82,7 @@ fun InkImage(
     contentDescription: String?,
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Fit,
+    filterQuality: FilterQuality = FilterQuality.High,
 ) {
     if (model.isNullOrBlank()) return
     val context = LocalPlatformContext.current
@@ -101,6 +103,7 @@ fun InkImage(
         contentDescription = contentDescription,
         modifier = modifier,
         contentScale = contentScale,
+        filterQuality = filterQuality,
         loading = {},
         error = {
             // 不静默：给出可见的失败反馈与替代文本

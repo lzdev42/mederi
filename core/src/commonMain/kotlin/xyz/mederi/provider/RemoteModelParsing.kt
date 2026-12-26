@@ -3,6 +3,7 @@ package xyz.mederi.provider
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import xyz.mederi.provider.domain.model.ReasoningLevel
 import xyz.mederi.provider.domain.model.RemoteModelInfo
 
 /**
@@ -39,12 +40,69 @@ internal fun parseChatGptModelsResponse(raw: String): List<RemoteModelInfo> =
 @Serializable
 internal data class RemoteModelListResponse(val data: List<RemoteModelItemWithMetadata>)
 
+@Serializable
+internal data class Modalities(
+    val input: List<String>? = null,
+    val output: List<String>? = null
+)
+
+@Serializable
+internal data class Architecture(
+    @SerialName("input_modalities") val inputModalities: List<String>? = null
+)
+
+@Serializable
+internal data class Limit(
+    val context: Int? = null,
+    val output: Int? = null
+)
+
+@Serializable
+internal data class TopProvider(
+    @SerialName("max_completion_tokens") val maxCompletionTokens: Int? = null
+)
+
+@Serializable
+internal data class ReasoningCap(
+    val supported: Boolean? = null,
+    val effort: List<String>? = null
+)
+
+@Serializable
+internal data class Capabilities(
+    val reasoning: ReasoningCap? = null
+)
+
+@Serializable
+internal data class Pricing(
+    val prompt: String? = null,
+    val completion: String? = null
+)
+
+@Serializable
+internal data class CostInput(val price: Double? = null)
+
+@Serializable
+internal data class CostOutput(val price: Double? = null)
+
+@Serializable
+internal data class CostText(
+    val input: CostInput? = null,
+    val output: CostOutput? = null
+)
+
+@Serializable
+internal data class Cost(val text: CostText? = null)
+
 /**
- * vLLM 风格 /models 响应中的模型项：OpenAI 基础字段 + 可选上下文窗口元数据。
+ * OpenAI 风格 /models 响应中的模型项：基础字段 + 各端点可选元数据。
  *
  * 实测来源：
  * - Hetzner：返回 `max_model_len`（vLLM 标准字段，如 262144）
  * - Agnes：只返回 OpenAI 基础字段，无任何窗口信息
+ * - 商汤：`input_modalities`、`context_length`、`max_output_length`
+ * - OpenCode Go：`modalities.input`、`limit`、`capabilities.reasoning`、`cost.text`
+ * - OpenRouter：`architecture.input_modalities`、`context_length`、`top_provider`、`pricing`
  *
  * 兼容常见别名（不同推理框架命名不一），全部可选：
  * - max_model_len（vLLM）
@@ -59,11 +117,54 @@ internal data class RemoteModelItemWithMetadata(
     @SerialName("context_window") val contextWindow: Int? = null,
     @SerialName("max_context_length") val maxContextLength: Int? = null,
     @SerialName("max_context_tokens") val maxContextTokens: Int? = null,
-    @SerialName("max_output_tokens") val maxOutputTokens: Int? = null
+    @SerialName("max_output_tokens") val maxOutputTokens: Int? = null,
+    @SerialName("max_output_length") val maxOutputLength: Int? = null,
+    @SerialName("input_modalities") val inputModalities: List<String>? = null,
+    val modalities: Modalities? = null,
+    val architecture: Architecture? = null,
+    val limit: Limit? = null,
+    @SerialName("top_provider") val topProvider: TopProvider? = null,
+    val capabilities: Capabilities? = null,
+    val pricing: Pricing? = null,
+    val cost: Cost? = null
 ) {
     /** 各别名字段中第一个非空的上下文窗口值 */
     val effectiveContextWindow: Int?
         get() = maxModelLen ?: contextWindow ?: contextLength ?: maxContextLength ?: maxContextTokens
+            ?: limit?.context
+
+    /** 图片输入能力：第一个存在的输入模态列表中含 image 或以 image/ 开头即为 true，全缺失为 null */
+    val effectiveSupportsImages: Boolean?
+        get() = (inputModalities ?: modalities?.input ?: architecture?.inputModalities)?.let { list ->
+            list.any { it == "image" || it.startsWith("image/") }
+        }
+
+    /** 各端点的输出上限别名中第一个非空值 */
+    val effectiveMaxTokens: Int?
+        get() = maxOutputTokens ?: maxOutputLength ?: topProvider?.maxCompletionTokens ?: limit?.output
+
+    val effectiveSupportsReasoning: Boolean?
+        get() = capabilities?.reasoning?.supported
+
+    /** effort 字符串忽略大小写匹配 ReasoningLevel 枚举名，无法识别的丢弃 */
+    val effectiveReasoningLevels: List<ReasoningLevel>
+        get() = capabilities?.reasoning?.effort
+            ?.mapNotNull { raw -> ReasoningLevel.entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } }
+            ?: emptyList()
+
+    /** OpenRouter 字符串单价（美元/单 token）换算为美元/百万 token；非法或负值返回 null */
+    private fun perMillionFromOpenRouter(raw: String?): Double? =
+        raw?.toDoubleOrNull()?.takeIf { it >= 0 && it.isFinite() }?.times(1_000_000)
+
+    /** OpenCode Go 数值单价已是美元/百万 token；负值视为无效 */
+    private fun nonNegativePerMillion(value: Double?): Double? =
+        value?.takeIf { it >= 0 && it.isFinite() }
+
+    val effectiveInputPrice: Double?
+        get() = perMillionFromOpenRouter(pricing?.prompt) ?: nonNegativePerMillion(cost?.text?.input?.price)
+
+    val effectiveOutputPrice: Double?
+        get() = perMillionFromOpenRouter(pricing?.completion) ?: nonNegativePerMillion(cost?.text?.output?.price)
 }
 
 /**
@@ -85,7 +186,12 @@ internal fun parseOpenAIModelsResponse(raw: String): List<RemoteModelInfo> {
             providerModelId = it.id,
             name = it.id,
             contextWindow = it.effectiveContextWindow,
-            maxTokens = it.maxOutputTokens
+            maxTokens = it.effectiveMaxTokens,
+            supportsImages = it.effectiveSupportsImages,
+            supportsReasoning = it.effectiveSupportsReasoning,
+            reasoningLevels = it.effectiveReasoningLevels,
+            inputPricePerMillion = it.effectiveInputPrice,
+            outputPricePerMillion = it.effectiveOutputPrice
         )
     }
 }

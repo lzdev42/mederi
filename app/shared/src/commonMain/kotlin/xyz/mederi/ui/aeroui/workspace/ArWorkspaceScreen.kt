@@ -82,6 +82,7 @@ import xyz.mederi.core.contract.models.ModelOption
 import xyz.mederi.core.contract.models.PastedTextAttachment
 import xyz.mederi.ui.aeroui.components.ArIconButton
 import xyz.mederi.ui.aeroui.ArAgentJob
+import xyz.mederi.ui.aeroui.ArAgentStatus
 import xyz.mederi.ui.aeroui.ArBgTaskItem
 import xyz.mederi.ui.aeroui.ArAppMode
 import xyz.mederi.ui.aeroui.ArDocCategory
@@ -89,6 +90,8 @@ import xyz.mederi.ui.aeroui.ArDocumentItem
 import xyz.mederi.ui.aeroui.ArMcpItem
 import xyz.mederi.ui.aeroui.ArTimelineItem
 import xyz.mederi.ui.aeroui.ArPlanOverviewItem
+import xyz.mederi.ui.aeroui.ArScreenRoute
+import xyz.mederi.core.contract.models.ProjectDocCenterItem
 import xyz.mederi.core.contract.models.ProjectPlanItem
 import xyz.mederi.ui.aeroui.ArRawMessageItem
 import xyz.mederi.ui.aeroui.ArRequirementItem
@@ -155,6 +158,8 @@ fun ArWorkspaceScreen(
     plans: List<ArPlanOverviewItem>,
     /** 当前项目级计划（活跃 + 归档，status/version 为 core 原值） */
     projectPlans: List<ProjectPlanItem> = emptyList(),
+    /** 左栏概览「最近文档」数据源（文档中心，含未读标记）；与 BOARD 第四栏同源 */
+    docCenterItems: List<ProjectDocCenterItem> = emptyList(),
     /** 概览「有汇报未读」徽章 → 验收汇报（列表位置 → 模态阅读壳） */
     onOpenPlanReport: (ProjectPlanItem) -> Unit = {},
     todos: List<ArTodoItem>,
@@ -347,6 +352,10 @@ fun ArWorkspaceScreen(
 
         // 目录守卫：工作模式且当前工作区目录缺失时，禁用发送并在 composer 区显式提示 + 提供改绑入口
         val directoryMissing = !isAssistant && currentWorkspace.directoryMissing
+        // 子代理运行态：派发卡轮廓转光与概览状态点呼吸共用同一份实时状态源（agentJobs）
+        val runningAgentIds = remember(agentJobs) {
+            agentJobs.filter { it.status == ArAgentStatus.RUNNING }.map { it.id }.toSet()
+        }
         val conversation: @Composable (Modifier) -> Unit = { conversationModifier ->
             Box(modifier = conversationModifier) {
                 ArConversationArea(
@@ -401,6 +410,7 @@ fun ArWorkspaceScreen(
                 onDismissImageStrippedNotice = { onIntent(ArWorkspaceIntent.DismissImageStrippedNotice) },
                 onInsertSkill = { onIntent(ArWorkspaceIntent.InsertSkillCommand(it)) },
                 reducedMotion = reducedMotion,
+                runningAgentIds = runningAgentIds,
                 )
 
                 if (directoryMissing) {
@@ -552,11 +562,14 @@ fun ArWorkspaceScreen(
                                             documents = documents,
                                             sessions = sessions,
                                             projectPlans = projectPlans,
+                                            docCenterItems = docCenterItems,
                                             onOpenBoard = { onIntent(ArWorkspaceIntent.OpenBoard) },
                                             onOpenPlanDetail = { plan ->
                                                 onIntent(ArWorkspaceIntent.OpenPlanDetail(currentWorkspace.id, plan.id))
                                             },
                                             onOpenPlanReport = onOpenPlanReport,
+                                            onOpenDocCenterDoc = { onIntent(ArWorkspaceIntent.BoardPaneOpenDoc(it)) },
+                                            onCreateSession = { title -> onIntent(ArWorkspaceIntent.CreateSession(title)) },
                                             onSelectDoc = { onIntent(ArWorkspaceIntent.OpenDocDetail(it)) },
                                             onSelectSession = { onIntent(ArWorkspaceIntent.SelectSession(it.id)) },
                                             onCollapse = { onIntent(ArWorkspaceIntent.ToggleLeftPane) },
@@ -666,6 +679,7 @@ fun ArWorkspaceScreen(
                                                     }
                                                 },
                                                 onCollapse = { onIntent(ArWorkspaceIntent.ToggleRightPane) },
+                                                reducedMotion = reducedMotion,
                                                 modifier = Modifier.width(ArDimens.SessionOverviewWidth),
                                             )
                                             ArRightPanelBorder(

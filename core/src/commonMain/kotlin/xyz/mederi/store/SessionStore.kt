@@ -94,6 +94,16 @@ interface SessionStore {
     suspend fun updateSubagentMaxConcurrent(id: String, count: Int?)
 
     /**
+     * 标记会话最后已读消息时间（epoch 毫秒，0 = 未读）。
+     * 消费状态落 sessions.last_read_at，列表投影时与最后一条消息时间比较得出 hasUnread
+     * （isRunning 会话除外）。幂等 upsert 语义，重复标记只推进时间。
+     */
+    suspend fun markRead(id: String, readAt: Long)
+
+    /** 会话最后已读消息时间（epoch 毫秒）；无记录/不存在返回 0。 */
+    suspend fun lastReadAt(id: String): Long
+
+    /**
      * 删除会话。
      */
     suspend fun delete(id: String)

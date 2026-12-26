@@ -300,6 +300,7 @@
     <string name="settings_panel_disconnect">断开连接</string>
     <string name="settings_panel_search_models">搜索模型...</string>
     <string name="settings_panel_refresh_models">刷新模型</string>
+    <string name="settings_provider_override_manual">覆盖手动设置</string>
     <string name="settings_panel_refresh_short">刷新</string>
     <string name="settings_panel_auto_setup">自动设置</string>
     <string name="settings_panel_add_short">+ 添加</string>
@@ -655,6 +656,17 @@
     <string name="err_send_failed">发送失败，服务器无响应或用量受限</string>
     <string name="err_rollback_failed">回退失败: %1$s</string>
     <string name="err_generic">%1$s</string>
+    <!-- 错误简报：按 ErrorCategory 一类一键，%1$s 为供应商原文/HTTP 状态码等不可翻译事实 -->
+    <string name="error_brief_network">网络连接异常，请检查网络/代理后重试：%1$s</string>
+    <string name="error_brief_api">供应商接口返回错误，请检查模型参数或稍后重试：%1$s</string>
+    <string name="error_brief_auth">API Key 无效或已过期，请在设置中检查供应商密钥：%1$s</string>
+    <string name="error_brief_rate_limit">供应商限流或配额用尽，请稍后重试或切换模型：%1$s</string>
+    <string name="error_brief_config">配置有误，请检查模型/供应商设置：%1$s</string>
+    <string name="error_brief_serialization">响应数据解析失败，请重试或切换模型：%1$s</string>
+    <string name="error_brief_state">会话状态异常，请重新发送或重启会话：%1$s</string>
+    <string name="error_brief_tool">工具执行失败，请检查参数后重试：%1$s</string>
+    <string name="error_brief_cancelled">操作已取消：%1$s</string>
+    <string name="error_brief_internal">内部错误，请查看详细报告或重启应用：%1$s</string>
     <!-- 终端（TerminalViewModel） -->
     <string name="term_local_terminal">本地终端</string>
     <string name="term_start_failed">终端启动失败</string>

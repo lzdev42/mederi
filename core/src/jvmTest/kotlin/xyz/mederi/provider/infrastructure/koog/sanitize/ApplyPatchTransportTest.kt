@@ -196,6 +196,27 @@ class ApplyPatchTransportTest {
     }
 
     @Test
+    fun `empty tool outputs are sent as no output placeholder`() {
+        // 商汤 SenseNova 等严格端点把 "output": "" 判为缺少必填参数 400——空输出一律发占位文本
+        val history = listOf(
+            Message.Assistant(listOf(
+                MessagePart.Tool.Call("call-patch", "apply_patch", ApplyPatchProtocol.encodeArguments(patch)),
+                MessagePart.Tool.Call("call-read", "read_file", "{}")
+            ), ResponseMetaInfo.Empty),
+            Message.User(listOf(
+                MessagePart.Tool.Result("call-patch", "apply_patch", ""),
+                MessagePart.Tool.Result("call-read", "read_file", " \n")
+            ), RequestMetaInfo.Empty)
+        )
+        val input = Json.parseToJsonElement(client().buildResponsesRequestJson(prompt(history), model, listOf(tool), false))
+            .jsonObject.getValue("input").jsonArray.map { it.jsonObject }
+        val custom = input.single { it.getValue("type").jsonPrimitive.content == "custom_tool_call_output" }
+        val function = input.single { it.getValue("type").jsonPrimitive.content == "function_call_output" }
+        assertEquals("(no output)", custom.getValue("output").jsonPrimitive.content)
+        assertEquals("(no output)", function.getValue("output").jsonPrimitive.content)
+    }
+
+    @Test
     fun `request rejects orphaned or mismatched tool items instead of sending malformed history`() {
         val call = Message.Assistant(listOf(MessagePart.Tool.Call("read", "read_file", "{}")), ResponseMetaInfo.Empty)
         val orphan = Message.User(MessagePart.Tool.Result("other", "read_file", "old"), RequestMetaInfo.Empty)

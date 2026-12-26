@@ -177,6 +177,7 @@ class MockAiCore(
                     baseUrl = input.baseUrl ?: p.baseUrl,
                     isConnected = input.enabled ?: p.isConnected,
                     customModels = input.customModels ?: p.customModels,
+                    metadataOverridesManual = input.metadataOverridesManual ?: p.metadataOverridesManual,
                 )
                 if (!p.isConnected && updated.isConnected) updated.copy(models = p.models.map { m ->
                     m.copy(provider = providerId)
@@ -291,7 +292,7 @@ class MockAiCore(
         _availableModels.value = _providers.value.flatMap { it.models.filter { m -> m.isEnabled } }
     }
 
-    override suspend fun refreshProviderModels(providerId: String): Result<List<String>> = runCatching {
+    override suspend fun refreshProviderModels(providerId: String, overrideExisting: Boolean): Result<List<String>> = runCatching {
         _availableModels.value.filter { it.provider == providerId }.map { it.providerModelId }
     }
 

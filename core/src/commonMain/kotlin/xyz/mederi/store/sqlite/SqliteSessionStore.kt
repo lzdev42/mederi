@@ -194,6 +194,14 @@ class SqliteSessionStore(private val db: DatabaseManager) : SessionStore {
         queries.updateSessionSubagentMaxConcurrent(count?.toLong(), id)
     }
 
+    override suspend fun markRead(id: String, readAt: Long): Unit = db.write {
+        queries.markSessionRead(readAt, id)
+    }
+
+    override suspend fun lastReadAt(id: String): Long = withContext(Dispatchers.IO) {
+        queries.getSessionLastReadAt(id).executeAsOneOrNull() ?: 0L
+    }
+
     override suspend fun delete(id: String):Unit = db.write {
         queries.deleteSession(id)
     }

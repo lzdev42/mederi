@@ -107,6 +107,14 @@ sealed class MessagePart {
 }
 
 /**
+ * 工具没有任何输出时统一使用的占位文本（对齐 opencode 的 `(no output)`）。
+ *
+ * 工具结果不带空串：部分 Responses 端点把空字符串 `output` 判为「缺少必填参数」直接 400，
+ * 模型也分不清「工具成功但无输出」与「结果丢失」。
+ */
+const val EMPTY_TOOL_OUTPUT_PLACEHOLDER = "(no output)"
+
+/**
  * 对话历史中的一条消息。
  *
  * 这是 Mederi 的存储模型，对应 Koog 的 Message sealed interface。
@@ -180,6 +188,12 @@ data class Message(
     val providerName: String? = null,
     /** 发出请求时用于匹配 models.dev 的供应商标识。 */
     val modelsDevKey: String? = null,
+    /**
+     * 本轮实际注入系统提示词的已激活 skill 名（按注入顺序，已按 enabled 过滤）。
+     * null = 旧历史未记录该字段；空列表 = 当轮没有挂载任何 skill；非空 = 挂载清单。
+     * 唯一来源 = TurnExecutor 的 enabledActiveSkills 结果，与系统提示词同源。
+     */
+    val activeSkills: List<String>? = null,
     /** 本次请求实际解析使用的 API Key ID（ApiKeyResolver.resolve 结果；轮询="__rotate__"；null=未记录或默认 key）。 */
     val apiKeyId: String? = null,
     /** 内部请求用途。null 为正常对话。 */

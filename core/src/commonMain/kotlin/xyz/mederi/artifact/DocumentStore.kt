@@ -169,6 +169,24 @@ class DocumentStore(private val db: DatabaseManager) {
         queries.updateDocumentStatus(status = status, doc_id = docId)
     }
 
+    /** artifact 文档已读时间（epoch 毫秒；0 = 未读）。 */
+    suspend fun markRead(docId: String, readAt: Long): Unit = db.write {
+        queries.markDocumentRead(readAt, docId)
+    }
+
+    /**
+     * 文档中心文档已读时间（epoch 毫秒）：按 (projectId, docId) 键控，与 artifact 文档索引分开，
+     * meta.json 不存消费状态。已读记录 upsert，重复标记幂等。
+     */
+    suspend fun markProjectDocRead(projectId: String, docId: String, readAt: Long): Unit = db.write {
+        queries.markDocCenterRead(projectId, docId, readAt)
+    }
+
+    /** 文档中心文档已读时间；0 = 未读（无记录时安全降级，不造假）。 */
+    suspend fun projectDocReadAt(projectId: String, docId: String): Long = withContext(Dispatchers.IO) {
+        queries.getDocCenterReadAt(projectId, docId).executeAsOneOrNull() ?: 0L
+    }
+
     /** 在单写线程内直查，供 [insert] 的幂等判定使用（不额外切线程）。 */
     private fun findByMessageBlockUnsafe(messageId: String, blockIndex: Long): StoredDocument? =
         queries.getDocumentByMessageBlock(messageId, blockIndex, ::StoredDocument).executeAsOneOrNull()

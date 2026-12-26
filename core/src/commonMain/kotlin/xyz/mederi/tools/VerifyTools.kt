@@ -34,42 +34,11 @@ internal fun verifyCommandOutcome(exitCode: Int, timedOut: Boolean): VerifyComma
     else -> VerifyCommandOutcome.FAIL
 }
 
-/** Delegated-result review discipline migrated from the former system-prompt guide into verify_subtask. */
-private val SUBAGENT_REPORT_VERIFICATION = """
-# Reviewing Delegated Results
-
-Completion events report claims, not verified success. Judge by machine evidence, in this order:
-
-1. Machine run (sole authority): run verify_subtask — it executes the stored checkCommand
-   itself. Its per-case output is the fact. The executor's reported observations are context,
-   never evidence; do not compare them or weigh them. The semantic quality of a check is an
-   authoring responsibility (the case encodes the acceptance scenario), not a review step.
-2. Structural checks on what the executor produced — cheap and mechanical, a few shell lines:
-   - Protected files: any content change to the subtask's check scripts, test files, or
-     test-config files the check loads (conftest, fixtures, build scripts) is a deterministic
-     violation — FAIL directly, no review needed. Judge by content (hash or diff against the
-     pre-dispatch state), not by which tool made the change.
-   - Heuristic signals (false-positive prone — investigate, do not auto-fail): added
-     skip/xfail markers, expected-value literals pasted into source code (ignore trivial
-     literals like 0, 1, "ok", empty strings), swallowed exceptions in touched code.
-3. Escalation: on a heuristic signal, or when the plan marked the subtask high-risk, dispatch a
-   read-only reviewer subagent to inspect the diff instead of reading large diffs into your own
-   context. Require each conclusion to cite file:line evidence, and spot-check one or two
-   citations yourself — do not swap trusting the executor for trusting the reviewer.
-
-Missing evidence, unresolved blockers, or a hidden SPEC_FEEDBACK mean work remains; read
-ReportPath or affected artifacts when the summary is insufficient.
-
-For plan executors, inspect actual sources before handling SPEC_FEEDBACK:
-- missing / ambiguous / vs-reality: investigate, resolve the gap, amend via generate_spec(reason=...),
-  then execute directly or delegate again using the normal cost judgment.
-- When generating multiple specs in one batch, check the (subtaskIndex, subtask name, case ID) triple
-  for each one — generate_spec enforces alignment and hard-rejects misaligned specs.
-- unsatisfiable: ask_user which requirement wins; never silently change intent.
-- compile-blocked: assess scope/semantics, confirm changed decisions with the user if needed,
-  then amend the spec before resuming.
-For ad-hoc work, resolve blockers against the confirmed assignment without inventing a plan.
-""".trimIndent()
+/**
+ * SUBAGENT_REPORT_VERIFICATION（审查纪律：机跑唯一权威、受保护文件、启发式信号、reviewer 升级、
+ * SPEC_FEEDBACK 分诊）已随工具描述 API 文档化（2026-12-18 用户拍板：工具描述只写契约，不教用法）
+ * 整体退役——审查方法论归系统提示词层。verify_subtask 的行为契约见其 description。
+ */
 
 /**
  * 验证工具。主代理在子任务执行完成后调用 verify_subtask。
@@ -124,19 +93,23 @@ class VerifyTools(
     inner class VerifySubtaskTool : SimpleTool<VerifySubtaskArgs>(
         argsType = typeToken<VerifySubtaskArgs>(),
         name = ToolName.VERIFY_SUBTASK.value,
-        description = "Verifies a subtask against its stored I/O contract cases. The check command is ALWAYS " +
-            "executed; it must print exactly one JSON object on stdout mapping case IDs to observed scalar " +
-            "values — {\"caseId\": observedScalar, ...}. Only JSON values are observations: exit status, " +
-            "success markers and prose are not, and banned expected literals include PASS, ALL PASS, " +
-            "BUILD SUCCESSFUL, CHECK_PASS, BEHAVIOR_CHECK_PASS. The machine compares each observed value " +
-            "with its approved expectation: Exact requires equality with expectedExact; Range is the closed " +
-            "numeric interval [expectedMin, expectedMax]. A timeout is inconclusive, not PASS. Declaring " +
-            "PASS while the per-case comparison fails is refused; if the machine verdict differs from your " +
-            "FAIL/PARTIAL assessment, report what it established and what it missed (machineMismatch=true). " +
-            "Use sandbox=network/off to elevate this exact stored command (never changes the contract). " +
-            "Legacy all-MANUAL subtasks are closed as COMPLETED with a kanban-review note. " +
-            "Records PASS/PARTIAL/FAIL with a required root cause (IMPLEMENTATION vs PLAN) when " +
-            "not passing.\n\n" + SUBAGENT_REPORT_VERIFICATION
+        description = "Verify a subtask of this session's APPROVED/IN_PROGRESS plan and record the result. " +
+            "The subtask's stored checkCommand is ALWAYS executed by this tool itself (cwd and timeout " +
+            "from the plan; sandbox=network/off elevates that one execution and never changes the stored " +
+            "contract); its stdout must be one JSON object {\"caseId\": observedScalar, ...}. The machine " +
+            "compares each observed scalar with its approved expectation: Exact = strict string equality; " +
+            "Range = closed interval [expectedMin, expectedMax]. Only JSON values are observations — " +
+            "exit status, success markers and prose are not.\n" +
+            "Parameters: planId, subtaskIndex (0-based), status (PASS|PARTIAL|FAIL), evidence, " +
+            "rootCause (IMPLEMENTATION|PLAN — required unless PASS), remediation (required when FAIL), " +
+            "sandbox (optional).\n" +
+            "Machine verdict rules: declared PASS is refused and stored as FAIL when the command exits " +
+            "non-zero, stdout is not the required JSON, an observation is missing, or any comparison " +
+            "fails; a timeout or missing collector stores nothing (inconclusive); a machine pass with a " +
+            "declared non-PASS is stored as non-PASS with machineMismatch. Legacy subtasks with only " +
+            "MANUAL cases or a legacy stdout-literal contract are rejected/closed per their format.\n" +
+            "Returns: per-subtask verdict with per-case expected/observed comparison, and the plan-wide " +
+            "pass/fail/pending counts; when the last subtask passes, the plan is archived (COMPLETED)."
     ) {
         override suspend fun execute(args: VerifySubtaskArgs): String {
             val plan = planStore.load(args.planId)

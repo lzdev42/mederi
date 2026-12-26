@@ -22,6 +22,7 @@ import xyz.emuci.markdown.parser.ast.FootnoteDefinition
 import xyz.emuci.markdown.parser.ast.FrontMatter
 import xyz.emuci.markdown.parser.ast.Heading
 import xyz.emuci.markdown.parser.ast.HtmlBlock
+import xyz.emuci.markdown.parser.ast.HtmlPrototypeBlock
 import xyz.emuci.markdown.parser.ast.IndentedCodeBlock
 import xyz.emuci.markdown.parser.ast.InlineCode
 import xyz.emuci.markdown.parser.ast.LinkReferenceDefinition
@@ -76,6 +77,8 @@ import xyz.emuci.markdown.renderer.internal.core.model.FootnoteDefinitionBlockMo
 import xyz.emuci.markdown.renderer.internal.core.model.FrontMatterMetadata
 import xyz.emuci.markdown.renderer.internal.core.model.HeadingBlockModel
 import xyz.emuci.markdown.renderer.internal.core.model.HtmlBlockModel
+import xyz.emuci.markdown.renderer.internal.core.model.HtmlPrototypeBlockModel
+import xyz.emuci.markdown.renderer.internal.core.model.HtmlPrototypeWidgetModel
 import xyz.emuci.markdown.renderer.internal.core.model.InternalRenderBlockModel
 import xyz.emuci.markdown.renderer.internal.core.model.InternalRenderDocumentMetadata
 import xyz.emuci.markdown.renderer.internal.core.model.InternalRenderDocumentModel
@@ -254,6 +257,21 @@ private fun compileBlock(
                     height = h,
                     fontSize = fs,
                     wrap = isWrap,
+                ),
+            )
+        }
+
+        is HtmlPrototypeBlock -> {
+            val h = parseDimensionDp(node.height)
+            HtmlPrototypeBlockModel(
+                identity = identity,
+                html = if (node.sourceFile != null) "" else node.literal,
+                sourceFile = node.sourceFile,
+                widget = HtmlPrototypeWidgetModel(
+                    identity = identity,
+                    html = if (node.sourceFile != null) "" else node.literal,
+                    sourceFile = node.sourceFile,
+                    heightDp = h,
                 ),
             )
         }
@@ -523,6 +541,7 @@ private fun blockContentRevision(node: Node, stableId: Long): Long {
         is MathBlock,
         is DiagramBlock,
         is VerticalTextBlock,
+        is HtmlPrototypeBlock,
         is HtmlBlock,
         is BlockQuote,
         is ListBlock,

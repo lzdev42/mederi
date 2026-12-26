@@ -90,8 +90,7 @@ internal fun resolveProviderIconUrl(name: String, baseUrl: String?): String? {
 
     // 1. 知名预设专用高清/矢量直链
     when {
-        cleanName.contains("empero") -> return "https://empero.org/assets/favicon.svg"
-        cleanName.contains("openrouter") -> return "https://openrouter.ai/apple-touch-icon.png"
+
         cleanName.contains("agnes") -> return "https://agnes-ai.com/images/biglogo.png"
     }
 

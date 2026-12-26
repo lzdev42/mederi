@@ -28,13 +28,13 @@ class RequirementReviewLifecycleTest {
 
     @Test
     fun `doneCardStartsUnapprovedAndEnteringDoneClearsStaleReview`() = runBlocking {
-        val done = manager.create("proj-1", xyz.mederi.domain.model.RequirementType.REQUIREMENT, "DONE 卡", "s", "d",
+        val done = manager.create("proj-1", xyz.mederi.domain.model.RequirementType.REQUIREMENT, "DONE 卡", "s", PRD_DETAIL,
             xyz.mederi.domain.model.RequirementStatus.DONE, "")
         assertNull(done.review, "新建 DONE 卡必须先未审批")
         assertNull(store.get(done.id)?.review)
 
         // 模拟旧裁决残留（例如历史数据）：任何进入 DONE 的写路径都强制清空，须重新验收。
-        val working = manager.create("proj-1", xyz.mederi.domain.model.RequirementType.REQUIREMENT, "在制卡", "s", "d",
+        val working = manager.create("proj-1", xyz.mederi.domain.model.RequirementType.REQUIREMENT, "在制卡", "s", PRD_DETAIL,
             xyz.mederi.domain.model.RequirementStatus.IN_PROGRESS, "")
         store.update(working.copy(review = xyz.mederi.domain.model.RequirementReview("APPROVED", "old", "2026-01-01T00:00:00Z")))
         val toDone = manager.updateStatus(working.id, xyz.mederi.domain.model.RequirementStatus.DONE, "进 DONE", "")
@@ -127,13 +127,15 @@ class RequirementReviewLifecycleTest {
         type = xyz.mederi.domain.model.RequirementType.REQUIREMENT,
         title = "待验收卡",
         summary = "s",
-        detail = "d",
+        detail = PRD_DETAIL,
         status = xyz.mederi.domain.model.RequirementStatus.DONE,
         sessionId = "",
     )
 }
 
 /** 内存 Store（只实现 review 生命周期所需读写，接口与生产一致）。 */
+private val PRD_DETAIL = "# 问题定义\n夹具\n# 范围边界\n夹具\n# 需求与场景\n夹具\n# 规则模型\n夹具\n# 验收标准\n夹具"
+
 private class FakeStore : xyz.mederi.store.RequirementStore {
     private val items = linkedMapOf<String, xyz.mederi.domain.model.Requirement>()
     private val revisions = linkedMapOf<String, MutableList<xyz.mederi.domain.model.RequirementRevision>>()

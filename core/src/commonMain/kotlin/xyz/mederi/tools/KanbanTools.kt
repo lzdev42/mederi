@@ -54,7 +54,7 @@ class KanbanTools(
         val summary: String? = null,
         @LLMDescription("Full detail content (spec / repro steps). Never shown in lists. Optional for add/update.")
         val detail: String? = null,
-        @LLMDescription("Status: NONE | BACKLOG | IN_PROGRESS | IN_REVIEW | BLOCKED | FAILED | DONE (uppercase). REQUIRED for add; optional for update (null = unchanged).")
+        @LLMDescription("Status: NONE | BACKLOG | IN_PROGRESS | IN_REVIEW | BLOCKED | FAILED | DONE | VOIDED (uppercase). REQUIRED for add; optional for update (null = unchanged).")
         val status: String? = null,
         @LLMDescription("Type: REQUIREMENT | BUG (uppercase). Defaults to REQUIREMENT for add.")
         val type: String? = null,
@@ -109,25 +109,16 @@ class KanbanTools(
     inner class KanbanTool : SimpleTool<KanbanToolArgs>(
         argsType = typeToken<KanbanToolArgs>(),
         name = ToolName.KANBAN_TOOL.value,
-        description = "Project-level requirement/bug kanban (project memory of requirements and bugs; " +
-            "the card, not chat, is the source of truth). Before discussing a new requirement, call list " +
-            "to check for an existing card and get its detail; add or update only after the requirement " +
-            "has been discussed. Operations: list (summaries only), get (full detail + revision " +
-            "history by id), list_done (paged finished items), add (new item), update (modify an item; " +
-            "revisionNote is REQUIRED — state what you changed, to what, and why), report (append an " +
-            "audit note to a card — a decision, an outcome, or a change made without a plan; cardId/title/" +
-            "content). After a direct change with no plan, always leave a report. " +
-            "There is no delete — deletion is a user-only UI action; never attempt it. " +
-            "Write cards at the business level — who does what under which conditions, the rules and " +
-            "the outcome — never file/function/field/call-chain details. " +
-            "A REQUIREMENT card's detail has four blocks: One-line requirement, Background and pain, " +
-            "Business logic, Acceptance criteria (concrete input -> expected-output scenarios; each " +
-            "becomes a plan contract case). A BUG card's detail has four blocks: Reproduction path, " +
-            "Expected vs actual, Root cause, Fix acceptance. Write the blocks that apply. " +
-            "Advance status honestly: when starting implementation set the card to IN_PROGRESS with a " +
-            "revisionNote naming the subtask and scope; on a verify verdict write it to the card, and " +
-            "on the final state write back the delivered result (DONE / BLOCKED / FAILED) with the " +
-            "evidence location. If a plan is created for a card, keep it aligned with the card detail."
+        description = "Project requirement/bug kanban — the durable record of requirements and bugs; " +
+            "cards, not chat, are the source of truth. Operations: " +
+            "list (open-card summaries + done count; no detail), get (cardId: full detail + revision " +
+            "history), list_done (page/pageSize, default 20), add (title, type REQUIREMENT|BUG, status, " +
+            "summary, detail), update (cardId + fields to change; revisionNote REQUIRED — what changed, " +
+            "to what, why), report (cardId + content: append an audit note to the card). " +
+            "Statuses: NONE/BACKLOG/IN_PROGRESS/IN_REVIEW/BLOCKED/FAILED/DONE/VOIDED (uppercase). " +
+            "There is no delete operation — deletion is a user-only UI action. " +
+            "Returns JSON for list/get/list_done; result strings for add/update/report; errors are " +
+            "prefixed 'Error:'."
     ) {
         override suspend fun execute(args: KanbanToolArgs): String = when (args.operation.trim()) {
             "list" -> doList()
@@ -259,7 +250,7 @@ class KanbanTools(
         raw?.takeIf { parseType(it) == null }
             ?.let { "Error: invalid type '$it'. Valid values: ${RequirementType.entries.joinToString(", ") { it.name }}." }
 
-    /** 非 null 且不在七枚举（含 NONE）内时返回错误说明；null（未提供）或合法返回 null。 */
+    /** 非 null 且不在八枚举（含 NONE、VOIDED）内时返回错误说明；null（未提供）或合法返回 null。 */
     private fun validateStatus(raw: String?): String? =
         raw?.takeIf { parseStatus(it) == null }
             ?.let { "Error: invalid status '$it'. Valid values: ${RequirementStatus.entries.joinToString(", ") { it.name }}." }

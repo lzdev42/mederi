@@ -291,6 +291,7 @@
     <string name="settings_panel_disconnect">Disconnect</string>
     <string name="settings_panel_search_models">Search models...</string>
     <string name="settings_panel_refresh_models">Refresh models</string>
+    <string name="settings_provider_override_manual">Override manual settings</string>
     <string name="settings_panel_refresh_short">Refresh</string>
     <string name="settings_panel_auto_setup">Auto-setup</string>
     <string name="settings_panel_add_short">+ Add</string>
@@ -644,6 +645,17 @@
     <string name="err_send_failed">Send failed — no response or rate limited</string>
     <string name="err_rollback_failed">Rollback failed: %1$s</string>
     <string name="err_generic">%1$s</string>
+    <!-- Error briefs: one key per ErrorCategory; %1$s is verbatim factual data (server message / HTTP status) -->
+    <string name="error_brief_network">Network error — check connection/proxy and retry: %1$s</string>
+    <string name="error_brief_api">Provider API error — check request parameters or retry: %1$s</string>
+    <string name="error_brief_auth">API key is invalid or expired — check the provider key in Settings: %1$s</string>
+    <string name="error_brief_rate_limit">Rate limit or quota exhausted — wait and retry or switch model: %1$s</string>
+    <string name="error_brief_config">Invalid configuration — check provider and model settings: %1$s</string>
+    <string name="error_brief_serialization">Could not parse the response — retry or switch model: %1$s</string>
+    <string name="error_brief_state">Invalid session state — resend the message or restart the session: %1$s</string>
+    <string name="error_brief_tool">Tool execution failed — check arguments or retry: %1$s</string>
+    <string name="error_brief_cancelled">Operation cancelled: %1$s</string>
+    <string name="error_brief_internal">Internal error — see the full report or restart the app: %1$s</string>
     <!-- Terminal (TerminalViewModel) -->
     <string name="term_local_terminal">Local terminal</string>
     <string name="term_start_failed">Terminal failed to start</string>

@@ -78,12 +78,11 @@ class AgentTools(
     inner class UpdateTodoTool : SimpleTool<UpdateTodoArgs>(
         argsType = typeToken<UpdateTodoArgs>(),
         name = ToolName.UPDATE_TODO.value,
-        description = "Working memory and progress tracker. Replace the entire current todo list. One call sets " +
-            "the whole list (passing an empty list clears it); at most one item may be in_progress. When a todo " +
-            "list exists, work primarily through it: keep your attention on the active in_progress item. Each " +
-            "item has a title and optional structured detail (background, requirement, approach, scope, done, " +
-            "notes, attempts) as working memory for you. Use failed status when an item cannot be completed as " +
-            "planned, followed by adding a corrective todo item. Do not duplicate plan subtask progress in it."
+        description = "Replace the current todo list (working memory, persisted with the session). " +
+            "One call sets the whole list; an empty list clears it. Constraints: at most one item may be " +
+            "in_progress at a time. Each item: content (title), status (pending|in_progress|completed|" +
+            "cancelled|failed), and optional structured detail (background, requirement, approach, scope, " +
+            "done, notes, attempts). Returns 'Todo list updated' or an error for invalid status/shape."
     ) {
         override suspend fun execute(args: UpdateTodoArgs): String {
             if (sessionStore == null) {
@@ -137,12 +136,11 @@ class AgentTools(
     inner class LoadSkillTool : SimpleTool<SkillNameArgs>(
         argsType = typeToken<SkillNameArgs>(),
         name = ToolName.LOAD_SKILL.value,
-        description = "Activate an installed skill: its full SKILL.md workflow is mounted into your " +
-            "system prompt under '# Active Skill Workflows' on the next turn (NOT into your " +
-            "conversation history). Use this when the task matches a skill's trigger description. " +
-            "The skill stays active for the rest of the session until unload_skill. Idempotent " +
-            "(activating an already-active skill is a no-op). Pass an empty name (or '?') to list " +
-            "installed skills — the discovery channel when no skill catalog is mounted."
+        description = "Activate an installed skill. The skill's full SKILL.md workflow is mounted into " +
+            "the system prompt under '# Active Skill Workflows' on the next turn (not into conversation " +
+            "history); it stays active for the session until unload_skill. Idempotent: activating an " +
+            "already-active skill is a no-op. An empty name (or '?') lists installed skills. Returns " +
+            "the activation result or the skill list."
     ) {
         override suspend fun execute(args: SkillNameArgs): String {
             if (skills == null) {
@@ -317,10 +315,12 @@ class AgentTools(
     inner class AskUserTool : SimpleTool<AskUserArgs>(
         argsType = typeToken<AskUserArgs>(),
         name = ToolName.ASK_USER.value,
-        description = "Ask the user one or more questions. Use this when you need clarification, " +
-            "confirmation, or a decision from the user. Investigate factual questions yourself; ask the user " +
-            "about decisions. Use concrete choices with a short rationale for each, at most 3 questions per " +
-            "call. Encode each option as a single string containing both the choice and its rationale."
+        description = "Suspend the turn and ask the user questions; returns their answers when submitted. " +
+            "Parameters: questions — a list, each item has id (unique string), prompt, options (list of " +
+            "strings; empty list = free-text input), multiSelect (default false). " +
+            "Returns JSON {answers: [{questionId, answers: [..]}]} in question order (multiple values " +
+            "when multiSelect), or 'User declined to answer the questions.' when the user declines. " +
+            "Suspends until the user responds; a declined or abandoned request does not fail the turn."
     ) {
         override suspend fun execute(args: AskUserArgs): String {
             if (questionRequester == null) {

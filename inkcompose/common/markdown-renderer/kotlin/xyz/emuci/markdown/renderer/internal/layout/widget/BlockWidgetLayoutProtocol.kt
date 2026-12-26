@@ -1,8 +1,10 @@
 package xyz.emuci.markdown.renderer.internal.layout.widget
 
+import androidx.compose.ui.unit.dp
 import xyz.emuci.markdown.renderer.internal.core.model.BlockWidgetModel
 import xyz.emuci.markdown.renderer.internal.core.model.CodeBlockWidgetModel
 import xyz.emuci.markdown.renderer.internal.core.model.DiagramBlockWidgetModel
+import xyz.emuci.markdown.renderer.internal.core.model.HtmlPrototypeWidgetModel
 import xyz.emuci.markdown.renderer.internal.core.model.MathBlockWidgetModel
 import xyz.emuci.markdown.renderer.internal.core.model.VerticalTextBlockWidgetModel
 import xyz.emuci.markdown.renderer.internal.layout.engine.LayoutEnvironment
@@ -20,6 +22,7 @@ internal fun measureBlockWidget(
         is MathBlockWidgetModel -> measureMathWidget(widget, viewportWidthPx)
         is DiagramBlockWidgetModel -> measureDiagramWidget(widget, viewportWidthPx, environment)
         is VerticalTextBlockWidgetModel -> measureVerticalTextWidget(widget, viewportWidthPx)
+        is HtmlPrototypeWidgetModel -> measureHtmlPrototypeWidget(widget, viewportWidthPx, environment)
     }
 }
 
@@ -89,5 +92,21 @@ private fun measureVerticalTextWidget(
     return BlockWidgetMeasurement(
         widthPx = viewportWidthPx,
         heightPx = preferredHeight.coerceAtLeast(24f),
+    )
+}
+
+private fun measureHtmlPrototypeWidget(
+    widget: HtmlPrototypeWidgetModel,
+    viewportWidthPx: Float,
+    environment: LayoutEnvironment,
+): BlockWidgetMeasurement {
+    // 固定高度块（DOM 无固有高度，不能无界测量）：显式 heightDp 优先，否则默认 420dp；
+    // 宽度满块（限宽由渲染器 Compose 外壳实现，测量层只报满块宽）。
+    val heightPx = with(environment.density) {
+        (widget.heightDp ?: 420.dp).toPx()
+    }
+    return BlockWidgetMeasurement(
+        widthPx = viewportWidthPx,
+        heightPx = heightPx,
     )
 }

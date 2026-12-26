@@ -9,6 +9,7 @@ import xyz.mederi.core.contract.models.PastedTextAttachment
 import xyz.mederi.core.contract.models.PlanApprovalRequest
 import xyz.mederi.core.contract.models.ReasoningMenu
 import xyz.mederi.core.contract.models.ProjectPlanItem
+import xyz.mederi.core.contract.models.ProjectDocCenterItem
 import xyz.mederi.core.contract.models.ProviderConfig
 import xyz.mederi.core.contract.models.SubagentConfigItem
 import xyz.mederi.core.contract.models.SubagentGlobalSettings
@@ -61,6 +62,20 @@ import xyz.mederi.ui.aeroui.tools.ArDockUiState
 import org.jetbrains.compose.resources.StringResource
 
 /**
+ * 单个会话的输入框设置快照（模型 / 推理档 / API Key / 计划审批档）。
+ *
+ * 草稿 350ms 防抖与切会话冲刷均为延迟落库：协程真正执行时全局 current* 可能已被切到别的会话。
+ * 落库侧改读本会话快照而非全局 current*，避免 core 整列覆盖写把别的会话设置串写进本会话。
+ */
+@Immutable
+data class ArSessionComposerSettings(
+    val model: String,
+    val reasoning: String,
+    val apiKeyId: String?,
+    val planApproval: String,
+)
+
+/**
  * Aero UI 宏观工作台不可变业务状态（单一真理源）
  *
  * 严格遵循 MVI 范式：纯数据载体，所有字段均为不可变 val。
@@ -86,6 +101,14 @@ data class ArWorkspaceUiState(
     val requirements: List<ArRequirementItem> = emptyList(),
     /** 当前工作区沉淀的文档中心资产 */
     val documents: List<ArDocumentItem> = emptyList(),
+    // 项目中心第四栏（activeRoute == BOARD 时有效）：与老 documents 资产、设置页全局 usageStatistics 分离。
+    /** 文档中心列表（observeProjectDocCenter 冷流经 guardedRead 回填；空列表 = 无数据） */
+    val docCenterItems: List<ProjectDocCenterItem> = emptyList(),
+    /** 项目级用量统计（null = 未加载）；「项目消耗」区数据源 */
+    val projectCenterUsage: UsageStatistics? = null,
+    val projectCenterUsageLoading: Boolean = false,
+    /** 用量加载失败（null = 无失败）；UI 显示重试入口 */
+    val projectCenterUsageError: String? = null,
     /** 当前会话的子代理任务列表 */
     val agentJobs: List<ArAgentJob> = emptyList(),
     /** 子代理面板打开中的 agentId（UI-only 本地态：Open/Close 即时切换，切会话收起；null = 收起） */
@@ -166,6 +189,8 @@ data class ArWorkspaceUiState(
      */
     val modelSupportsImages: Boolean = true,
     val sessionDrafts: Map<String, String> = emptyMap(),
+    /** per-session 输入框设置快照（延迟落库读此快照，防切会话竞态串档；键为 sessionId） */
+    val sessionComposerSettings: Map<String, ArSessionComposerSettings> = emptyMap(),
     /**
      * 「已显式清空、禁止从 core 回填旧草稿」的会话集合（发送即清的守卫）。
      *
@@ -365,6 +390,16 @@ sealed interface ArReaderRequest {
         override val key get() = "doc:$projectId:$docId"
     }
 
+    /** 项目中心文档中心文档：走 readProjectDocCenterDoc（正文 + 修订记录），与老 documents 资产读取分离。 */
+    @Immutable
+    data class DocCenter(
+        val projectId: String,
+        val docId: String,
+        override val title: String,
+    ) : ArReaderRequest {
+        override val key get() = "doc-center:$projectId:$docId"
+    }
+
     @Immutable
     data class Inline(
         val id: String,
@@ -552,6 +587,13 @@ sealed interface ArWorkspaceIntent {
     data class SettingsReceived(val data: ArSettingsData) : ArWorkspaceIntent
     object SettingsSaveFailed : ArWorkspaceIntent
     object LoadUsageStatistics : ArWorkspaceIntent
+    /** 项目中心「项目消耗」：项目级用量拉取（进项目中心页 + 手动刷新共用）。 */
+    data class ProjectCenterRefreshUsage(val workspaceId: String) : ArWorkspaceIntent
+    /** VM 回写：workspaceId 防陈旧，切项目后旧响应丢弃。 */
+    data class ProjectUsageLoaded(val workspaceId: String, val stats: UsageStatistics) : ArWorkspaceIntent
+    data class ProjectUsageFailed(val workspaceId: String, val message: String) : ArWorkspaceIntent
+    /** 项目中心文档行点击：VM 复用统一阅读壳拉文档中心正文并标记已读。 */
+    data class BoardPaneOpenDoc(val item: ProjectDocCenterItem) : ArWorkspaceIntent
     data class SetWorkingDirectory(val path: String) : ArWorkspaceIntent
 
     // 1. 路由与视图导航
@@ -652,6 +694,8 @@ sealed interface ArWorkspaceIntent {
     object OpenBoard : ArWorkspaceIntent
     object CloseBoard : ArWorkspaceIntent
     data class OpenRequirementDetail(val requirement: ArRequirementItem) : ArWorkspaceIntent
+    /** 详情页「制定开发计划」：新建工作会话并发送 i18n 模板首条消息。 */
+    data class StartRequirementPlanning(val requirementId: String, val title: String) : ArWorkspaceIntent
     object CloseRequirementDetail : ArWorkspaceIntent
     object OpenAddTaskModal : ArWorkspaceIntent
     object CloseAddTaskModal : ArWorkspaceIntent

@@ -74,6 +74,9 @@ class SubagentManager(
         /** 主代理派发的命令（task）与补充说明（briefing）——SUBAGENT_STARTED payload。 */
         val task: String = "",
         val briefing: String? = null,
+        /** spawn 传入的 plan 参数（= 执行器 spec 全文）。不进事件 payload（避免撑爆 UI 状态），
+         *  仅 STATUS 观测用：据此计算 specMounted / specChars。 */
+        val spec: String? = null,
         /** spawn 时间戳（ISO 8601，java.time.Instant），列表排序键。 */
         val startedAt: String = "",
         /** 子代理的 plan 归属（EXECUTOR 与有活跃 plan 的 RESEARCHER 都传入）。
@@ -114,6 +117,10 @@ class SubagentManager(
         val reportPath: String? = null,
         val touchedFiles: List<String>,
         val subtaskIndex: Int?,
+        /** agent 结束时是否已挂载 spec（观测用，与 STATUS 返回同源）。 */
+        val specMounted: Boolean = false,
+        /** 已挂载 spec 的字符数（观测用，可与 PlanStore 中 spec 长度比对查错挂）。 */
+        val specChars: Int? = null,
         val atMs: Long,
         val parentSessionId: String? = null,
         /** 仅供人的报告读取使用，不进入 STATUS/model-facing result。 */
@@ -194,6 +201,7 @@ class SubagentManager(
                 reasoningLevel = reasoningLevel,
                 task = task,
                 briefing = briefing,
+                spec = plan,
                 startedAt = java.time.Instant.now().toString(),
                 planId = planId,
                 executorSubtaskIndex = executorSubtaskIndex,
@@ -333,6 +341,8 @@ class SubagentManager(
                         reportPath = reportPath,
                         touchedFiles = touched,
                         subtaskIndex = bg.executorSubtaskIndex,
+                        specMounted = !bg.spec.isNullOrBlank(),
+                        specChars = bg.spec?.takeIf { it.isNotBlank() }?.length,
                         atMs = System.currentTimeMillis(),
                         parentSessionId = parentSessionId,
                         diagnosticReport = if (bg.status == SubagentStatus.ERROR) diagnosticReport(bg) else null
@@ -355,6 +365,8 @@ class SubagentManager(
                     progress = bg.progress,
                     result = if (bg.status == SubagentStatus.COMPLETED) bg.result else null,
                     reportPath = bg.reportPath,
+                    specMounted = !bg.spec.isNullOrBlank(),
+                    specChars = bg.spec?.takeIf { it.isNotBlank() }?.length,
                     modelId = bg.aiModel?.id,
                     modelName = bg.aiModel?.name,
                     reasoningLevel = bg.reasoningLevel?.name
@@ -371,6 +383,8 @@ class SubagentManager(
                     progress = rec.progress,
                     result = rec.result,
                     reportPath = rec.reportPath,
+                    specMounted = rec.specMounted,
+                    specChars = rec.specChars,
                     recovery = buildString {
                         append("agent no longer active (last status ${rec.status}). ")
                         if (rec.subtaskIndex != null) append("subtaskIndex=${rec.subtaskIndex}. ")
@@ -559,6 +573,10 @@ class SubagentManager(
         val modelId: String? = null,
         val modelName: String? = null,
         val reasoningLevel: String? = null,
+        /** 执行器 spec 是否已挂载进系统提示词（spawn plan 参数非空即挂载，见 buildSubagentActivePlan）。 */
+        val specMounted: Boolean? = null,
+        /** 已挂载 spec 的字符数（与 generate_spec 时已知长度比对，可发现错挂）。 */
+        val specChars: Int? = null,
         /** agent 已从内存表移除（丢失/归档）时，携带可恢复的部分认知（touched files 等）。 */
         val recovery: String? = null
     )

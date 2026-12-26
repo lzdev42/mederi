@@ -90,7 +90,7 @@ enum class ArRequirementType(val label: String) {
 }
 
 /**
- * 需求看板状态枚举（七值，含与 core 对齐的 NONE；泳道归列由 ArBoardColumn 单独映射）
+ * 需求看板状态枚举（八值，含与 core 对齐的 NONE；泳道归列由 ArBoardColumn 单独映射）
  */
 enum class ArRequirementStatus(val label: String) {
     BACKLOG("待处理"),
@@ -99,6 +99,7 @@ enum class ArRequirementStatus(val label: String) {
     BLOCKED("受阻"),
     FAILED("失败"),
     DONE("已完成"),
+    VOIDED("作废"),
     NONE("无状态"),
 }
 
@@ -529,6 +530,8 @@ data class ArMessageItem(
     val authorName: String,
     /** 供应商显示名（来自 ChatMessage.providerName）；空 = 旧历史未记录，footer 只显示模型名 */
     val providerName: String = "",
+    /** 本轮注入系统提示词的 skill 名（来自 ChatMessage.activeSkills；空 = 无挂载/旧历史，footer 不显示 skill 段） */
+    val activeSkills: List<String> = emptyList(),
     val content: String,
     val timestamp: String = "10:24",
     val isTimelineEvent: Boolean = false,

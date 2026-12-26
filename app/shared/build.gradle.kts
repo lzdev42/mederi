@@ -70,6 +70,9 @@ kotlin {
             implementation(libs.compose.uiToolingPreview)
             implementation(libs.androidx.lifecycle.viewmodelCompose)
             implementation(libs.androidx.lifecycle.runtimeCompose)
+            // Navigation 3（JetBrains CMP fork）：唯一装配层 ArNavHost 使用
+            implementation(libs.androidx.navigation3.runtime)
+            implementation(libs.androidx.navigation3.ui)
             // ServerAiCore：REST + SSE 遥控 server（KMP：不带平台后缀，Gradle 按 target 解析变体）
             implementation(libs.ktor.clientCore)
             implementation(libs.ktor.clientContentNegotiation)

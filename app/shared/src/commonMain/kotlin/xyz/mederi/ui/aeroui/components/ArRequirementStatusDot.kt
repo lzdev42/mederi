@@ -23,13 +23,14 @@ fun ArRequirementStatusDot(
 ) {
     val colors = LocalArColors.current
     val dotColor = when (status) {
-        ArRequirementStatus.BACKLOG -> colors.dotIdle
+        ArRequirementStatus.BACKLOG -> colors.dotTodo
         ArRequirementStatus.IN_PROGRESS -> colors.blue
         ArRequirementStatus.IN_REVIEW -> colors.amber
         ArRequirementStatus.BLOCKED -> colors.purple
         ArRequirementStatus.FAILED -> colors.dotError
         ArRequirementStatus.DONE -> colors.dotDone
-        ArRequirementStatus.NONE -> colors.textMuted
+        ArRequirementStatus.VOIDED -> colors.dotIdle
+        ArRequirementStatus.NONE -> colors.dotTodo
     }
 
     Box(

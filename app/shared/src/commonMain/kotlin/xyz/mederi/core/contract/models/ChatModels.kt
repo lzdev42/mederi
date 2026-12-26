@@ -40,7 +40,13 @@ data class Conversation(
     val archivedAt: String? = null,
     val pinned: Boolean = false,
     /** 会话类型：core SessionType.name 透传（"WORK"/"ASSISTANT_MAIN"/"ASSISTANT_SIDE"）；null = 旧版本（UI 按普通会话兜底）。 */
-    val sessionType: String? = null
+    val sessionType: String? = null,
+    /**
+     * 会话最后已读消息时间（epoch 毫秒；0 = 从未读过/旧快照无此字段）。
+     * 由 core sessions.last_read_at 投影，列表 hasUnread = !isRunning && lastReadAt < updatedAt。
+     * 默认值保证旧 server 负载/旧构造点向后兼容（不崩溃、不伪造已读时间）。
+     */
+    val lastReadAt: Long = 0L
 )
 
 enum class ChatRole { User, Assistant, System, Summary }
@@ -68,6 +74,11 @@ data class ChatMessage(
     val thinkingLevel: String? = null,
     /** LLM 请求耗时毫秒（assistant 消息）——footer 展示 */
     val durationMs: Long? = null,
+    /**
+     * 本轮实际注入系统提示词的已激活 skill 名（按注入顺序，已按 enabled 过滤）。
+     * null = 旧历史未记录；空列表 = 当轮无挂载；非空 = 挂载清单。
+     */
+    val activeSkills: List<String>? = null,
     /** 本轮 Turn 产生的文件变更摘要（assistant 消息底部展示） */
     val turnDiffSummary: TurnDiffSummaryUi? = null,
     /** Core 分配的工作轮次 ID；同一工作中的插话和模型响应共享此 ID。 */
@@ -263,6 +274,12 @@ enum class CoreEventType {
      * payload: taskId / step? / kind("reasoning"|"text") / content(增量文本)。
      */
     BROWSER_TASK_REASONING_DELTA,
+
+    /**
+     * 内置浏览器打开请求（展示用，非自动化）。payload: url；sessionId = 用户可见会话。
+     * reducer no-op（dock 切换是 UI 本地副作用，经 ViewModel 事件收集器处理）。
+     */
+    BROWSER_OPENED,
 
     /**
      * 子代理生命周期事件（与 core EventType 同名对齐）。sessionId = 父会话 ID。

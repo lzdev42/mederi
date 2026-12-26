@@ -76,6 +76,47 @@ class SubagentToolTest {
     }
 
     @Test
+    fun `status reports specMounted and specChars for plan and adhoc spawns`() = runBlocking {
+        val runner = FakeRunner()
+        val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        try {
+            val manager = SubagentManager(runner, scope)
+
+            // plan 路径：spawn 带 spec（plan 参数）→ STATUS 应报 specMounted=true + 精确字符数
+            val specText = "1. Step one.\n2. Step two."
+            val planAgent = manager.spawn(
+                task = "t", briefing = null, plan = specText, role = SubagentRole.EXECUTOR,
+                directories = emptyList(), aiModel = model,
+                reasoningLevel = ReasoningLevel.NONE, projectId = "p1", parentSessionId = "sess"
+            )
+            // ad-hoc 路径：无 spec → specMounted=false、specChars=null（诚实呈现，不兜底）
+            val adhocAgent = manager.spawn(
+                task = "t", briefing = null, plan = null, role = SubagentRole.EXECUTOR,
+                directories = emptyList(), aiModel = model,
+                reasoningLevel = ReasoningLevel.NONE, projectId = "p1", parentSessionId = "sess"
+            )
+
+            waitFor { manager.status(planAgent).contains("\"status\":\"COMPLETED\"") }
+            waitFor { manager.status(adhocAgent).contains("\"status\":\"COMPLETED\"") }
+
+            val planStatus = manager.status(planAgent)
+            assertTrue(
+                "\"specMounted\":true" in planStatus && "\"specChars\":${specText.length}" in planStatus,
+                "plan 路径 STATUS 应报 specMounted=true 与 spec 长度: $planStatus"
+            )
+
+            val adhocStatus = manager.status(adhocAgent)
+            // specChars=null 是默认值，kotlinx.serialization 默认省略 null 字段——只断言 false 且不带长度
+            assertTrue(
+                "\"specMounted\":false" in adhocStatus && "specChars" !in adhocStatus,
+                "ad-hoc 路径 STATUS 应报 specMounted=false 且不带 specChars: $adhocStatus"
+            )
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun `stop via SubagentTool vs user stop distinguishes operator in result and event`() = runBlocking {
         val bus = kotlinx.coroutines.flow.MutableSharedFlow<xyz.mederi.domain.model.MederiEvent>(replay = 64)
         val hangRunner = object : SubagentRunner {

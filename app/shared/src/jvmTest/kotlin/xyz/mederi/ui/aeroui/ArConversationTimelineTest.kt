@@ -10,6 +10,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
@@ -76,12 +77,21 @@ class ArConversationTimelineTest {
         onNodeWithText("Interim author").assertDoesNotExist()
 
         runOnIdle { timeline.value = projectArConversationTimeline(active + final.copy(isStreaming = true)) }
+        waitForIdle()
+        // 流式正文进入合并语义树需要一帧以上：等待节点出现，避免负载下偶发取空。
+        waitUntil(timeoutMillis = 5_000) {
+            onAllNodesWithText("Finished reviewing", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
 
         onNodeWithText("Finished reviewing", substring = true).assertIsDisplayed()
         onNodeWithText("Reading project files", substring = true).assertIsDisplayed()
         onNode(process).assertDoesNotExist()
 
         runOnIdle { timeline.value = projectArConversationTimeline(active + final) }
+        waitForIdle()
+        waitUntil(timeoutMillis = 5_000) {
+            onAllNodes(process).fetchSemanticsNodes().isNotEmpty()
+        }
 
         onNode(process).assertIsDisplayed()
         onNodeWithText("Finished reviewing", substring = true).assertIsDisplayed()

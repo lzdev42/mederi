@@ -64,7 +64,9 @@ data class SubagentArgs(
  * 子代理完成时自动唤醒，结果摘要随 `<event_message>` 回到父上下文。
  *
  * 仅主代理注册（canSpawn）。返回值：SPAWN/SPAWN_RESEARCHER → {agentId,status,modelName}；
- * STATUS/STOP → {agentId,status,progress,result,modelId,modelName,reasoningLevel}。
+ * STATUS/STOP → {agentId,status,progress,result,modelId,modelName,reasoningLevel,
+ * specMounted,specChars}——specMounted=true 表示执行器已把 spec 挂载进系统提示词
+ * （plan 路径），specChars 为其字符数（可与 generate_spec 时已知长度比对查错挂）。
  */
 class SubagentTool(
     private val spawnExecutor: SpawnAgentTool,
@@ -75,17 +77,14 @@ class SubagentTool(
 ) : SimpleTool<SubagentArgs>(
     argsType = typeToken<SubagentArgs>(),
     name = ToolName.SUBAGENT.value,
-    description = ("Single tool to delegate and manage asynchronous sub-agents. SPAWN: with " +
-        "planId+subtaskIndex the sub-agent executes the exact spec stored by generate_spec — task and " +
-        "briefing only identify the assignment and add NO implementation instructions. Without planId it " +
-        "executes task+briefing (any self-contained work). SPAWN_RESEARCHER runs a read-only " +
-        "investigation with no writes or commands" +
-        ". Delegation is optional and follows a normal cost judgment. Write task/briefing to be " +
-        "self-contained from what you already know: the goal, constraints, relevant file paths and facts, " +
-        "expected output, and completion checks — children do not inherit this conversation or AGENTS.md. " +
-        "STATUS/STOP query or cancel a spawned sub-agent; use STOP for suspected stalls or cancellation. " +
-        "All dispatch actions are non-blocking and return an agentId immediately while the " +
-        "sub-agent runs in the background. $DISPATCH_END_TURN_GUIDANCE")
+    description = ("Delegate and manage asynchronous sub-agents. Actions: " +
+        "SPAWN (planId+subtaskIndex: executes the stored spec of that subtask; without planId: executes " +
+        "task+briefing as the full assignment), SPAWN_RESEARCHER (read-only investigation — file reads " +
+        "and web search only, no writes, no command execution), STATUS (agentId), STOP (agentId). " +
+        "Dispatch actions are non-blocking: return an agentId immediately, the sub-agent runs in the " +
+        "background, and the parent turn is woken automatically when results are in. " +
+        "Sub-agents do not inherit the parent conversation or project rules — task and briefing (plus a " +
+        "stored spec, when planId is given) are their only inputs. $DISPATCH_END_TURN_GUIDANCE")
 ) {
     override suspend fun execute(args: SubagentArgs): String = when (args.action) {
         SubagentAction.SPAWN -> appendSpawnGuidance(

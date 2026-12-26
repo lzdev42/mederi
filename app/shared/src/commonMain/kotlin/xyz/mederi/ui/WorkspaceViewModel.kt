@@ -61,8 +61,20 @@ import mederi.app.shared.generated.resources.err_select_model_first
 import mederi.app.shared.generated.resources.err_select_project_or_conversation
 import mederi.app.shared.generated.resources.err_send_failed
 import mederi.app.shared.generated.resources.err_execution_approval_failed
+import mederi.app.shared.generated.resources.error_brief_api
+import mederi.app.shared.generated.resources.error_brief_auth
+import mederi.app.shared.generated.resources.error_brief_cancelled
+import mederi.app.shared.generated.resources.error_brief_config
+import mederi.app.shared.generated.resources.error_brief_internal
+import mederi.app.shared.generated.resources.error_brief_network
+import mederi.app.shared.generated.resources.error_brief_rate_limit
+import mederi.app.shared.generated.resources.error_brief_serialization
+import mederi.app.shared.generated.resources.error_brief_state
+import mederi.app.shared.generated.resources.error_brief_tool
 
 import xyz.mederi.isDesktopPlatform
+import xyz.mederi.mermaidCacheDirUnder
+import xyz.mederi.cleanupLegacyMermaidCacheDirs
 import xyz.emuci.inkcompose.MermaidCacheConfig
 import xyz.mederi.util.PromptComposer
 import xyz.mederi.util.FileOpenTarget
@@ -903,22 +915,32 @@ class WorkspaceViewModel(
             appState.projects.value, appState.selectedProjectId.value)
 
     init {
-        // UI 层能力（仅桌面端）：动态监听当前选中项目，将 Mermaid 磁盘缓存目录重定向到 core 暴露的项目工作目录。
-        // android/ios 是遥控端：project.directory 是 server 机器的路径，设备上不存在/无写权限，
-        // 注入只会让磁盘缓存静默失效——遥控端固定用本地应用缓存目录（Android 宿主启动时注入 cacheDir，
-        // iOS 用 NSCaches 默认值），不走项目重定向。wasmJs 无磁盘，setBaseDirectory 本身是 no-op。
+        // UI 层能力（仅桌面端）：Mermaid 磁盘缓存目录跟随工作目录（AiCore.observeWorkingDirectory 首帧 +
+        // setWorkingDirectory 成功后重发），注入即最终落盘目录 <workingRoot>/cache/mermaid/
+        // （= MederiPaths.mermaidCacheDir；inkcompose 语义为注入即落盘目录，不自拼子目录）。
+        // 不再跟随选中项目：项目 workDir 切换不应让渲染缓存全量 miss，configDir 是配置根不该写缓存。
+        // 工作目录变化只换注入根，不清旧内存位图：key 是 source+theme 内容寻址，与根目录无关，仍可命中。
+        // android/ios 是遥控端（isDesktopPlatform=false，不进此分支），沿用宿主本地缓存目录；
+        // wasmJs 无磁盘，setBaseDirectory 本身是 no-op。
         if (isDesktopPlatform) {
+            var legacyCleaned = false
             viewModelScope.launch {
-                combine(appState.projects, appState.selectedProjectId) { projects, selectedId ->
-                    val workDir = projects.find { it.id == selectedId }?.workDir
+                appState.aiCore.observeWorkingDirectory().collect { workDir ->
+                    // 纯内存模式（workDir 为 null/blank）不注入，保留当前缓存根。
                     if (!workDir.isNullOrBlank()) {
-                        workDir
-                    } else {
-                        appState.aiCore.configDir
-                    }
-                }.collect { targetDir ->
-                    if (!targetDir.isNullOrBlank()) {
-                        MermaidCacheConfig.setBaseDirectory(targetDir)
+                        MermaidCacheConfig.setBaseDirectory(mermaidCacheDirUnder(workDir))
+                        // 一次性清理旧版落点（未发布，全部可删）：历史注入根 = 工作目录 / 配置根 / 各项目
+                        // 工作目录，旧版 inkcompose 在这些根下自拼了 mermaid/ 子目录。
+                        if (!legacyCleaned) {
+                            legacyCleaned = true
+                            cleanupLegacyMermaidCacheDirs(
+                                buildList {
+                                    add(workDir)
+                                    appState.aiCore.configDir?.let(::add)
+                                    appState.projects.value.forEach { p -> if (p.workDir.isNotBlank()) add(p.workDir) }
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -1758,7 +1780,7 @@ class WorkspaceViewModel(
 
     private fun acceptCoreFeedback(id: String, snap: ConversationState) {
         feedbackPresenter.accept(FeedbackOwner.Session(id), ErrorState(
-            message = snap.errorMessage?.let { UiMessage(Res.string.err_generic, listOf(it)) },
+            message = coreErrorBrief(snap.errorMessage),
             diagnostic = snap.errorDiagnostic, id = snap.errorId,
             isStreamInterrupted = snap.errorIsStreamInterrupted,
         ))
@@ -1989,6 +2011,35 @@ class WorkspaceViewModel(
 
         /** 未选中模型时的默认上下文窗口（token） */
         const val DEFAULT_CONTEXT_WINDOW_TOKENS = 128_000
+
+        /**
+         * 把 core 错误简报（payload["error"] = ErrorRecord.formatShortMessage()）映射为资源化 [UiMessage]：
+         * 分类取 "[CATEGORY] " 前缀查十类简报键，事实部分（serverMessage 原文、HTTP 状态码等）原样作参数透传。
+         * core 的 recoverySuggestion 只留在 payload 供详情消费，不再直接展示给用户。
+         */
+        internal fun coreErrorBrief(errorMessage: String?): UiMessage? {
+            if (errorMessage.isNullOrBlank()) return null
+            val closeBracket = errorMessage.indexOf(']')
+            if (!errorMessage.startsWith('[') || closeBracket < 0) {
+                return UiMessage(Res.string.err_generic, listOf(errorMessage))
+            }
+            val category = errorMessage.substring(1, closeBracket)
+            val facts = errorMessage.substringAfter("] ", "").ifBlank { errorMessage }
+            val key = when (category) {
+                "NETWORK" -> Res.string.error_brief_network
+                "API" -> Res.string.error_brief_api
+                "AUTH" -> Res.string.error_brief_auth
+                "RATE_LIMIT" -> Res.string.error_brief_rate_limit
+                "CONFIG" -> Res.string.error_brief_config
+                "SERIALIZATION" -> Res.string.error_brief_serialization
+                "STATE" -> Res.string.error_brief_state
+                "TOOL" -> Res.string.error_brief_tool
+                "CANCELLED" -> Res.string.error_brief_cancelled
+                "INTERNAL" -> Res.string.error_brief_internal
+                else -> return UiMessage(Res.string.err_generic, listOf(errorMessage))
+            }
+            return UiMessage(key, listOf(facts))
+        }
     }
 
     /** 用户粘贴的大段文本附件（吸附在输入框中，发送时拼装在主指令之后） */

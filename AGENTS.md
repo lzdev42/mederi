@@ -21,6 +21,7 @@
 | 改 provider/model 同步、模型元数据字段、ModelMerge、图片能力门禁 | `docs/model-metadata.md` |
 | 桌面端 UI 开发/UI 测试/写跨平台测试 | `docs/ui-dev-workflow.md` |
 | 对话工作台 UI（设计标准、MVVM 边界与部件清单） | `docs/design/standard/README.md` + `docs/design/conversation-workspace-ui-inventory.md` |
+| 改手机端布局（小屏抽屉/看板列宽/屏幕方向/两模式共用对话 UI） | `docs/design/mobile/README.md`（原型 `mobile-arui-prototype.html` 同目录） |
 | 改助理模式/助理会话（挂靠/沙盒/提示词/工具面/契约/UI 切真） | `docs/design/assistant-mode-design.md`（历史方案：WORKER 角色已删除；v3 改造见看板 #req-059c1bdd） |
 | 查代码结构（类图/流程图/签名/端点/表结构） | `docs/architecture/`（见 §0） |
 
@@ -45,7 +46,7 @@ Koog 是执行引擎（给 LLM 发请求、收响应、调工具），Mederi 是
 
 **不存在自定义 Agent**。Agent = LLM 驱动的工具集 + 工作流，是运行时实例，通过 AgentMode（APPROVAL 审批 / AUTONOMOUS 自主）配置行为；不区分编程/通用工作用途。
 
-**InkCompose** 是本项目的富文本渲染核心：Markdown / LaTeX / 代码高亮 / 图表（Mermaid，KBrowser webview 渲染）/ 竖排文字（蒙古文/满文）。Mederi 计划系统产出的 architecture（Mermaid 代码块）由 InkCompose 渲染。
+**InkCompose** 是本项目的富文本渲染核心：Markdown / LaTeX / 代码高亮 / 图表（Mermaid，KBrowser webview 渲染）/ 竖排文字（蒙古文/满文）/ HTML 原型活 webview（```html 围栏，桌面端内嵌可交互）。Mederi 计划系统产出的 architecture（Mermaid 代码块）由 InkCompose 渲染。
 
 ## 1.5 core 的两个 interface：desktop 与 server
 
@@ -188,16 +189,16 @@ Store 层（纯持久化，可注入）   ProviderStore / ProjectStore / Session
 
 沙盒实现细节（FileWriteRegistry/ProcessRegistry/并行调度实现/系统环境注入/提示词拼装）及审计备忘详见 `docs/agent-internals.md`。
 
-### 计划/Spec 分层（硬性）
+**统一不变量（先读这条，本节各条都是它的落实）**：计划没有不能改的，只有不能无痕改的。任何修改都留痕（version/修订档/specChanges），改动门禁只由 AgentMode 决定——APPROVAL：每次计划修订都须用户重新批准；AUTONOMOUS：修订立即生效、全程留痕供用户事后审计。**spec 属执行态、不是批准对象**，任何模式下 spec 修正都不需要用户批准（只要求 reason + 新旧文本留痕，见下）。因此不存在「批后 AI 无权改计划」的语义：AUTONOMOUS 下用户授权的就是 AI 的自我修订权（留痕兜底），APPROVAL 下该权力收回用户。
 
-- **计划存储**：`<工作Root>/projects/<projectId>/plans/{planId}/` 是唯一真理源；`plan.json`（含 `projectId` + `version`，机器真理）+ `plan.md`（唯一人读正文）+ 修订档；归档 `plans-done/`、作废 `plans-voided/` 同根。禁止在 shell/项目仓库另写第二份计划正文，plan-evidence 双写已退役。
+`<工作Root>/projects/<projectId>/plans/{planId}/` 是唯一真理源；`plan.json`（含 `projectId` + `version`，机器真理）+ `plan.md`（唯一人读正文）+ 修订档；归档 `plans-done/`、作废 `plans-voided/` 同根。禁止在 shell/项目仓库另写第二份计划正文，plan-evidence 双写已退役。
 - write_plan = WHAT（用户批准的对象，含每个子任务的 I/O 契约：cases（输入 → 观测点 → 预期，参照来源 DERIVED/BASELINE/CLARIFIED（MANUAL 已退役：仅存量 plan.json 解码容错，validatePlan 拒绝新增））+ checkCommand + 计划级 baselines）
-- 批准后 generate_spec 逐子任务派生 HOW（判断级实现规范——编码分析已有的结论：核心问题/根因、已定方案、需求架构、关键决策/约束、验收契约；不要求主代理为写 spec 二次读代码。写入 Subtask.spec，brief 永不覆盖）。spec 属执行态、不是批准对象：spec 修正只追加审计留痕（specChanges 保存新旧 spec + reason），不递增版本、不落修订档、不触发计划重批；只有契约（cases/checkCommand）变更才必须 write_plan 重批
+- 批准后 generate_spec 逐子任务派生 HOW（判断级实现规范——编码分析已有的结论：核心问题/根因、已定方案、需求架构、关键决策/约束、验收契约；不要求主代理为写 spec 二次读代码。写入 Subtask.spec，brief 永不覆盖）。spec 修正只追加审计留痕（specChanges 保存新旧 spec + reason），不递增版本、不落修订档、不触发重批；契约（cases/checkCommand）变更走 write_plan 修订，按统一不变量过门禁
  - subagent(SPAWN, planId, subtaskIndex) 执行存储的 spec——但 generate_spec 后**并非每子任务必 spawn**，按「执行路径选择」（§5.6）判据逐子任务选直接执行或 spawn
 - verify 两分支（根因轴，**先验实现、实现无误再验计划**）：
   - PASS → 下一个子任务
   - rootCause=IMPLEMENTATION（spec 清楚、执行没做到）→ 按原 cases 修实现后重试（converge_plan 可直接追加补救子任务——契约计划与 legacy 计划均开放）
-  - rootCause=PLAN（实现照 spec 做到、计划本身错）→ write_plan 同 ID 修订完整方案（用例/预期/取证命令等契约错，须重批）/ generate_spec reason= 修 spec 执行态（不重批）→ 重执行
+  - rootCause=PLAN（实现照 spec 做到、计划本身错）→ write_plan 同 ID 修订完整方案（用例/预期/取证命令等契约错；按统一不变量过门禁：APPROVAL 重批、AUTONOMOUS 立即生效留痕）/ generate_spec reason= 修 spec 执行态（任何模式不需批准）→ 重执行
 - spec 内部自相矛盾（不可满足，非"跟代码对不上"）时禁止自行修改，强制 `ask_user`
 
 **验证机器硬判定**：verify_subtask 无条件执行 checkCommand（cwd 可配、超时默认 30 秒），stdout 必须是 `{"caseId": 标量}` JSON；机器按非 MANUAL case 逐条比对（Exact 严格相等 / Range 数值闭区间可单边）。exit 非零 / JSON 解析失败 / 观测缺失 / 比对不符 → 机器 FAIL（声明 PASS 时拒存 PASS、落 FAIL 并把逐 case 预期/实测摆到桌面要求重判）；超时或缺命令 → inconclusive，不记录验证结果；机器全过而模型坚持非 PASS → 记非 PASS + machineMismatch=true（异常态，主代理必须如实告知用户）。人工验收归看板（2026-12-12 终裁，签认已退役）：存量全-MANUAL 子任务 verify_subtask 直接判完成并标注「人工验收归看板」；legacy 子任务（cases 空 + verification 非空）拒验，要求 write_plan 重建计划。
@@ -208,9 +209,9 @@ Store 层（纯持久化，可注入）   ProviderStore / ProjectStore / Session
 3. **基线引用必须是批准前实测**：kind=BASELINE 的 case 必须有 baselineId，且指向计划级 baselines 中已记录 flow/measured/capturedAt 的实测记录；预期围绕基线设定，不凭空填空。
 4. **禁止用"编译成功"作为行为验收**：`./gradlew compile` 之类只证明可构建，不能证明行为发生；把能区分正确实现与缺陷的具体观测值写进 case。
 
-**计划修订（同 ID 原地更新）**：修订既有计划沿用原 planId，必填一行 `revisionSummary`（说明改了什么）；只有正文实质变化才递增 `version`（首次 v1，每次实质修订 +1 = 修订次数）、写一份 `YYYY-MM-DD-HHmm.md` 修订档（简述 + 代码自动提取的改动清单）并回到 PENDING_APPROVAL；作废亦留痕（Plan.voidedAt/voidReason 随作废写入 plan.json，点名取代者/拒绝者）——APPROVAL 模式必须用户重新批准，AUTONOMOUS 自动批准立即执行；纯执行状态写入不递增版本、不落修订档。写计划前用只读 `query_plans` 自查项目内相关计划。I/O 契约不可原地改写（`update_verify` 已删除）：实现错按原 cases 修实现重试，契约本身错才修订计划并重批。
+**计划修订（同 ID 原地更新）**：修订既有计划沿用原 planId，必填一行 `revisionSummary`（说明改了什么）；只有正文实质变化才递增 `version`（首次 v1，每次实质修订 +1 = 修订次数）、写一份 `YYYY-MM-DD-HHmm.md` 修订档（简述 + 代码自动提取的改动清单）并回到 PENDING_APPROVAL；作废亦留痕（Plan.voidedAt/voidReason 随作废写入 plan.json，点名取代者/拒绝者）——APPROVAL 模式必须用户重新批准，AUTONOMOUS 自动批准立即执行；纯执行状态写入不递增版本、不落修订档。写计划前用只读 `query_plans` 自查项目内相关计划。改契约没有 write_plan 修订之外的第二条路（`update_verify` 已删除）：实现错时按原 cases 修实现重试，不得动契约；契约本身错（用例/预期/取证命令写错）才走 write_plan 修订，按统一不变量过门禁。
 
-**严格 append-only（spec）**：spec 修正（generate_spec 覆盖既有 spec）必须给 reason，完整旧 spec 文本保存进 specChanges；信息零销毁，生效值 = Subtask.spec（最新）。重批边界见上（仅契约变更须重批）。generate_spec 有对齐门禁：spec 必须引用对应子任务的 case ID 与 checkCommand 中 `--tests` 的类名，错位会被硬拒绝。spec 修订日志（reason + 新旧 spec append-only）的真正受众是 AI 自己——修正调用返回既有修订日志防上下文压缩后的 A→B→A 循环修订；日志模式与 plan/看板修订一致（AI 简述 + 机制自动留痕）。
+**严格 append-only（spec）**：spec 修正（generate_spec 覆盖既有 spec）必须给 reason，完整旧 spec 文本保存进 specChanges；信息零销毁，生效值 = Subtask.spec（最新）。spec 属执行态，任何模式下修正都不需用户批准，唯一强制 = reason + 留痕。generate_spec 有对齐门禁：spec 必须引用对应子任务的 case ID 与 checkCommand 中 `--tests` 的类名，错位会被硬拒绝。spec 修订日志（reason + 新旧 spec append-only）的真正受众是 AI 自己——修正调用返回既有修订日志防上下文压缩后的 A→B→A 循环修订；日志模式与 plan/看板修订一致（AI 简述 + 机制自动留痕）。
 
 **并行调度硬性约束**：
 - `write_plan` 必须单独发一条消息，不得与任何工具同消息批量
@@ -306,7 +307,7 @@ write_plan 必须把需求拆成**多个小的、可独立验证的子任务**�
 | 根 | 内容 | 特性 |
 |---|---|---|
 | `configRoot`（`~/.mederi`，由 `MederiConfig.configDir` / `MEDERI_CONFIG_DIR` 指定） | `config.db`（providers、api_keys、projects、mcp_servers、settings（宿主权限等））+ 设备级 `preferences.json`（app:shared 层管理） | 极小、低频写、事务一致（provider 行 + key 行同库）；一个文件 = 全部配置，可单独备份迁移；preferences **不进库**——桌面端与遥控端连同一 server 时，主题不该跟着 server 走 |
-| `workingRoot`（显式配置 > config.db `app.workingDirectory` 键 > `<user.home>/Mederi`） | core 自管槽位 `data/data.db`（sessions、message_history、diffs、model_requests、workspaces、workspace_operations、requirements、requirement_revisions、documents）、`skills/`、`auth/`、`debug/`、`plan-evidence/`、`projects/`（项目计划 `plans/`、文档 `documents/`）、`worktrees/`、`workspace-snapshots/`、`shadow/`（影子仓库；`ensureCoreDirectories()` 建）；应用层槽位 `browser/`、`mermaid/` | data.db 高频 append、体积随使用增长；core 只分配应用层槽位路径，**永不创建/写入**，由宿主自建自理 |
+| `workingRoot`（显式配置 > config.db `app.workingDirectory` 键 > `<user.home>/Mederi`） | core 自管槽位 `data/data.db`（sessions、message_history、diffs、model_requests、workspaces、workspace_operations、requirements、requirement_revisions、documents）、`skills/`、`auth/`、`debug/`、`plan-evidence/`、`projects/`（项目计划 `plans/`、文档 `documents/`）、`worktrees/`、`workspace-snapshots/`、`shadow/`（影子仓库；`ensureCoreDirectories()` 建）；应用层槽位 `browser/`、`cache/mermaid/` | data.db 高频 append、体积随使用增长；core 只分配应用层槽位路径，**永不创建/写入**，由宿主自建自理 |
 
 **两权分离（硬性规矩）**：core 拥有路径分配权，不拥有应用层目录内容权——`browserDir` / `mermaidCacheDir` 仅由 `MederiPaths` 提供路径值，core 永不创建/写入，宿主（KBrowser / Mermaid 渲染）自管；应用层禁止自造路径（不得散拼目录名字面量）。core 其它代码必须引用注册名常量 `DEBUG_DIR_NAME` / `PLAN_EVIDENCE_DIR_NAME` / `WORKSPACE_SNAPSHOTS_DIR_NAME` 或 `MederiPaths` 实例路径字段；`MederiPathsGuardTest` 扫描 core 生产源码（commonMain + jvmMain）守卫散拼字面量，命中即失败。
 

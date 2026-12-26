@@ -18,7 +18,7 @@ import mederi.app.shared.generated.resources.tool_action_ask_answered
 import mederi.app.shared.generated.resources.tool_action_ask_failed
 import mederi.app.shared.generated.resources.tool_action_ask_unanswered
 import mederi.app.shared.generated.resources.tool_action_failed_suffix
-import mederi.app.shared.generated.resources.tool_action_other_one
+import mederi.app.shared.generated.resources.tool_action_batch
 import mederi.app.shared.generated.resources.tool_action_verify_target
 import mederi.app.shared.generated.resources.tool_detail_pending
 import mederi.app.shared.generated.resources.tool_detail_running
@@ -29,61 +29,12 @@ import xyz.mederi.core.contract.models.ToolCallState
 import xyz.mederi.core.contract.models.ToolCallUi
 import xyz.mederi.ui.chat.ToolActionGroup
 import xyz.mederi.ui.chat.ToolActionKind
-import xyz.mederi.ui.components.ReasoningBlock
 import xyz.mederi.ui.components.ToolActionGroupRow
 import xyz.mederi.ui.components.ToolCallsBlock
 import kotlin.test.Test
 
 @OptIn(ExperimentalTestApi::class)
 class ExpandableDetailsTest {
-    @Test
-    fun failedBatchUsesGenericToolLabelAndPreservesDetails() = runComposeUiTest {
-        val argument = """[{"tool":"bash","parameters":{"command":"pwd"}}]"""
-        val diagnostic = "Expected JsonArray at path: $.calls"
-        val call = ToolCallUi("failed-batch", "batch", ToolCallState.Failed(mapOf("calls" to argument), diagnostic))
-        var title = ""
-        setContent {
-            title = "${stringResource(Res.string.tool_action_other_one)} ${stringResource(Res.string.tool_action_failed_suffix)}"
-            Box(Modifier.size(460.dp, 500.dp)) {
-                ToolCallsBlock(toolCalls = listOf(call))
-            }
-        }
-
-        onAllNodesWithText("batch", substring = true).assertCountEquals(0)
-        onNodeWithText(title).performClick()
-        onNodeWithText(argument).assertIsDisplayed()
-        onNodeWithText(diagnostic).assertIsDisplayed()
-    }
-
-    @Test
-    fun verificationKeepsItsExistingLabelAndTarget() = runComposeUiTest {
-        val target = "2「Run checks」(PASS)"
-        val call = ToolCallUi("verification", "verify_subtask", ToolCallState.Completed(output = "done"), target = target)
-        var title = ""
-        setContent {
-            title = stringResource(Res.string.tool_action_verify_target, target)
-            Box(Modifier.size(460.dp, 500.dp)) {
-                ToolCallsBlock(toolCalls = listOf(call))
-            }
-        }
-
-        onNodeWithText(title).assertIsDisplayed()
-    }
-
-    @Test
-    fun emptyReasoningHasNoClickableDisclosureUntilTextArrives() = runComposeUiTest {
-        val text = mutableStateOf("")
-        setContent {
-            Box(Modifier.size(400.dp)) {
-                ReasoningBlock(text = text.value, isReasoningActive = true, contentKey = "reasoning")
-            }
-        }
-        onAllNodes(hasClickAction()).assertCountEquals(0)
-        runOnIdle { text.value = "Actual reasoning content" }
-        onNode(hasClickAction()).performClick()
-        onNodeWithText("Actual reasoning content").assertIsDisplayed()
-    }
-
     @Test
     fun emptyToolResultsExposeInputsAndAccurateLifecycleStatus() = runComposeUiTest {
         val state = mutableStateOf<ToolCallState>(ToolCallState.Pending(mapOf("path" to "docs/example.md")))

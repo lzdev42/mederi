@@ -20,6 +20,9 @@ import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import mederi.app.shared.generated.resources.Res
+import mederi.app.shared.generated.resources.ar_plan_detail_summary
+import org.jetbrains.compose.resources.getString
 import xyz.mederi.domain.model.AgentMode
 import xyz.mederi.plan.CaseKind
 import xyz.mederi.plan.ContractCase
@@ -78,6 +81,11 @@ class ProjectPlanDetailContractTest {
 
     @Test
     fun legacyManualCaseDetailIsReadOnlyAfterSignoffRetirement() = runBlocking {
+        // 全程固定中文 locale：摘要文案由 VM 在读取详情时按当时 locale 生成，若中途才切换，
+        // 已生成的 summaryLine 与后续 UI 断言会错位（CI runner 默认 en）。
+        val previousLocale = Locale.getDefault()
+        Locale.setDefault(Locale.SIMPLIFIED_CHINESE)
+        try {
         withArRealHost { host ->
             val projectId = host.createProject("PlanDetail")
             val sessionId = host.createConversation(projectId)
@@ -138,42 +146,41 @@ class ProjectPlanDetailContractTest {
                 vm.processIntent(ArWorkspaceIntent.OpenPlanDetail(projectId, PLAN_ID))
                 until { vm.uiState.value.planDetail?.loading == false }
                 val detailUi = requireNotNull(vm.uiState.value.planDetail)
-                record("ST6A_ARUI_NO_SIGNOFF", if (!detailUi.summaryLine.contains("待你确认 1 项")) "1" else "0")
-                val summaryOk = detailUi.summaryLine.contains("0/1") && detailUi.summaryLine.contains("待你确认 0 项")
+                val legacySignoffSummary = getString(Res.string.ar_plan_detail_summary, "0/1", "1")
+                val expectedSummary = getString(Res.string.ar_plan_detail_summary, "0/1", "0")
+                record("ST6A_ARUI_NO_SIGNOFF", if (detailUi.summaryLine != legacySignoffSummary) "1" else "0")
+                val summaryOk = detailUi.summaryLine == expectedSummary
                 record("ST6A_HUMAN_SUMMARY", if (summaryOk) "1" else "0")
                 assertTrue(summaryOk, "人话汇报应含完成数与零确认项：${detailUi.summaryLine}")
 
             // 3) 截图设施（真数据投影，无假数据源）：只读详情卡
-                val previousLocale = Locale.getDefault()
-                Locale.setDefault(Locale.SIMPLIFIED_CHINESE)
-                try {
-                    runComposeUiTest {
-                        setContent {
-                            ArTheme(ArThemeMode.DARK) {
-                                ArPlanDetailDialog(
-                                    detail = detailUi,
-                                    onClose = {},
-                                    onOpenFull = {},
-                                )
-                            }
+                runComposeUiTest {
+                    setContent {
+                        ArTheme(ArThemeMode.DARK) {
+                            ArPlanDetailDialog(
+                                detail = detailUi,
+                                onClose = {},
+                                onOpenFull = {},
+                            )
                         }
-                        waitForIdle()
-                        onNodeWithText("已完成 0/1 项 · 待你确认 0 项").assertIsDisplayed()
-                        val dir = File("build/reports/arui-plan-detail").apply { mkdirs() }
-                        ImageIO.write(
-                            onNodeWithTag("ar-plan-detail-dialog").captureToImage().toAwtImage(),
-                            "png",
-                            File(dir, "plan-detail.png"),
-                        )
                     }
-                } finally {
-                    Locale.setDefault(previousLocale)
+                    waitForIdle()
+                    onNodeWithText(expectedSummary).assertIsDisplayed()
+                    val dir = File("build/reports/arui-plan-detail").apply { mkdirs() }
+                    ImageIO.write(
+                        onNodeWithTag("ar-plan-detail-dialog").captureToImage().toAwtImage(),
+                        "png",
+                        File(dir, "plan-detail.png"),
+                    )
                 }
 
             } finally {
                 stateJob.cancel()
                 vm.viewModelScope.cancel()
             }
+        }
+        } finally {
+            Locale.setDefault(previousLocale)
         }
     }
 }

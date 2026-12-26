@@ -22,6 +22,7 @@ import java.util.concurrent.ConcurrentHashMap
 class InMemorySessionStore : SessionStore {
 
     private val sessions = ConcurrentHashMap<String, Session>()
+    private val lastReadAt = ConcurrentHashMap<String, Long>()
 
     override suspend fun list(): List<Session> =
         sessions.values.toList().sortedByDescending { it.updatedAt }
@@ -129,7 +130,14 @@ class InMemorySessionStore : SessionStore {
             ?: throw xyz.mederi.api.exception.MederiNotFoundException("Session not found: $id")
     }
 
+    override suspend fun markRead(id: String, readAt: Long) {
+        lastReadAt[id] = readAt
+    }
+
+    override suspend fun lastReadAt(id: String): Long = lastReadAt[id] ?: 0L
+
     override suspend fun delete(id: String) {
         sessions.remove(id)
+        lastReadAt.remove(id)
     }
 }

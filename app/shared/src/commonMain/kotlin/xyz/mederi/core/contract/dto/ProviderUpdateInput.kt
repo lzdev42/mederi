@@ -26,6 +26,14 @@ data class ProviderUpdateInput(
     val enabled: Boolean? = null,
     val customModels: List<CustomModelEntry>? = null,
     val reasoningParameter: ReasoningConfigInput? = null,
+    /** 用户是否允许「刷新模型」覆盖存量元数据；null = 不改 */
+    val metadataOverridesManual: Boolean? = null,
+)
+
+/** refreshProviderModels：POST /v1/providers/{id}/models/refresh */
+@Serializable
+data class RefreshModelsInput(
+    val overrideExisting: Boolean = false,
 )
 
 @Serializable

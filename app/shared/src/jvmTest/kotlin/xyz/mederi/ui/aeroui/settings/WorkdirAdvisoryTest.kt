@@ -16,6 +16,10 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import mederi.app.shared.generated.resources.Res
+import mederi.app.shared.generated.resources.ar_workdir_advisory_c_drive
+import mederi.app.shared.generated.resources.ar_workdir_legacy_data_hint
+import org.jetbrains.compose.resources.getString
 import xyz.mederi.core.bridge.MederiAiCore
 import xyz.mederi.core.contract.AiCore
 import xyz.mederi.debug.DebugLog
@@ -99,6 +103,8 @@ class WorkdirAdvisoryTest {
     @OptIn(ExperimentalTestApi::class)
     @Test
     fun advisoryUiShowsCDriveAndLegacyWarnings() = runComposeUiTest {
+        val cDriveWarning = getString(Res.string.ar_workdir_advisory_c_drive)
+        val legacyHint = getString(Res.string.ar_workdir_legacy_data_hint)
         setContent {
             ArTheme(ArThemeMode.LIGHT) {
                 ArWorkingDirectoryHints(
@@ -112,8 +118,8 @@ class WorkdirAdvisoryTest {
             }
         }
         waitForIdle()
-        onNodeWithText("不推荐将工作目录设在 C 盘（系统盘）").assertExists()
-        onNodeWithText("检测到 ~/.mederi 仍有旧数据目录，请手动搬移到新工作目录。").assertExists()
+        onNodeWithText(cDriveWarning).assertExists()
+        onNodeWithText(legacyHint).assertExists()
 
         val screenshot = File("build/reports/arui-workdir/workdir-advisory.png").apply { parentFile?.mkdirs() }
         ImageIO.write(

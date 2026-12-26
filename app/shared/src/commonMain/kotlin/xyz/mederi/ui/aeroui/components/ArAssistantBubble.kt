@@ -20,6 +20,25 @@ private val ArMessageItem.modelName: String
     get() = authorName
 
 /**
+ * 助理气泡底部 meta 行：供应商 · 模型名 · 时间 · 已激活 skill（任一段为空则不占位）。
+ * skill 段追加在时间之后：多个 skill 合并为一段（段内仍以 " · " 分隔），空列表不追加段。
+ * 纯函数、无 Compose 依赖，供契约测试直接观测。
+ */
+internal fun buildMetaLine(
+    providerName: String,
+    modelName: String,
+    timestamp: String,
+    activeSkills: List<String>,
+): String {
+    val segments = listOf(providerName, modelName, timestamp)
+        .filter { it.isNotBlank() }
+        .toMutableList()
+    val skills = activeSkills.filter { it.isNotBlank() }.joinToString(" · ")
+    if (skills.isNotEmpty()) segments += skills
+    return segments.joinToString(" · ")
+}
+
+/**
  * AI 智能体助理普通消息气泡
  */
 @Composable
@@ -39,10 +58,8 @@ fun ArAssistantBubble(
 
         // 底部操作行：非空正文可一键复制；供应商名 · 模型名 · 时间仅普通正文条目显示
         if (msg.content.isNotBlank()) {
-            // 任一段缺失就不出现空分隔（旧历史无供应商名 → 退回模型名 · 时间）
-            val metaLine = listOf(msg.providerName, modelName, msg.timestamp)
-                .filter { it.isNotBlank() }
-                .joinToString(" · ")
+            // 任一段缺失就不出现空分隔（旧历史无供应商名 → 退回模型名 · 时间）；skill 段在时间后，空不渲染
+            val metaLine = buildMetaLine(msg.providerName, modelName, msg.timestamp, msg.activeSkills)
             Spacer(modifier = Modifier.height(4.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,

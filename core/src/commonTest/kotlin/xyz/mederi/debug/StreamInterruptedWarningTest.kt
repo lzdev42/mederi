@@ -43,12 +43,13 @@ class StreamInterruptedWarningTest {
         assertEquals("claude-3.5-sonnet", record.modelName)
 
         val diag = record.fullDiagnostic
+        assertContains(diag, "[WARNING] NETWORK / PREMATURE_CLOSE")
+        assertContains(diag, "Problem: The streaming reply may be incomplete.")
+        assertContains(diag, "Facts:")
+        assertContains(diag, "Phase: streaming")
+        assertContains(diag, "Suggestion: Resend the message or press Continue.")
         assertContains(diag, "Provider: OpenRouter (prov_1)")
         assertContains(diag, "Model: claude-3.5-sonnet (mdl_1)")
-        assertContains(diag, "责任方: SERVER/PROXY")
-        assertContains(diag, "最后 3 条原始 SSE 行")
-        assertContains(diag, "event: error")
-        assertContains(diag, "最大间隔: 800ms")
 
         // payload 带 failureMode
         val payload = record.toPayload()
@@ -64,8 +65,9 @@ class StreamInterruptedWarningTest {
             context = ErrorContext(phase = "streaming", sessionId = "sess_warn")
         )
         assertEquals(ErrorCollector.FailureMode.PREMATURE_CLOSE, record.failureMode)
-        assertTrue(record.fullDiagnostic.contains("WARNING（无异常，静默失败）"))
-        assertTrue(record.fullDiagnostic.contains("建议："))
+        assertTrue(record.fullDiagnostic.contains("[WARNING] NETWORK / PREMATURE_CLOSE"))
+        assertTrue(record.fullDiagnostic.contains("Session: sess_warn"))
+        assertTrue(record.fullDiagnostic.contains("Suggestion: Resend the message or press Continue."))
     }
 
     @Test

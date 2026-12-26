@@ -497,6 +497,10 @@ object ConversationStateReducer {
             }
         }
 
+        // 内置浏览器打开请求：dock 切换是 UI 本地职责（mergeLocalUiState 边沿合并），
+        // 事件不改会话状态机。
+        CoreEventType.BROWSER_OPENED -> snapshot
+
         // 浏览器任务生命周期与步骤事件（收敛入状态机）
         CoreEventType.BROWSER_TASK_STARTED -> {
             val browser = event.payload["browser"]
@@ -971,6 +975,20 @@ object ConversationStateReducer {
         if (index >= 0) this[index] = message else add(message)
     }
 
+    /**
+     * 流式早期补位：响应边界事件的 payload 带 providerName/modelName 时，
+     * 只填占位消息中仍为空白的字段；已有非空值（MESSAGE_COMPLETED 回查落库的权威值）不覆盖。
+     */
+    private fun ChatMessage.withNamesFrom(payload: Map<String, String>): ChatMessage {
+        val incomingModel = payload["modelName"]?.takeIf { it.isNotBlank() }
+        val incomingProvider = payload["providerName"]?.takeIf { it.isNotBlank() }
+        if (incomingModel == null && incomingProvider == null) return this
+        return copy(
+            modelName = modelName?.takeIf { it.isNotBlank() } ?: incomingModel,
+            providerName = providerName?.takeIf { it.isNotBlank() } ?: incomingProvider,
+        )
+    }
+
     @OptIn(ExperimentalUuidApi::class)
     private fun ConversationState.ensureStreamingPlaceholder(
         currentMessages: MutableList<ChatMessage>,
@@ -978,7 +996,13 @@ object ConversationStateReducer {
     ): ChatMessage {
         val responseId = event.messageId?.takeIf { it.isNotBlank() }
         if (responseId != null) {
-            currentMessages.firstOrNull { it.id == responseId && it.role == ChatRole.Assistant }?.let { return it }
+            val existingIndex = currentMessages.indexOfFirst { it.id == responseId && it.role == ChatRole.Assistant }
+            if (existingIndex >= 0) {
+                // 已存在的占位消息：只补空白名字；落库回拉取回的非空值才是权威，不覆盖。
+                val existing = currentMessages[existingIndex].withNamesFrom(event.payload)
+                currentMessages[existingIndex] = existing
+                return existing
+            }
             // 响应边界来自 Core；新请求不能继续写入上一个请求的占位消息。
             currentMessages.indices.forEach { index ->
                 val message = currentMessages[index]
@@ -988,7 +1012,11 @@ object ConversationStateReducer {
             // 兼容旧事件协议，只有无响应 ID 的事件才使用原来的尾部占位逻辑。
             val last = currentMessages.lastOrNull()
             if (last != null && last.role == ChatRole.Assistant &&
-                (last.isStreaming || this.conversation.status == ConversationStatus.WaitingUser)) return last
+                (last.isStreaming || this.conversation.status == ConversationStatus.WaitingUser)) {
+                val named = last.withNamesFrom(event.payload)
+                currentMessages[currentMessages.lastIndex] = named
+                return named
+            }
         }
         return ChatMessage(
             id = responseId ?: "streaming_${Uuid.random()}",
@@ -1002,6 +1030,9 @@ object ConversationStateReducer {
             agent = this.conversation.agent,
             isStreaming = true,
             error = null,
+            // 新建占位：响应开始/结束事件的 payload 带名字时当帧填入，流式期间即可显示。
+            modelName = event.payload["modelName"]?.takeIf { it.isNotBlank() },
+            providerName = event.payload["providerName"]?.takeIf { it.isNotBlank() },
             turnId = event.payload["turnId"],
             isFinalAnswer = if (responseId != null) false else null,
             workStartedAt = event.payload["workStartedAt"]?.toLongOrNull(),

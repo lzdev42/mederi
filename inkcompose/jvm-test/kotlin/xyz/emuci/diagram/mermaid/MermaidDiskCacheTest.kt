@@ -20,6 +20,7 @@ class MermaidDiskCacheTest {
     fun setUp() {
         tempDir = Files.createTempDirectory("inkcompose-mermaid-test").toFile()
         MermaidCacheConfig.setBaseDirectory(tempDir.absolutePath)
+        MermaidBitmapMemoryCache.clear()
     }
 
     @AfterTest
@@ -31,7 +32,8 @@ class MermaidDiskCacheTest {
     fun testDynamicBaseDirectoryConfiguration() {
         val configured = MermaidCacheConfig.getBaseDirectory()
         assertEquals(tempDir.absolutePath, configured)
-        assertEquals(File(tempDir, "mermaid").absolutePath, MermaidDiskCache.getMermaidDir().absolutePath)
+        // 语义：注入即最终缓存目录（库不自拼子目录）
+        assertEquals(tempDir.absolutePath, MermaidDiskCache.getMermaidDir().absolutePath)
     }
 
     @Test

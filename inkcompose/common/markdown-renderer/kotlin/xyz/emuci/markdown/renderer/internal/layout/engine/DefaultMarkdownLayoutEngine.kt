@@ -21,6 +21,7 @@ import xyz.emuci.markdown.renderer.internal.core.model.FigureBlockModel
 import xyz.emuci.markdown.renderer.internal.core.model.FootnoteDefinitionBlockModel
 import xyz.emuci.markdown.renderer.internal.core.model.HeadingBlockModel
 import xyz.emuci.markdown.renderer.internal.core.model.HtmlBlockModel
+import xyz.emuci.markdown.renderer.internal.core.model.HtmlPrototypeBlockModel
 import xyz.emuci.markdown.renderer.internal.core.model.InlineModel
 import xyz.emuci.markdown.renderer.internal.core.model.InternalRenderBlockModel
 import xyz.emuci.markdown.renderer.internal.core.model.InternalRenderDocumentModel
@@ -181,6 +182,16 @@ private fun layoutBlockInternal(
         )
 
         is VerticalTextBlockModel -> layoutWidgetBlock(
+            block,
+            block.widget,
+            left,
+            top,
+            width,
+            insets,
+            environment
+        )
+
+        is HtmlPrototypeBlockModel -> layoutWidgetBlock(
             block,
             block.widget,
             left,
@@ -956,6 +967,7 @@ private fun blockInsets(block: InternalRenderBlockModel): LayoutInsets = when (b
     is MathBlockModel,
     is DiagramBlockModel,
     is VerticalTextBlockModel,
+    is HtmlPrototypeBlockModel,
     is HtmlBlockModel,
     is BibliographyDefinitionBlockModel -> LayoutInsets(0f, 12f, 0f, 12f)
 

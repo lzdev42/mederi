@@ -133,4 +133,21 @@ class KoogMessageMapperTest {
         assertEquals("spec.pdf", restoredFile.name)
         assertEquals("application/pdf", restoredFile.mimeType)
     }
+
+    @Test
+    fun testBlankStoredToolOutputBecomesPlaceholderOnReplay() {
+        // 存量历史里已经落库的空工具输出：回放给 AI 前统一成占位文本（不能再把空串发出去）
+        val coreMsg = MederiMessage(
+            id = "msg_empty_tool_result",
+            sessionId = "sess_1",
+            role = MessageRole.USER,
+            parts = listOf(MederiMessagePart.ToolResult(id = "call-1", tool = "bash", output = "")),
+            status = MessageStatus.COMPLETED,
+            createdAt = "2026-09-08T12:00:00Z"
+        )
+        val koogMsg = KoogMessageMapper.toKoogMessage(coreMsg)
+        assertTrue(koogMsg is KoogMessage.User)
+        val toolResult = koogMsg.parts.filterIsInstance<KoogMessagePart.Tool.Result>().single()
+        assertEquals("(no output)", toolResult.output)
+    }
 }

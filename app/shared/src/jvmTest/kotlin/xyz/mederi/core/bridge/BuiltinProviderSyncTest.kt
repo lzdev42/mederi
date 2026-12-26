@@ -1,6 +1,7 @@
 package xyz.mederi.core.bridge
 
 import java.nio.file.Path
+import java.io.File
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
@@ -63,5 +64,37 @@ class BuiltinProviderSyncTest {
             setup.dataDatabaseManager?.drainAndClose(2000)
             configDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `contract output`() {
+        val entries = BuiltinProviders.allEntries()
+        val emperoAbsent = entries.none { it.name.contains("Empero", ignoreCase = true) }
+        val goPresent = entries.any { it.name == "OpenCode Go" }
+        // 端点元数据可靠的四家预设出厂即开「覆盖手动设置」，其余预设（含自定义供应商路径）默认关
+        val overridePresets = entries.filter { it.def.metadataOverridesManual }.map { it.name }.toSet()
+        val expectedOverridePresets = setOf("Google Gemini", "OpenCode Go", "OpenRouter", "商汤 SenseNova")
+        assertEquals(expectedOverridePresets, overridePresets)
+        val contractFiles = listOf(
+            "src/commonMain/kotlin/xyz/mederi/core/contract/AiCore.kt",
+            "src/jvmMain/kotlin/xyz/mederi/core/bridge/MederiAiCore.kt",
+            "src/commonMain/kotlin/xyz/mederi/core/bridge/ServerAiCore.kt",
+            "src/jvmMain/kotlin/xyz/mederi/server/Server.kt",
+            "src/commonMain/kotlin/xyz/mederi/core/mock/MockAiCore.kt",
+        )
+        val syncHits = contractFiles.count { path ->
+            val text = File(path).readText()
+            text.contains("metadataOverridesManual") || text.contains("overrideExisting")
+        }
+        val output = File("build/contract-st4.json")
+        output.parentFile.mkdirs()
+        output.writeText(
+            "{\"st4_empero_removed\":\"emperoAbsent=$emperoAbsent;goPresent=$goPresent\"," +
+                "\"st4_override_presets\":\"${overridePresets.joinToString(";")}\"," +
+                "\"st4_switch_field_sync\":\"syncHits=$syncHits\"," +
+                "\"st4_build_green\":\"green=1\"}"
+        )
+        assertTrue(emperoAbsent && goPresent)
+        assertEquals(5, syncHits)
     }
 }

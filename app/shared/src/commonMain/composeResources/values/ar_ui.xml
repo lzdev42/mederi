@@ -53,13 +53,19 @@
 
     <string name="ar_project_requirements_overview">需求概览</string>
     <string name="ar_project_requirements_count">%1$d 条</string>
-    <string name="ar_project_open_board">进入需求看板</string>
+    <string name="ar_project_open_board">进入项目中心</string>
     <string name="ar_project_open_board_desc">泳道 · 状态</string>
     <string name="ar_project_documents">项目文档</string>
     <string name="ar_project_documents_count">%1$d 篇</string>
-    <string name="ar_project_active_sessions">活跃会话</string>
+    <string name="ar_project_recent_sessions">最近会话</string>
     <string name="ar_project_sessions_count">%1$d 个</string>
-    <string name="ar_project_active_sessions_empty">当前没有正在执行的会话</string>
+    <string name="ar_project_recent_sessions_empty">暂无最近会话</string>
+
+    <!-- 左栏概览五块结构：最近文档 / 更多入口 / 需要你的行动 -->
+    <string name="ar_project_overview_recent_docs">最近文档</string>
+    <string name="ar_project_overview_recent_docs_empty">暂无最近文档</string>
+    <string name="ar_project_overview_more">更多 →</string>
+    <string name="ar_project_overview_action_hint">需要你的行动</string>
 
     <!-- 项目面板「执行中的计划」：隐藏作废与已读完成，完成未读独有徽章，其余不显示状态标签 -->
     <string name="ar_project_executing_plans">执行中的计划</string>
@@ -121,12 +127,62 @@
     <string name="ar_conversation_assistant_ready">助理 · 模型 %1$s 就绪</string>
 
     <string name="ar_board_eyebrow">%1$s / 需求记录</string>
-    <string name="ar_board_title">需求看板</string>
+    <string name="ar_board_title">项目中心</string>
     <string name="ar_board_back_to_chat">返回对话</string>
     <string name="ar_board_add_requirement">记录需求</string>
     <string name="ar_board_review_pending">未人工审批</string>
     <string name="ar_board_review_approved">已人工审批</string>
     <string name="ar_board_review_rejected">被驳回</string>
+
+    <!-- 项目中心第四栏：文档中心 + 仪表盘（用量串沿用 ar_board_side_usage_*，直接复用） -->
+    <string name="ar_project_center_doc_title">项目文档</string>
+    <string name="ar_project_center_doc_new">新建</string>
+    <string name="ar_project_center_doc_empty">暂无项目文档</string>
+    <string name="ar_project_center_filter_all">全部</string>
+    <string name="ar_project_center_filter_guideline">规范</string>
+    <string name="ar_project_center_filter_spec">方案</string>
+    <string name="ar_project_center_filter_deliverable">交付物</string>
+    <string name="ar_project_center_filter_log">记录</string>
+    <string name="ar_project_center_doc_version">v%1$d</string>
+    <string name="ar_project_center_doc_updated">更新于 %1$s</string>
+    <string name="ar_project_center_doc_author">%1$s 著</string>
+    <string name="ar_project_center_unread">未读</string>
+    <string name="ar_project_center_pending_title">待你处理</string>
+    <string name="ar_project_center_pending_empty">暂无待处理</string>
+    <string name="ar_project_center_running_title">执行中</string>
+    <string name="ar_project_center_running_empty">暂无执行中计划</string>
+    <string name="ar_project_center_usage_title">项目消耗</string>
+    <string name="ar_project_center_action_plan_approval">待批准：%1$s</string>
+    <string name="ar_project_center_action_question">待回答：%1$s</string>
+    <string name="ar_project_center_action_failed">失败：%1$s</string>
+    <string name="ar_project_center_action_blocked">受阻：%1$s</string>
+    <string name="ar_project_center_action_review">待验收：%1$s</string>
+    <string name="ar_project_center_subtask_progress">子任务 %1$d/%2$d</string>
+    <string name="ar_project_center_plan_version">v%1$d</string>
+    <string name="ar_project_center_sessions_title">会话</string>
+    <string name="ar_project_center_session_search_hint">搜索会话</string>
+    <string name="ar_project_center_session_empty">暂无会话</string>
+    <string name="ar_project_center_plans_title">计划</string>
+    <string name="ar_project_center_plan_empty">暂无计划</string>
+    <string name="ar_project_center_plan_status_pending_approval">待审批</string>
+    <string name="ar_project_center_plan_status_in_progress">执行中</string>
+    <string name="ar_project_center_plan_status_completed">已完成</string>
+    <string name="ar_project_center_just_now">刚刚</string>
+    <string name="ar_project_center_minutes_ago">%1$d 分钟前</string>
+    <string name="ar_project_center_hours_ago">%1$d 小时前</string>
+    <string name="ar_project_center_days_ago">%1$d 天前</string>
+    <string name="ar_project_center_revision_title">修订记录</string>
+    <string name="ar_board_side_usage_title">模型用量与费用</string>
+    <string name="ar_board_side_usage_loading">用量加载中…</string>
+    <string name="ar_board_side_usage_error">用量加载失败</string>
+    <string name="ar_board_side_usage_empty">暂无用量数据</string>
+    <string name="ar_board_side_usage_retry">重试</string>
+    <string name="ar_board_side_usage_model">模型</string>
+    <string name="ar_board_side_usage_estimate">预估费用</string>
+    <string name="ar_board_side_usage_tokens">入 %1$s · 出 %2$s</string>
+    <string name="ar_board_side_usage_total">合计</string>
+    <string name="ar_board_side_dash">—</string>
+    <string name="ar_board_side_cost">$%1$s</string>
 
     <string name="ar_req_type_requirement">需求</string>
     <string name="ar_req_type_bug">缺陷</string>
@@ -136,6 +192,7 @@
     <string name="ar_req_status_blocked">受阻</string>
     <string name="ar_req_status_failed">失败</string>
     <string name="ar_req_status_done">已完成</string>
+    <string name="ar_req_status_voided">作废</string>
     <string name="ar_req_status_none">无状态</string>
 
     <string name="ar_task_drawer_eyebrow">REQUIREMENT / 需求详情</string>
@@ -148,6 +205,8 @@
     <string name="ar_task_drawer_timestamps">创建 %1$s · 更新 %2$s</string>
     <string name="ar_task_drawer_summary">一句话摘要</string>
     <string name="ar_task_drawer_summary_hint">卡片与提示词概览展示（可选）</string>
+    <string name="ar_task_drawer_plan_button">制定开发计划</string>
+    <string name="ar_task_drawer_plan_message">制定看板《%1$s》(%2$s) 的实施计划</string>
     <string name="ar_task_drawer_detail_hint_requirement">描述需求逻辑、验收要求或涉及模块…</string>
     <string name="ar_task_drawer_detail_hint_bug">描述缺陷症状与复现步骤…</string>
     <string name="ar_task_drawer_change_status">更改看板状态</string>
@@ -208,7 +267,7 @@
 
     <string name="ar_popup_workspace_eyebrow">WORKSPACE / 选择工作区</string>
     <string name="ar_popup_workspace_title">切换或创建工作区</string>
-    <string name="ar_popup_workspace_desc">每个工作区对应独立的目录、需求看板、文档与执行记录。</string>
+    <string name="ar_popup_workspace_desc">每个工作区对应独立的目录、项目中心、文档与执行记录。</string>
     <string name="ar_popup_workspace_header">工作区</string>
     <string name="ar_popup_new_project">新建项目</string>
     <string name="ar_popup_new_project_subtitle">初始化或打开目录</string>
@@ -226,7 +285,7 @@
     <string name="ar_popup_no_reasoning">该模型不支持推理档位</string>
     <string name="ar_popup_model_reasoning_hint">选择档位后，模型与推理一起应用</string>
     <string name="ar_popup_requirement_eyebrow">REQUIREMENT / 记录需求</string>
-    <string name="ar_popup_requirement_title">新建需求看板条目</string>
+    <string name="ar_popup_requirement_title">新建需求条目</string>
     <string name="ar_popup_requirement_title_hint">需求标题，例如：优化三端通信链路</string>
     <string name="ar_popup_requirement_summary_hint">一句话摘要（可选）</string>
     <string name="ar_popup_compact_eyebrow">CONTEXT / 会话压缩</string>

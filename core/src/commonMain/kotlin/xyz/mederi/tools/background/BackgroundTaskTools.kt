@@ -24,7 +24,7 @@ class BackgroundTaskTools(
     inner class SetTimerTool : SimpleTool<SetTimerArgs>(
         argsType = typeToken<SetTimerArgs>(),
         name = ToolName.SET_TIMER.value,
-        description = "Set a timer. After duration_seconds, you receive a message with the description you wrote. Use for reminders, periodic checks, or waiting before retrying. You can continue working while the timer runs."
+        description = "Set a timer. Parameters: duration_seconds (positive integer), description (the reminder text delivered with it). When the timer fires you receive a message containing the description. You can continue working while the timer runs. Returns a task id or an error for non-positive durations."
     ) {
         override suspend fun execute(args: SetTimerArgs): String {
             if (args.durationSeconds <= 0) return "Error: duration_seconds must be positive."

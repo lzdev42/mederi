@@ -53,13 +53,19 @@
 
     <string name="ar_project_requirements_overview">Requirements</string>
     <string name="ar_project_requirements_count">%1$d</string>
-    <string name="ar_project_open_board">Open requirement board</string>
+    <string name="ar_project_open_board">Open project center</string>
     <string name="ar_project_open_board_desc">Lanes · Status</string>
     <string name="ar_project_documents">Documents</string>
     <string name="ar_project_documents_count">%1$d</string>
-    <string name="ar_project_active_sessions">Active sessions</string>
+    <string name="ar_project_recent_sessions">Recent sessions</string>
     <string name="ar_project_sessions_count">%1$d</string>
-    <string name="ar_project_active_sessions_empty">No active running sessions</string>
+    <string name="ar_project_recent_sessions_empty">No recent sessions</string>
+
+    <!-- Left pane overview five blocks: recent documents / more entries / needs your attention -->
+    <string name="ar_project_overview_recent_docs">Recent documents</string>
+    <string name="ar_project_overview_recent_docs_empty">No recent documents</string>
+    <string name="ar_project_overview_more">More →</string>
+    <string name="ar_project_overview_action_hint">Needs your attention</string>
 
     <!-- Project pane "Executing plans": hides voided and read completed plans; unread completion has its own badge; no status labels elsewhere -->
     <string name="ar_project_executing_plans">Executing plans</string>
@@ -121,12 +127,62 @@
     <string name="ar_conversation_assistant_ready">Assistant · %1$s ready</string>
 
     <string name="ar_board_eyebrow">%1$s / REQUIREMENTS</string>
-    <string name="ar_board_title">Requirement Board</string>
+    <string name="ar_board_title">Project Center</string>
     <string name="ar_board_back_to_chat">Back to chat</string>
     <string name="ar_board_add_requirement">Add requirement</string>
     <string name="ar_board_review_pending">Not reviewed</string>
     <string name="ar_board_review_approved">Approved</string>
     <string name="ar_board_review_rejected">Rejected</string>
+
+    <!-- Project Center fourth pane: doc center + dashboard (usage strings reuse ar_board_side_usage_*) -->
+    <string name="ar_project_center_doc_title">Project Documents</string>
+    <string name="ar_project_center_doc_new">New</string>
+    <string name="ar_project_center_doc_empty">No project documents yet</string>
+    <string name="ar_project_center_filter_all">All</string>
+    <string name="ar_project_center_filter_guideline">Guidelines</string>
+    <string name="ar_project_center_filter_spec">Designs</string>
+    <string name="ar_project_center_filter_deliverable">Deliverables</string>
+    <string name="ar_project_center_filter_log">Logs</string>
+    <string name="ar_project_center_doc_version">v%1$d</string>
+    <string name="ar_project_center_doc_updated">Updated %1$s</string>
+    <string name="ar_project_center_doc_author">by %1$s</string>
+    <string name="ar_project_center_unread">Unread</string>
+    <string name="ar_project_center_pending_title">Needs your attention</string>
+    <string name="ar_project_center_pending_empty">Nothing needs your attention</string>
+    <string name="ar_project_center_running_title">In progress</string>
+    <string name="ar_project_center_running_empty">No active plans</string>
+    <string name="ar_project_center_usage_title">Project usage</string>
+    <string name="ar_project_center_action_plan_approval">Approval needed: %1$s</string>
+    <string name="ar_project_center_action_question">Question waiting: %1$s</string>
+    <string name="ar_project_center_action_failed">Failed: %1$s</string>
+    <string name="ar_project_center_action_blocked">Blocked: %1$s</string>
+    <string name="ar_project_center_action_review">Awaiting acceptance: %1$s</string>
+    <string name="ar_project_center_subtask_progress">Subtasks %1$d/%2$d</string>
+    <string name="ar_project_center_plan_version">v%1$d</string>
+    <string name="ar_project_center_sessions_title">Sessions</string>
+    <string name="ar_project_center_session_search_hint">Search sessions</string>
+    <string name="ar_project_center_session_empty">No sessions yet</string>
+    <string name="ar_project_center_plans_title">Plans</string>
+    <string name="ar_project_center_plan_empty">No plans yet</string>
+    <string name="ar_project_center_plan_status_pending_approval">Pending approval</string>
+    <string name="ar_project_center_plan_status_in_progress">In progress</string>
+    <string name="ar_project_center_plan_status_completed">Completed</string>
+    <string name="ar_project_center_just_now">Just now</string>
+    <string name="ar_project_center_minutes_ago">%1$d min ago</string>
+    <string name="ar_project_center_hours_ago">%1$d h ago</string>
+    <string name="ar_project_center_days_ago">%1$d d ago</string>
+    <string name="ar_project_center_revision_title">Revision history</string>
+    <string name="ar_board_side_usage_title">Model usage &amp; cost</string>
+    <string name="ar_board_side_usage_loading">Loading usage…</string>
+    <string name="ar_board_side_usage_error">Failed to load usage</string>
+    <string name="ar_board_side_usage_empty">No usage data</string>
+    <string name="ar_board_side_usage_retry">Retry</string>
+    <string name="ar_board_side_usage_model">Model</string>
+    <string name="ar_board_side_usage_estimate">Est. cost</string>
+    <string name="ar_board_side_usage_tokens">In %1$s · Out %2$s</string>
+    <string name="ar_board_side_usage_total">Total</string>
+    <string name="ar_board_side_dash">—</string>
+    <string name="ar_board_side_cost">$%1$s</string>
 
     <string name="ar_req_type_requirement">Requirement</string>
     <string name="ar_req_type_bug">Bug</string>
@@ -136,6 +192,7 @@
     <string name="ar_req_status_blocked">Blocked</string>
     <string name="ar_req_status_failed">Failed</string>
     <string name="ar_req_status_done">Done</string>
+    <string name="ar_req_status_voided">Voided</string>
     <string name="ar_req_status_none">No status</string>
 
     <string name="ar_task_drawer_eyebrow">REQUIREMENT / DETAILS</string>
@@ -148,6 +205,8 @@
     <string name="ar_task_drawer_timestamps">Created %1$s · Updated %2$s</string>
     <string name="ar_task_drawer_summary">One-line summary</string>
     <string name="ar_task_drawer_summary_hint">Shown on cards and the prompt overview (optional)</string>
+    <string name="ar_task_drawer_plan_button">Create dev plan</string>
+    <string name="ar_task_drawer_plan_message">Create an implementation plan for kanban card 《%1$s》 (%2$s)</string>
     <string name="ar_task_drawer_detail_hint_requirement">Describe the requirement logic, acceptance criteria, or modules…</string>
     <string name="ar_task_drawer_detail_hint_bug">Describe the bug symptom and reproduction steps…</string>
     <string name="ar_task_drawer_change_status">Change status</string>
@@ -208,7 +267,7 @@
 
     <string name="ar_popup_workspace_eyebrow">WORKSPACE / SELECT</string>
     <string name="ar_popup_workspace_title">Switch or create workspace</string>
-    <string name="ar_popup_workspace_desc">Each workspace has its own directory, requirement board, docs, and runs.</string>
+    <string name="ar_popup_workspace_desc">Each workspace has its own directory, project center, docs, and runs.</string>
     <string name="ar_popup_workspace_header">Workspaces</string>
     <string name="ar_popup_new_project">New project</string>
     <string name="ar_popup_new_project_subtitle">Initialize or open folder</string>

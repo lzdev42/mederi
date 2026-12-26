@@ -215,4 +215,50 @@ class AggregatorInitialSnapshotTest {
         assertNull(snapshot.pendingPlanApproval)
         assertEquals(plans, snapshot.planApprovals, "全量计划列表取自同一次扫描")
     }
+
+    // ------------------------------------------------------------------
+    // 初始快照等待标志：Running 会话补 awaitingModelResponse=true，IDLE 不置位
+    // ------------------------------------------------------------------
+
+    @Test
+    fun initialSnapshotRunningSessionSetsAwaitingModelResponse() = runTest {
+        val api = fakeApi(
+            session().copy(status = SessionStatus.RUNNING),
+            messages = emptyList(),
+            events = MutableSharedFlow(),
+        )
+        val snapshot = MederiEventAggregator.buildInitialSnapshot(
+            conversationId = "s",
+            sessions = api,
+            modelToProvider = { null },
+            planHydration = { MederiEventAggregator.PlanApprovalHydration(null, emptyList()) },
+            executionApprovals = { emptyList() },
+            subagents = { emptyList() },
+            lastError = { null },
+            workspaceInfo = { null },
+        )
+
+        println("ACCEPTANCE_JSON:{\"initial-snapshot-working-flag\":\"${snapshot.awaitingModelResponse}\"}")
+        assertEquals(ConversationStatus.Working, snapshot.conversation.status)
+        assertEquals(true, snapshot.awaitingModelResponse, "Running 会话首帧必须补 awaitingModelResponse=true")
+    }
+
+    @Test
+    fun initialSnapshotIdleSessionDoesNotSetAwaitingModelResponse() = runTest {
+        val api = fakeApi(session(), messages = emptyList(), events = MutableSharedFlow())
+        val snapshot = MederiEventAggregator.buildInitialSnapshot(
+            conversationId = "s",
+            sessions = api,
+            modelToProvider = { null },
+            planHydration = { MederiEventAggregator.PlanApprovalHydration(null, emptyList()) },
+            executionApprovals = { emptyList() },
+            subagents = { emptyList() },
+            lastError = { null },
+            workspaceInfo = { null },
+        )
+
+        println("ACCEPTANCE_JSON:{\"initial-snapshot-idle-no-flag\":\"${snapshot.awaitingModelResponse}\"}")
+        assertEquals(ConversationStatus.Idle, snapshot.conversation.status)
+        assertEquals(false, snapshot.awaitingModelResponse, "IDLE 会话首帧不得置 awaitingModelResponse")
+    }
 }

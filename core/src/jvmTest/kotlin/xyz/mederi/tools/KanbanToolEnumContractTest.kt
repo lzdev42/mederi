@@ -30,22 +30,16 @@ class KanbanToolEnumContractTest {
         private const val REQUIRES_STATUS = "ST2_ADD_REQUIRES_STATUS"
         private const val BAD_STATUS = "ST2_TOOL_REJECTS_BAD_STATUS"
         private const val NONE_ACCEPTED = "ST2_NONE_ACCEPTED"
+        private const val VOIDED_TOOL_ENUM = "voided-kanban-tool-enum"
 
         private val observationFile = File("build/kanban-tool-enum-observations.json")
-        private val observations = linkedMapOf<String, String>()
-        private val json = Json { prettyPrint = true }
 
         init {
             observationFile.delete()
         }
 
-        private fun record(caseId: String, observed: String) {
-            observations[caseId] = observed
-            observationFile.apply { parentFile?.mkdirs() }.writeText(
-                json.encodeToString(MapSerializer(String.serializer(), String.serializer()), observations.toMap()),
-                Charsets.UTF_8,
-            )
-        }
+        private fun record(caseId: String, observed: String) =
+            KanbanVoidedObservations.record(caseId, observed)
     }
 
     private val store = EnumContractRequirementStore()
@@ -59,9 +53,13 @@ class KanbanToolEnumContractTest {
     fun addWithoutStatusIsRejected() {
         val out = call(KanbanTools.KanbanToolArgs(operation = "add", title = "缺状态卡"))
         assertTrue("add without status must return an error, got: $out", out.startsWith("Error"))
-        assertTrue("error must list all seven enums including NONE, got: $out", out.contains("NONE"))
+        // 工具面错误提示的枚举集合必须与 core 的 RequirementStatus 一致，含 NONE 与 VOIDED。
+        val valid = out.substringAfter("Valid values: ").substringBefore(".").split(", ").toSet()
+        assertEquals("tool enum must match core enum", RequirementStatus.entries.map { it.name }.toSet(), valid)
+        assertTrue("error must list all eight enums including NONE and VOIDED, got: $out", setOf("NONE", "VOIDED").all { it in valid })
         assertEquals("rejected add must not create a card", 0, store.all().size)
         record(REQUIRES_STATUS, "1")
+        record(VOIDED_TOOL_ENUM, "1")
     }
 
     @Test
@@ -77,12 +75,35 @@ class KanbanToolEnumContractTest {
     @Test
     fun addWithNoneStatusSucceeds() {
         val out = call(
-            KanbanTools.KanbanToolArgs(operation = "add", title = "无状态卡", status = "NONE"),
+            KanbanTools.KanbanToolArgs(
+                operation = "add", title = "无状态卡", status = "NONE",
+                detail = "# 问题定义\n夹具\n# 范围边界\n夹具\n# 需求与场景\n夹具\n# 规则模型\n夹具\n# 验收标准\n夹具",
+            ),
         )
         assertTrue("NONE must be accepted, got: $out", !out.startsWith("Error"))
         val id = Json.parseToJsonElement(out).jsonObject["id"]!!.jsonPrimitive.content
         assertEquals(RequirementStatus.NONE, runBlocking { store.get(id) }?.status)
         record(NONE_ACCEPTED, RequirementStatus.NONE.name)
+    }
+}
+
+/** 多个契约测试类共享观测文件：按 caseId 合并写入，避免相互覆盖。 */
+internal object KanbanVoidedObservations {
+    private val file = File("build/kanban-tool-enum-observations.json")
+    private val json = Json { prettyPrint = true }
+    private val data = linkedMapOf<String, String>()
+
+    fun record(caseId: String, observed: String) {
+        if (file.exists()) {
+            json.parseToJsonElement(file.readText()).jsonObject.forEach { (key, value) ->
+                if (key !in data) data[key] = value.jsonPrimitive.content
+            }
+        }
+        data[caseId] = observed
+        file.apply { parentFile?.mkdirs() }.writeText(
+            json.encodeToString(MapSerializer(String.serializer(), String.serializer()), data.toMap()),
+            Charsets.UTF_8,
+        )
     }
 }
 

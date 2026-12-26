@@ -8,8 +8,6 @@ import io.ktor.client.plugins.api.SendingRequest
 import io.ktor.client.plugins.api.createClientPlugin
 import io.ktor.client.statement.request
 import io.ktor.http.HttpHeaders
-import io.ktor.http.content.OutgoingContent
-import io.ktor.util.AttributeKey
 import io.ktor.utils.io.InternalAPI
 import io.ktor.utils.io.readRemaining
 import kotlinx.coroutines.currentCoroutineContext
@@ -17,13 +15,14 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import kotlinx.io.readString
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import xyz.mederi.config.MederiIdentity
 import xyz.mederi.config.MederiPaths
 import xyz.mederi.debug.DebugLog
+import xyz.mederi.provider.infrastructure.koog.retry.ProviderRetryPolicy
 import java.io.File
 import java.time.Instant
 import java.time.ZoneId
@@ -159,14 +158,10 @@ private class PendingRequestHeaders(
     companion object Key : CoroutineContext.Key<PendingRequestHeaders>
 }
 
-private val ProviderFailureDumpBodyKey = AttributeKey<OutgoingContent>("ProviderHttpDumpBody")
-
 /** 只截取失败响应；成功的 SSE/lines 响应必须保持流式消费。 */
 @OptIn(InternalAPI::class)
 private val ProviderFailureMetadata = createClientPlugin("MederiProviderFailureMetadata") {
-    // 请求体在发送阶段已渲染为 OutgoingContent；此处只暂存引用（零拷贝），
-    // 仅在响应失败时才解码并落盘，避免成功路径为每次请求保留一份正文副本。
-    on(SendingRequest) { request, content ->
+    on(SendingRequest) { request, _ ->
         currentCoroutineContext()[PendingRequestHeaders]?.headers?.forEach { (name, value) ->
             if (!name.equals(HttpHeaders.ContentType, ignoreCase = true) &&
                 !name.equals("User-Agent", ignoreCase = true)
@@ -175,7 +170,6 @@ private val ProviderFailureMetadata = createClientPlugin("MederiProviderFailureM
                 request.headers.append(name, value)
             }
         }
-        request.attributes.put(ProviderFailureDumpBodyKey, content)
     }
     onResponse { response ->
         if (response.status.value >= 400) {
@@ -185,23 +179,23 @@ private val ProviderFailureMetadata = createClientPlugin("MederiProviderFailureM
             val headers = response.headers.entries()
                 .filter { (name, _) -> name.lowercase() in PROVIDER_RETRY_HEADERS }
                 .associate { (name, values) -> name.lowercase() to values.joinToString(",") }
+            // 只记终态失败：429/5xx 等中间失败会被重试策略消化，留盘无事后价值，故不落盘。
             // 诊断落盘必须吞掉自身失败：写盘异常不得改变异常传播路径（下方的 throw 保持原样）。
-            val dumpPath = runCatching {
-                writeProviderHttpDump(
-                    status = response.status.value,
-                    url = runCatching { response.request.url.toString() }.getOrNull()
-                        ?.let { sanitizeProviderDumpUrl(it) }
-                        .orEmpty(),
-                    requestBody = runCatching {
-                        val captured = response.request.attributes.getOrNull(ProviderFailureDumpBodyKey)
-                            ?: response.request.content
-                        captured.extractProviderDumpBodyText()
-                    }.getOrNull(),
-                    responseBody = body,
-                    responseHeaders = headers,
-                )
-            }.onFailure { DebugLog.error("ProviderHttp", "provider HTTP dump failed: ${it.message}", it) }
-                .getOrNull()
+            val dumpPath = if (ProviderRetryPolicy.isDeterministicFailure(response.status.value, body)) {
+                runCatching {
+                    writeProviderHttpDump(
+                        status = response.status.value,
+                        url = runCatching { response.request.url.toString() }.getOrNull()
+                            ?.let { sanitizeProviderDumpUrl(it) }
+                            .orEmpty(),
+                        responseBody = body,
+                        responseHeaders = headers,
+                    )
+                }.onFailure { DebugLog.error("ProviderHttp", "provider HTTP dump failed: ${it.message}", it) }
+                    .getOrNull()
+            } else {
+                null
+            }
             DebugLog.event(
                 "ProviderHttp",
                 "HTTP ${response.status.value}; retryHeaders=$headers" +
@@ -227,9 +221,11 @@ private const val PROVIDER_HTTP_DUMP_PREFIX = "provider-http-"
 private const val MAX_PROVIDER_HTTP_DUMPS = 50
 private val PROVIDER_HTTP_DUMP_TIME_FORMAT: DateTimeFormatter =
     DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS").withZone(ZoneId.systemDefault())
+// 多行输出：grep 命中一行时不再倾泻整条 600KB 单行 JSON。
+private val PROVIDER_HTTP_DUMP_JSON = Json { prettyPrint = true }
 
 /**
- * 把一次失败响应的状态、请求/响应正文写成诊断 JSON（文件名按时间戳排序即时间序），
+ * 把一次终态失败响应的状态与响应正文写成诊断 JSON（文件名按时间戳排序即时间序），
  * 并顺带清理同目录内最旧的转储，只保留最近 [MAX_PROVIDER_HTTP_DUMPS] 个。
  * 只写白名单重试头，不落任何鉴权头；调用方用 runCatching 包裹，失败不阻断错误传播。
  * 返回落盘文件的绝对路径，供日志索引。
@@ -237,7 +233,6 @@ private val PROVIDER_HTTP_DUMP_TIME_FORMAT: DateTimeFormatter =
 private fun writeProviderHttpDump(
     status: Int,
     url: String,
-    requestBody: String?,
     responseBody: String,
     responseHeaders: Map<String, String>,
 ): String {
@@ -246,7 +241,7 @@ private fun writeProviderHttpDump(
     dir.mkdirs()
     val file = File(dir, "$PROVIDER_HTTP_DUMP_PREFIX${PROVIDER_HTTP_DUMP_TIME_FORMAT.format(now)}-$status.json")
     file.writeText(
-        providerHttpDumpJson(now.toString(), status, url, requestBody, responseBody, responseHeaders),
+        providerHttpDumpJson(now.toString(), status, url, responseBody, responseHeaders),
         Charsets.UTF_8,
     )
     runCatching { pruneProviderHttpDumps(dir) }
@@ -257,24 +252,17 @@ private fun providerHttpDumpJson(
     timestamp: String,
     status: Int,
     url: String,
-    requestBody: String?,
     responseBody: String,
     responseHeaders: Map<String, String>,
-): String = buildJsonObject {
+): String = PROVIDER_HTTP_DUMP_JSON.encodeToString(buildJsonObject {
     put("timestamp", timestamp)
     put("status", status)
     put("url", url)
-    // if/else 分别定型，避开 Elvis 在 JsonNull 与 String* 间的 Any 推断
-    if (requestBody != null) {
-        put("requestBody", requestBody)
-    } else {
-        put("requestBody", JsonNull)
-    }
     put("responseBody", responseBody)
     put("responseHeaders", buildJsonObject {
         responseHeaders.forEach { (name, value) -> put(name, value) }
     })
-}.toString()
+})
 
 private fun pruneProviderHttpDumps(dir: File) {
     val dumps = dir.listFiles { file ->
@@ -302,16 +290,6 @@ private fun providerHttpDumpDir(): File? {
         }
     }
     return File(rootPath, MederiPaths.DEBUG_DIR_NAME)
-}
-
-/**
- * 从已渲染的请求正文中提取可读文本：字节型正文直接解码，包装型正文（如 SSE）
- * 解包到内层正文；渠道型正文已被引擎消费、不可重读，返回 null。
- */
-private fun OutgoingContent.extractProviderDumpBodyText(): String? = when (this) {
-    is OutgoingContent.ByteArrayContent -> runCatching { bytes().decodeToString() }.getOrNull()
-    is OutgoingContent.ContentWrapper -> delegate().extractProviderDumpBodyText()
-    else -> null
 }
 
 // 部分供应商把 API key 放在 URL 查询参数里（如 Google 的 ?key=），落盘 URL 必须先脱敏。

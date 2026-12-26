@@ -213,6 +213,22 @@ internal object ProviderRetryPolicy {
         return ProviderErrorClass.UNKNOWN
     }
 
+    /**
+     * 转储治理：判断一次 HTTP 失败是否为终态（确定性）失败，仅这类失败值得落盘。
+     * 复用 [classify] 的共享快照：429/限流与 5xx/服务端临时故障会被重试策略消化，不落盘；
+     * 其余 4xx（含上下文溢出、鉴权、配额耗尽、invalid_request 等）落盘。
+     * 不改变 [inspect]/[classify] 的重试决定与语义出口。
+     */
+    internal fun isDeterministicFailure(status: Int, body: String): Boolean {
+        // 429 与所有 5xx 由重试策略消化；其余 4xx 才可能是终态失败。
+        if (status !in 400..499 || status == 429) return false
+        // 4xx 中携带临时体码/服务端过载信号的同样会被重试消化，排除掉。
+        return when (classify(KoogHttpClientException(statusCode = status, errorBody = body))) {
+            ProviderErrorClass.RATE_LIMIT, ProviderErrorClass.TRANSIENT -> false
+            else -> true
+        }
+    }
+
     private fun decimalMillis(value: String, multiplier: BigDecimal): Long? = runCatching {
         // 禁止NaN/Infinity/负值/指数记法；亚毫秒向上取整，不能早于服务端下限。
         if (!value.matches(Regex("[0-9]+(?:\\.[0-9]+)?"))) return null

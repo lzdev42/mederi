@@ -4,8 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.Users
-import xyz.mederi.ui.overview.OverviewAccordionRow
-import xyz.mederi.ui.overview.overviewTaskIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -22,7 +20,6 @@ import xyz.mederi.core.mock.MockAiCore
 import xyz.mederi.theme.*
 import xyz.mederi.ui.appstate.AppState
 import xyz.mederi.ui.components.atoms.*
-import xyz.mederi.ui.settings.GeneralSettingsContent
 import java.io.File
 import javax.imageio.ImageIO
 import kotlin.test.*
@@ -89,22 +86,6 @@ class WorkspaceMotionPolicyTest {
     }
 
     @Test
-    fun settingsChoiceReflectsOnlyExternalPreferenceAndThemeProvidesSamePolicy() = runComposeUiTest {
-        val reduced = mutableStateOf(false); val choices = mutableListOf<Boolean>()
-        var label = ""; var policyReduced = false
-        setContent { AppTheme(reducedMotion = reduced.value) {
-            label = stringResource(Res.string.settings_motion_reduced)
-            policyReduced = LocalWorkspaceMotion.current.reducedMotion
-            GeneralSettingsContent(AppThemeMode.DARK, AppLanguage.SYSTEM, {}, {}, Modifier.width(700.dp).height(720.dp),
-                reducedMotion = reduced.value, onReducedMotionChange = { choices += it })
-        } }
-        onNodeWithText(label).performScrollTo().assertIsNotSelected().performClick()
-        runOnIdle { assertEquals(listOf(true), choices); assertFalse(policyReduced); reduced.value = true }
-        onNodeWithText(label).assertIsSelected()
-        runOnIdle { assertTrue(policyReduced) }
-    }
-
-    @Test
     fun reducedModeDisclosureKeepsSameContentAndRespondsOnNextFrame() = runComposeUiTest {
         val expanded = mutableStateOf(false)
         mainClock.autoAdvance = false
@@ -118,54 +99,4 @@ class WorkspaceMotionPolicyTest {
         onNodeWithText("Task details stay available").assertDoesNotExist()
     }
 
-    @Test
-    fun actualOverviewGroupBreathesCollapsedAndExpandedThenStopsAtTerminalState() = runComposeUiTest {
-        val expanded = mutableStateOf(false); val running = mutableStateOf(true)
-        mainClock.autoAdvance = false
-        setContent { AppTheme {
-            OverviewAccordionRow(FeatherIcons.Users, "Task group", { Text(if (running.value) "1 running" else "Completed") },
-                expanded.value, { expanded.value = !expanded.value },
-                Modifier.width(360.dp).testTag("group").overviewTaskIndicator(running.value)) {
-                Text("Task details remain readable while chatting")
-            }
-        } }
-        fun pixels(): IntArray {
-            val image = onNodeWithTag("group").captureToImage().toAwtImage()
-            return image.getRGB(0, 0, image.width, image.height, null, 0, image.width)
-        }
-        repeat(2) { index ->
-            mainClock.advanceTimeBy(600)
-            val first = pixels(); mainClock.advanceTimeBy(400); val later = pixels()
-            assertFalse(first.contentEquals(later), "Group pulse must run with expanded=$index")
-            if (index == 0) onNodeWithText("Task group").performClick()
-        }
-        onNodeWithText("Task details remain readable while chatting").assertIsDisplayed()
-        runOnIdle { running.value = false }; mainClock.advanceTimeBy(300)
-        onNodeWithText("Completed").assertIsDisplayed()
-        val terminal = pixels(); mainClock.advanceTimeBy(1200)
-        assertTrue(terminal.contentEquals(pixels()), "Terminal group must remain static")
-    }
-
-    @Test
-    fun renderActualMotionPreferenceInBothThemes() = runComposeUiTest {
-        val mode = mutableStateOf(AppThemeMode.DARK)
-        setContent { AppTheme(mode.value, reducedMotion = true) {
-            Column(Modifier.width(740.dp).height(740.dp).background(LocalMederiColors.current.surfaceWorkspace)
-                .padding(20.dp).testTag("motionPreview")) {
-                GeneralSettingsContent(mode.value, AppLanguage.SYSTEM, {}, {}, Modifier.weight(1f), reducedMotion = true)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    WorkspaceLoadingIndicator()
-                    Text("Fixture · Task running · 2 agents", style = WorkspaceStyle.Body, color = LocalMederiColors.current.textPrimary)
-                }
-            }
-        } }
-        for (theme in listOf(AppThemeMode.DARK, AppThemeMode.LIGHT)) {
-            runOnIdle { mode.value = theme }
-            System.getenv("MEDERI_UI_PREVIEW_DIR")?.let { path ->
-                val directory = File(path).apply { mkdirs() }
-                ImageIO.write(onNodeWithTag("motionPreview").captureToImage().toAwtImage(), "png",
-                    File(directory, "motion-${theme.name.lowercase()}.png"))
-            }
-        }
-    }
 }

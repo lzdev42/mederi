@@ -28,8 +28,8 @@ class PromptCompositionTest {
         AgentMode.entries.forEach { mode ->
             val prompt = SystemPrompts.build(mode)
             assertTrue(prompt.contains(heading))
-            assertTrue(prompt.contains("Restate your understanding in one or two sentences"))
-            assertTrue(prompt.contains("Discussion is the confirmation"))
+            assertTrue(prompt.contains("Clarify first. When the user raises a requirement"))
+            assertTrue(prompt.contains("Nothing happens before the understanding is confirmed"))
             assertTrue(prompt.contains("After execution, report in business language"))
         }
         listOf(SubagentRole.EXECUTOR, SubagentRole.RESEARCHER).forEach { role ->
@@ -252,8 +252,8 @@ class PromptCompositionTest {
         AgentMode.entries.forEach { mode ->
             val main = SystemPrompts.build(mode).replace(Regex("\\s+"), " ")
             assertTrue(
-                main.contains("check the kanban for an existing card before discussing"),
-                "每次讨论/实现前先查有没有相关卡"
+                main.contains("check the kanban for an existing card"),
+                "方案讨论阶段先查有没有相关卡"
             )
             assertTrue(
                 main.contains("record the requirement on the kanban") &&

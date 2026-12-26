@@ -15,7 +15,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import androidx.compose.ui.unit.dp
@@ -326,13 +328,16 @@ class ArOverviewAndModelFixesTest {
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 // borderless 过程行（工具行：ArTimelineToolRow → ArAccordionRow(borderless=true)）
-                                ArTimelineToolRow(
-                                    tool = ToolCallUi(
-                                        id = "t1",
-                                        name = "BORDERLESS_TOOL",
-                                        state = ToolCallState.Completed(input = mapOf("file" to "/tmp/a"), output = "ok"),
-                                    ),
-                                )
+                                // 用 testTag 定位（标题是本地化动作文案，原始工具名不再渲染，不按文本找节点）
+                                Box(Modifier.testTag("borderless-tool-row")) {
+                                    ArTimelineToolRow(
+                                        tool = ToolCallUi(
+                                            id = "t1",
+                                            name = "BORDERLESS_TOOL",
+                                            state = ToolCallState.Completed(input = mapOf("file" to "/tmp/a"), output = "ok"),
+                                        ),
+                                    )
+                                }
                                 // 对照卡（ArSessionOverviewPane / 计划文档族保留边框）
                                 ArAccordionRow(title = "BORDERED_CONTROL_1", isExpanded = false, onToggle = {}) {}
                                 ArAccordionRow(title = "BORDERED_CONTROL_2", isExpanded = false, onToggle = {}) {}
@@ -358,8 +363,8 @@ class ArOverviewAndModelFixesTest {
                 }
                 // borderless 行标题已顶齐左缘（horizontal padding 0 后文本即贴 x=8），故采样改在标题上方
                 // 的垂直 padding 区（headPadding 4dp 内）：行内无文字、无背景，仍有边框会露出非背景色
-                val borderlessTopY = onAllNodes(hasText("BORDERLESS_TOOL"))
-                    .fetchSemanticsNodes().first().boundsInRoot.top.toInt()
+                val borderlessTopY = onNodeWithTag("borderless-tool-row")
+                    .fetchSemanticsNode().boundsInRoot.top.toInt()
                 val borderlessRowBorderless = isWindowBg(8, borderlessTopY - 2)
                 // 对照卡：边框 borderSubtle（0x14FFFFFF，≈ 每通道 +20）叠加窗口背景 → 非背景色
                 val controlsWithBorder = listOf("BORDERED_CONTROL_1", "BORDERED_CONTROL_2").count {

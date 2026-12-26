@@ -74,30 +74,6 @@ class ArSkillManagementVerificationTest {
     }
 
     @Test
-    fun skillManagementPreviewScreenshot() {
-        runComposeUiTest {
-            setContent {
-                ArTheme(ArThemeMode.DARK) {
-                    overviewPane(
-                        skills = listOf(
-                            ArSkillItem("compose-skill", "Compose Multiplatform UI workflow", enabled = true, builtin = true),
-                            ArSkillItem("csv-tool", "User installed CSV helper", enabled = true, builtin = false),
-                            ArSkillItem("legacy-tool", "Disabled by user", enabled = false, builtin = false),
-                        ),
-                        modifier = Modifier.size(width = 480.dp, height = 1000.dp).testTag("arui-skill-preview"),
-                    )
-                }
-            }
-            waitForIdle()
-            onNodeWithTag("ar_skill_toggle_csv-tool").performScrollTo()
-            waitForIdle()
-            val dir = File("build/reports/arui-skills").apply { mkdirs() }
-            val out = File(dir, "overview-skills.png")
-            ImageIO.write(onNodeWithTag("arui-skill-preview").captureToImage().toAwtImage(), "png", out)
-        }
-    }
-
-    @Test
     fun builtinSkillHasNoTrashEntry() {
         var trashCount = -1
         runComposeUiTest {

@@ -1,7 +1,9 @@
 package xyz.mederi.browser
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.MutableSharedFlow
 import xyz.mederi.domain.model.AIModel
+import xyz.mederi.domain.model.MederiEvent
 import xyz.mederi.provider.domain.model.ReasoningLevel
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -57,6 +59,7 @@ class BrowserToolTest {
     private fun newTool(service: FakeService): BrowserTool {
         val model = AIModel(id = "m", providerModelId = "m", name = "m")
         return BrowserTool(
+            open = OpenBrowserTool(MutableSharedFlow<MederiEvent>(replay = 16), "sess_1"),
             run = RunBrowserTaskTool(service, model, ReasoningLevel.NONE, "p1", "sess_1"),
             status = BrowserTaskStatusTool(service),
             stop = StopBrowserTaskTool(service),

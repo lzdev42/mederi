@@ -88,6 +88,8 @@ fun ArConversationArea(
     onRemoveAttachment: (Int) -> Unit = {},
     onInsertSkill: (String) -> Unit = {},
     reducedMotion: Boolean = false,
+    /** 当前会话仍处于运行中的子代理 id 集；派发卡据此决定是否显示轮廓转光。 */
+    runningAgentIds: Set<String> = emptySet(),
     // ── 真实剪贴板粘贴 / 结构化附件（图片 + 粘贴大文本）──
     pendingImages: List<ImageAttachment> = emptyList(),
     pendingPastedTexts: List<PastedTextAttachment> = emptyList(),
@@ -199,6 +201,7 @@ fun ArConversationArea(
                 isWorking = run.isAwaitingResponse || (run.isSending && !run.isRunning),
                 isCompacting = run.isCompacting,
                 reducedMotion = reducedMotion,
+                runningAgentIds = runningAgentIds,
                 modifier = Modifier
                     .fillMaxHeight()
                     .arConversationColumnWidth()

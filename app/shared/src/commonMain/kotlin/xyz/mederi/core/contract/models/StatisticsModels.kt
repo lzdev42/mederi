@@ -124,6 +124,19 @@ data class UsageStatistics(
     val currency: String = "USD",
 )
 
+/** 项目文档列表概要：只出展示字段，不含正文与内部 path/contentHash。 */
+@Serializable
+data class ProjectDocumentSummary(
+    val docId: String,
+    val title: String,
+    val status: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val lineCount: Long,
+    val charCount: Long,
+    val createdAt: String,
+)
+
 @Serializable
 data class SelectedModelUsage(
     val modelId: String,

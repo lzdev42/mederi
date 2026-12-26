@@ -10,8 +10,10 @@ import xyz.mederi.browser.BrowserInfoTool
 import xyz.mederi.browser.BrowserTaskService
 import xyz.mederi.browser.BrowserTaskStatusTool
 import xyz.mederi.browser.BrowserTool
+import xyz.mederi.browser.OpenBrowserTool
 import xyz.mederi.browser.RunBrowserTaskTool
 import xyz.mederi.browser.StopBrowserTaskTool
+import xyz.mederi.doccenter.ProjectDocStore
 import xyz.mederi.office.OfficeTools
 import xyz.mederi.domain.model.AIModel
 import xyz.mederi.domain.model.AgentMode
@@ -72,17 +74,20 @@ object ToolFactory {
     val WEB_TOOL_NAMES: List<ToolName> = listOf(ToolName.WEB_SEARCH, ToolName.WEB_FETCH)
     // 看板单一入口：kanban_tool（operation 分流 list/get/list_done/add/update，无 delete）
     val KANBAN_TOOL_NAMES: List<ToolName> = listOf(ToolName.KANBAN_TOOL)
+    // 文档中心写入：write_document（projectId 隐式注入；研究员只读不给，无删除）
+    val DOC_CENTER_TOOL_NAMES: List<ToolName> = listOf(ToolName.WRITE_DOCUMENT)
     // 影子仓库：主代理 + EXECUTOR 可用（researcher/助理纯聊天面排除）；projectId 隐式注入。
     val SHADOW_TOOL_NAMES: List<ToolName> = listOf(
         ToolName.SHADOW_STATUS,
         ToolName.SHADOW_LOG,
         ToolName.SHADOW_SHOW,
         ToolName.SHADOW_DIFF,
-        ToolName.SHADOW_RESTORE
+        ToolName.SHADOW_RESTORE,
+        ToolName.SHADOW_RESET
     )
     // MCP 懒加载：目录常驻、工具 schema/连接按需，主代理 + EXECUTOR/RESEARCHER 一律挂（助理纯聊天面排除）。
     val MCP_TOOL_NAMES: List<ToolName> = listOf(ToolName.MCP_CATALOG, ToolName.MCP_CALL)
-    val ALL_TOOL_NAMES: List<ToolName> = FS_TOOL_NAMES + AGENT_TOOL_NAMES + PLAN_TOOL_NAMES + VERIFY_TOOL_NAMES + SUBAGENT_TOOL_NAMES + BROWSER_TASK_TOOL_NAMES + OFFICE_TOOL_NAMES + PROCESS_TOOL_NAMES + WEB_TOOL_NAMES + KANBAN_TOOL_NAMES + SHADOW_TOOL_NAMES + MCP_TOOL_NAMES
+    val ALL_TOOL_NAMES: List<ToolName> = FS_TOOL_NAMES + AGENT_TOOL_NAMES + PLAN_TOOL_NAMES + VERIFY_TOOL_NAMES + SUBAGENT_TOOL_NAMES + BROWSER_TASK_TOOL_NAMES + OFFICE_TOOL_NAMES + PROCESS_TOOL_NAMES + WEB_TOOL_NAMES + KANBAN_TOOL_NAMES + DOC_CENTER_TOOL_NAMES + SHADOW_TOOL_NAMES + MCP_TOOL_NAMES
 
     fun build(
         executionPermissions: xyz.mederi.tools.sandbox.ExecutionPermissions? = null,
@@ -130,6 +135,10 @@ object ToolFactory {
         requirementManager: xyz.mederi.kanban.RequirementManager? = null,
         /** 影子仓库服务（零拷贝 turn 快照）。null = shadow_* 工具不注册。 */
         shadowRepoService: ShadowRepoService? = null,
+        /** 文档中心 Store（项目 docs/ 目录即真理源）。null = write_document 不注册。 */
+        projectDocStore: ProjectDocStore? = null,
+        /** OPEN 事件落到的用户可见会话 ID（子代理触发时=父会话）；默认回落 [sessionId]。 */
+        browserOpenDisplaySessionId: String? = null,
     ): ToolRegistry {
         val fsTools = FileSystemTools(directories, diffTracker, agentsDiscovery, onFileTouched, executionPermissions)
         val shellTools = ShellTools(directories, commandSandbox, backgroundTaskManager, sessionId, executionPermissions, leaseManager = leaseManager)
@@ -164,6 +173,8 @@ object ToolFactory {
         // projectId/directories 从会话隐式注入，故 require projectId != null。
         val canShadow = shadowRepoService != null && !isResearcher && !isAssistantSession &&
             (subagentRole == SubagentRole.EXECUTOR || !isSubagent) && projectId != null
+        // write_document：主代理 + 执行器可用；研究员只读不给；需 projectId 与 docs 存储齐备。
+        val canWriteDocument = projectDocStore != null && !isResearcher && !isAssistantSession && projectId != null
 
         // 文件系统工具
         val fsToolMap = mutableMapOf<ToolName, () -> ai.koog.agents.core.tools.ToolBase<*, *>>(
@@ -235,6 +246,7 @@ object ToolFactory {
             PlanTools(
                 sessionId, agentMode, planStore!!, planApprovalRequester, notebook!!, eventBus,
                 cardExists = { cardId -> requirementManager?.getDetail(cardId) != null },
+                sessionStore = sessionStore,
             )
         } else null
         val planToolMap = when {
@@ -294,28 +306,27 @@ object ToolFactory {
             )
         } else emptyMap()
 
-        // 浏览器任务工具：仅主代理 + 有浏览器注册时才注册（无浏览器时 AI 完全不知道此功能）
-        val browserTaskToolMap = if (!isSubagent && browserTaskService != null && aiModel != null && reasoningLevel != null && projectId != null && browserTaskService.availableBrowsers().isNotEmpty()) {
-            mapOf<ToolName, () -> ai.koog.agents.core.tools.ToolBase<*, *>>(
-                ToolName.BROWSER to {
-                    val svc = browserTaskService!!
-                    BrowserTool(
-                        run = RunBrowserTaskTool(
+        // 浏览器工具：主代理 + EXECUTOR（EXECUTOR 仅 OPEN，自动化轨道不可用）；RESEARCHER/助理排除。
+        val browserTaskToolMap =
+            if ((subagentRole == SubagentRole.EXECUTOR || !isSubagent) && !isAssistantSession && browserTaskService != null) {
+                mapOf<ToolName, () -> ai.koog.agents.core.tools.ToolBase<*, *>>(
+                    ToolName.BROWSER to {
+                        val svc = browserTaskService!!
+                        val isExecutor = subagentRole == SubagentRole.EXECUTOR
+                        val taskDepsReady = aiModel != null && reasoningLevel != null && projectId != null &&
+                            svc.availableBrowsers().isNotEmpty()
+                        BrowserTool(
+                            open = OpenBrowserTool(eventBus, browserOpenDisplaySessionId ?: sessionId),
+                            run = if (taskDepsReady) RunBrowserTaskTool(svc, aiModel!!, reasoningLevel!!, projectId!!, sessionId, apiKeyId) else null,
+                            status = if (taskDepsReady) BrowserTaskStatusTool(svc) else null,
+                            stop = if (taskDepsReady) StopBrowserTaskTool(svc) else null,
+                            info = if (taskDepsReady) BrowserInfoTool(svc, sessionId) else null,
+                            allowTaskActions = !isExecutor,
                             service = svc,
-                            aiModel = aiModel!!,
-                            reasoningLevel = reasoningLevel!!,
-                            projectId = projectId!!,
-                            sessionId = sessionId,
-                            apiKeyId = apiKeyId
-                        ),
-                        status = BrowserTaskStatusTool(svc),
-                        stop = StopBrowserTaskTool(svc),
-                        info = BrowserInfoTool(svc, sessionId),
-                        service = svc
-                    )
-                }
-            )
-        } else emptyMap()
+                        )
+                    }
+                )
+            } else emptyMap()
 
         // Office 文档工具（主代理 + EXECUTOR 可用，RESEARCHER 只读）
         val officeTools = OfficeTools(directories, executionPermissions)
@@ -339,6 +350,12 @@ object ToolFactory {
             mapOf(ToolName.KANBAN_TOOL to { kanbanTools.KanbanTool() })
         } else emptyMap()
 
+        // 文档中心写入：projectId 隐式注入，修订说明必填由 Store + 工具双层门禁。
+        val docCenterToolMap = if (canWriteDocument) {
+            val docCenterTools = DocCenterTools(projectId!!, projectDocStore!!)
+            mapOf(ToolName.WRITE_DOCUMENT to { docCenterTools.WriteDocumentTool() })
+        } else emptyMap()
+
         // 影子仓库工具：查询/回滚按项目目录执行，projectId 不向模型暴露。
         val shadowToolMap = if (canShadow) {
             val shadowTools = ShadowTools(shadowRepoService!!, projectId!!, directories)
@@ -347,7 +364,8 @@ object ToolFactory {
                 ToolName.SHADOW_LOG to { shadowTools.LogTool() },
                 ToolName.SHADOW_SHOW to { shadowTools.ShowTool() },
                 ToolName.SHADOW_DIFF to { shadowTools.DiffTool() },
-                ToolName.SHADOW_RESTORE to { shadowTools.RestoreTool() }
+                ToolName.SHADOW_RESTORE to { shadowTools.RestoreTool() },
+                ToolName.SHADOW_RESET to { shadowTools.ResetTool() }
             )
         } else emptyMap()
 
@@ -363,26 +381,26 @@ object ToolFactory {
             )
         }
 
-        val allAvailableMaps = fsToolMap + agentToolMap + skillToolMap + askUserToolMap + planToolMap + queryPlansToolMap + verifyToolMap + subagentToolMap + browserTaskToolMap + officeToolMap + processToolMap + backgroundToolMap + kanbanToolMap + shadowToolMap + mcpToolMap
+        val allAvailableMaps = fsToolMap + agentToolMap + skillToolMap + askUserToolMap + planToolMap + queryPlansToolMap + verifyToolMap + subagentToolMap + browserTaskToolMap + officeToolMap + processToolMap + backgroundToolMap + kanbanToolMap + docCenterToolMap + shadowToolMap + mcpToolMap
         val requested = if (toolNames.isEmpty()) allAvailableMaps.keys.toList() else toolNames
 
         // 批量入口只包装本角色、本次 toolNames 实际开放的成员，不能借此扩大权限。
         val batchOperations = mutableMapOf<String, suspend (JsonObject) -> String>()
         if (ToolName.READ_FILE in requested) {
             batchOperations[ToolName.READ_FILE.value] = { parameters ->
-                fsTools.ReadFileTool().execute(Json.decodeFromJsonElement<FileSystemTools.ReadFileArgs>(parameters))
+                boundedToolResult(fsTools.ReadFileTool().execute(Json.decodeFromJsonElement<FileSystemTools.ReadFileArgs>(parameters)))
             }
         }
         if (ToolName.LIST_DIRECTORY in requested) {
             batchOperations[ToolName.LIST_DIRECTORY.value] = { parameters ->
-                fsTools.ListDirectoryTool().execute(Json.decodeFromJsonElement<FileSystemTools.ListDirectoryArgs>(parameters))
+                boundedToolResult(fsTools.ListDirectoryTool().execute(Json.decodeFromJsonElement<FileSystemTools.ListDirectoryArgs>(parameters)))
             }
         }
         if (canExecute && ToolName.BASH in requested) {
             batchOperations[ToolName.BASH.value] = { parameters ->
                 val args = Json.decodeFromJsonElement<ShellTools.BashArgs>(parameters)
                 require(!args.background) { "batch requires foreground commands; use bash separately for background work" }
-                shellTools.BashTool().execute(args)
+                boundedToolResult(shellTools.BashTool().execute(args))
             }
         }
 

@@ -39,8 +39,11 @@ interface ProviderApi {
      * 刷新模型列表：从供应商 /models 端点同步列表——**以远端为准增删 FETCHED 模型，不碰存量模型的元数据**：
      * 远端新模型落库，远端已不存在的 FETCHED 模型删除，MANUAL 模型（用户手动添加）保留。
      * （机制翻转：系统永不自动纠正存量数据，元数据应用只经 [autoSetupModels] 显式触发）。
+     *
+     * @param overrideExisting true = 用户显式开启覆盖开关，远端仍在的 FETCHED 存量按 端点 > 目录 > 本地 覆盖；
+     *   MANUAL 模型永不进自动合并。false（默认）= 保持原行为，只增删列表、不碰存量元数据。
      */
-    suspend fun refreshModels(providerId: String): List<String>
+    suspend fun refreshModels(providerId: String, overrideExisting: Boolean = false): List<String>
 
     /**
      * 「自动设置」：用户显式触发，把 models.dev 目录元数据应用到该供应商全部 FETCHED 模型。
@@ -64,11 +67,17 @@ data class CreateProviderRequest(
     val responseSanitization: Boolean = false,
     val fetchModels: Boolean = true,
     /**
-     * models.dev 目录的供应商 key（如 "agnes"、"opencode"）。null = 目录按端点 baseUrl 匹配。
+     * models.dev 目录的供应商 key（如 "agnes"、"opencode-go"）。null = 目录按端点 baseUrl 匹配。
      * 内置供应商创建时由预设写入；自定义供应商一般留空。
      */
-    val modelsDevKey: String? = null
+    val modelsDevKey: String? = null,
+    /**
+     * 「覆盖手动设置」开关初始值（默认 false）。true = 端点元数据可靠的内置预设
+     * （端点自述 或 端点+目录拼齐）出厂即开覆盖：刷新时端点+目录元数据直接应用于存量模型。
+     */
+    val metadataOverridesManual: Boolean = false
 )
+
 
 /**
  * 更新供应商请求。
@@ -78,7 +87,8 @@ data class UpdateProviderRequest(
     val baseUrl: String? = null,
     val reasoningParameter: ReasoningParameterRequest? = null,
     val modelsDevKey: String? = null,
-    val type: ProviderTypeRequest? = null
+    val type: ProviderTypeRequest? = null,
+    val metadataOverridesManual: Boolean? = null
 )
 
 /**

@@ -32,6 +32,8 @@ data class MessageDiagnostics(
     val providerName: String? = null,
     val modelsDevKey: String? = null,
     val apiKeyId: String? = null,
+    /** 本轮实际注入系统提示词的已激活 skill 名（enabled 过滤后，按注入顺序）；null = 无快照可记录。 */
+    val activeSkills: List<String>? = null,
 )
 
 /**
@@ -80,6 +82,7 @@ internal fun xyz.mederi.domain.model.Message.withDiagnostics(d: MessageDiagnosti
         projectId = projectId ?: d.projectId,
         turnId = turnId ?: d.turnId,
         workStartedAt = workStartedAt ?: d.workStartedAt,
+        activeSkills = activeSkills ?: d.activeSkills,
         isFinalAnswer = isFinalAnswer ?: if (role == MessageRole.ASSISTANT && d.turnId != null) false else null
     )
 

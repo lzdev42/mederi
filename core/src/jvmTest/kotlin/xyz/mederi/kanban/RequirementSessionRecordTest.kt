@@ -33,6 +33,8 @@ import kotlin.test.assertTrue
  * 真 RequirementManager + 临时目录 SqliteRequirementStore + 内存 SessionStore（标题快照来源），
  * 四例观测写入 core/build/kanban-session-records-observations.json（键值全字符串）。
  */
+private val PRD_DETAIL = "# 问题定义\n夹具\n# 范围边界\n夹具\n# 需求与场景\n夹具\n# 规则模型\n夹具\n# 验收标准\n夹具"
+
 class RequirementSessionRecordTest {
 
     companion object {
@@ -94,7 +96,7 @@ class RequirementSessionRecordTest {
         withHarness { harness ->
             val card = harness.manager.create(
                 projectId = PROJECT, type = RequirementType.REQUIREMENT, title = "原卡",
-                summary = "", detail = "", status = RequirementStatus.BACKLOG, sessionId = "",
+                summary = "", detail = PRD_DETAIL, status = RequirementStatus.BACKLOG, sessionId = "",
             )
             val updated = harness.manager.update(card.copy(title = "改后"), "改标题", "s1")
             val entry = updated.sessionRecords.single()
@@ -113,7 +115,7 @@ class RequirementSessionRecordTest {
         withHarness { harness ->
             val card = harness.manager.create(
                 projectId = PROJECT, type = RequirementType.REQUIREMENT, title = "原卡",
-                summary = "", detail = "", status = RequirementStatus.BACKLOG, sessionId = "",
+                summary = "", detail = PRD_DETAIL, status = RequirementStatus.BACKLOG, sessionId = "",
             )
             harness.manager.update(card.copy(title = "改后"), "改标题", "s1")
             val updated = harness.manager.updateStatus(card.id, RequirementStatus.IN_PROGRESS, "开始处理", "s1")
@@ -131,7 +133,7 @@ class RequirementSessionRecordTest {
         withHarness { harness ->
             val card = harness.manager.create(
                 projectId = PROJECT, type = RequirementType.REQUIREMENT, title = "原卡",
-                summary = "", detail = "", status = RequirementStatus.BACKLOG, sessionId = "",
+                summary = "", detail = PRD_DETAIL, status = RequirementStatus.BACKLOG, sessionId = "",
             )
             harness.manager.update(card.copy(title = "改后"), "改标题", "s1")
             harness.sessions.update("s1", title = "新标题")

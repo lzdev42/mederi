@@ -25,7 +25,6 @@ import xyz.mederi.core.contract.models.Project
 import androidx.compose.ui.graphics.toAwtImage
 import java.io.File
 import javax.imageio.ImageIO
-import xyz.mederi.ui.settings.SandboxSettingsContent
 import kotlin.test.*
 
 @OptIn(ExperimentalTestApi::class)
@@ -125,52 +124,4 @@ class ProjectPermissionSelectorTest {
         assertEquals("selected", resolvePermissionProjectId(null, null, listOf(other), "selected"))
     }
 
-    @Test
-    fun fourRuleListsRemainEditableAtPhoneWidthAndLargeFont() = runComposeUiTest {
-        val state = mutableStateOf(ProjectPermissionState(projectId = "a", settings = SandboxSettings()))
-        var add = ""; var extra = ""; var deniedPath = ""; var allowed = ""; var deniedCommand = ""
-        setContent { AppTheme {
-            add = stringResource(Res.string.settings_add)
-            extra = stringResource(Res.string.settings_sandbox_whitelist_placeholder)
-            deniedPath = stringResource(Res.string.settings_sandbox_denied_paths_placeholder)
-            allowed = stringResource(Res.string.settings_sandbox_allowed_commands_placeholder)
-            deniedCommand = stringResource(Res.string.settings_sandbox_denied_commands_placeholder)
-            val density = LocalDensity.current
-            CompositionLocalProvider(LocalDensity provides Density(density.density, 1.6f)) {
-                SandboxSettingsContent(state.value, {}, {}, { values ->
-                    state.value = state.value.copy(settings = state.value.settings!!.copy(extraWritablePaths = values))
-                }, Modifier.width(280.dp).height(800.dp), projectName = "Project A",
-                    onDeniedPathsChange = { values -> state.value = state.value.copy(settings = state.value.settings!!.copy(deniedPaths = values)) },
-                    onAllowedCommandsChange = { values -> state.value = state.value.copy(settings = state.value.settings!!.copy(allowedCommands = values)) },
-                    onDeniedCommandsChange = { values -> state.value = state.value.copy(settings = state.value.settings!!.copy(deniedCommands = values)) })
-            }
-        } }
-        val samples = listOf(extra to "/extra", deniedPath to "/private", allowed to "git status", deniedCommand to "git push")
-        samples.forEachIndexed { index, (placeholder, value) ->
-            onNodeWithContentDescription(placeholder).performScrollTo().performTextInput(value)
-            onAllNodesWithText(add)[index].performScrollTo().assertIsDisplayed().performClick()
-            onNodeWithText(value).performScrollTo().assertIsDisplayed()
-        }
-        runOnIdle {
-            assertEquals(listOf("/extra"), state.value.settings?.extraWritablePaths)
-            assertEquals(listOf("/private"), state.value.settings?.deniedPaths)
-            assertEquals(listOf("git status"), state.value.settings?.allowedCommands)
-            assertEquals(listOf("git push"), state.value.settings?.deniedCommands)
-        }
-    }
-
-    @Test
-    fun projectSettingsNavigationDoesNotBecomeGlobalSettingsOrChangeProjectIdentity() {
-        val route = WorkspaceEffectState()
-        route.accept(UiEffect.OpenProjectSettings("a"))
-        assertEquals("a", route.projectSettingsProjectId)
-        assertFalse(route.settingsVisible)
-        route.accept(UiEffect.OpenSettings)
-        assertNull(route.projectSettingsProjectId)
-        assertTrue(route.settingsVisible)
-        route.accept(UiEffect.OpenProjectSettings("b"))
-        route.dismissProjectSettings()
-        assertNull(route.projectSettingsProjectId)
-        assertFalse(route.settingsVisible)
-    }
 }

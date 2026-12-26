@@ -110,7 +110,7 @@ interface AiCore {
     suspend fun updateProviderModel(providerId: String, modelId: String, name: String? = null, supportsThinking: Boolean? = null, supportsImages: Boolean? = null, contextWindow: Int? = null, maxTokens: Int? = null, reasoningLevels: List<String>? = null, isEnabled: Boolean? = null, optimizeForRequestCount: Boolean? = null): Result<Unit>
     suspend fun deleteProviderModel(providerId: String, modelId: String): Result<Unit>
     suspend fun setModelEnabled(providerId: String, modelId: String, enabled: Boolean): Result<Unit>
-    suspend fun refreshProviderModels(providerId: String): Result<List<String>>
+    suspend fun refreshProviderModels(providerId: String, overrideExisting: Boolean = false): Result<List<String>>
 
     /**
      * 「自动设置」：显式把 models.dev 目录元数据应用到该供应商全部 FETCHED 模型
@@ -215,6 +215,31 @@ interface AiCore {
     suspend fun getProjectDocument(projectId: String, docId: String): Result<String> =
         Result.failure(UnsupportedOperationException("Project document unavailable"))
 
+    /**
+     * 项目文档列表（只读概要，不含正文与内部路径）：看板第四栏文档中心的数据源。
+     * desktop/server 从 core 的 documents 索引投影；遥控端走 `GET /v1/projects/{id}/documents`。
+     */
+    suspend fun listProjectDocuments(projectId: String): Result<List<ProjectDocumentSummary>> =
+        Result.failure(UnsupportedOperationException("Project documents unavailable"))
+
+    // === 项目文档中心（目录即真理源；已读状态落 data.db，全端同步） ===
+
+    /** 文档中心列表：最新版元数据 + 是否未读。desktop/server 扫描 docs/ 目录；遥控端走 REST。 */
+    suspend fun listProjectDocCenter(projectId: String): Result<List<ProjectDocCenterItem>> =
+        Result.failure(UnsupportedOperationException("Project doc center unavailable"))
+
+    /** 打开文档中心文档：最新版正文 + 修订记录（展示层拼接）。 */
+    suspend fun readProjectDocCenterDoc(projectId: String, docId: String): Result<ProjectDocCenterDoc> =
+        Result.failure(UnsupportedOperationException("Project doc center document unavailable"))
+
+    /** 标记文档中心文档已读（按项目键控，幂等）。 */
+    suspend fun markProjectDocRead(projectId: String, docId: String): Result<Unit> =
+        Result.failure(UnsupportedOperationException("Project doc read state unavailable"))
+
+    /** 标记会话已读到当前时间（最后已读消息时间 epoch 毫秒，供列表 hasUnread 投影）。 */
+    suspend fun markSessionRead(conversationId: String): Result<Unit> =
+        Result.failure(UnsupportedOperationException("Session read state unavailable"))
+
     suspend fun compressHistory(conversationId: String): Result<Unit>
     /** 自动压缩触发阈值百分比（1-100，默认 70）。UI 拖拽设置，core TurnExecutor 压缩判定读取此值。 */
     val compactionThresholdPercent: StateFlow<Int>
@@ -241,6 +266,13 @@ interface AiCore {
      */
     suspend fun getUsageStatistics(): Result<UsageStatistics> =
         Result.failure(UnsupportedOperationException("Usage statistics unavailable"))
+
+    /**
+     * 项目级累计使用统计：与 [getUsageStatistics] 共用聚合管线与双价估价，
+     * 只把账本记录限定为归属该项目会话的请求。遥控端走 `GET /v1/projects/{id}/usage`。
+     */
+    suspend fun getProjectUsageStatistics(projectId: String): Result<UsageStatistics> =
+        Result.failure(UnsupportedOperationException("Project usage statistics unavailable"))
 
     fun events(): Flow<CoreEvent>
 

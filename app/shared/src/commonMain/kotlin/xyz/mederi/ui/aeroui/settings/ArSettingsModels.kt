@@ -163,6 +163,8 @@ sealed interface ArSettingsCommand {
     data class EditModel(val providerId: String, val modelId: String, val input: UpdateModelInput) : ArSettingsCommand
     data class DeleteModel(val providerId: String, val modelId: String) : ArSettingsCommand
     data class SetModelsEnabled(val providerId: String, val enabled: Boolean) : ArSettingsCommand
+    /** 用户是否允许「刷新模型」覆盖存量手动元数据；经 configureProvider 落库。 */
+    data class SetMetadataOverridesManual(val providerId: String, val enabled: Boolean) : ArSettingsCommand
     data class SyncModels(val providerId: String, val autoSetup: Boolean = false) : ArSettingsCommand
     data class SetChatGptConnected(val providerId: String?, val connected: Boolean) : ArSettingsCommand
     data class SetAgent(val role: String, val input: UpdateSubagentConfigInput) : ArSettingsCommand

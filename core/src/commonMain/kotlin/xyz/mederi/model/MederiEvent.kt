@@ -69,6 +69,13 @@ enum class EventType {
     BROWSER_TASK_REASONING_DELTA,
 
     /**
+     * 内置浏览器打开请求（展示用，非自动化任务）。payload 约定：url（http/https 或 file:// 绝对地址）。
+     * sessionId = 用户可见会话 ID（子代理触发时 = 父会话 ID）；UI 收到后在内置浏览器容器开 tab 加载。
+     * fire-and-forget：工具不等待加载结果。
+     */
+    BROWSER_OPENED,
+
+    /**
      * 子代理生命周期事件（异步，spawn_agent / spawn_researcher 派发）。
      * 与 BROWSER_TASK_* 同模式：UI 子代理面板消费，父代理只经 agent_status 查状态。
      * sessionId = 父会话 ID；payload 约定（key 统一 camelCase）：

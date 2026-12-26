@@ -18,7 +18,6 @@ import xyz.mederi.theme.AppTheme
 import xyz.mederi.theme.LocalMederiColors
 import xyz.mederi.theme.LocalWorkspaceMotion
 import xyz.mederi.theme.WorkspaceMotionPolicy
-import xyz.mederi.ui.components.ConversationStatusDot
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -103,18 +102,4 @@ class WorkspaceTaskMotionDeliveryTest {
         runOnIdle { assertFalse(visible); assertEquals(0.85f, alpha) }
     }
 
-    @Test
-    fun waitingForUserKeepsTheActualConversationDotStatic() = runComposeUiTest {
-        mainClock.autoAdvance = false
-        setContent { AppTheme {
-            ConversationStatusDot(ConversationStatus.WaitingUser, LocalMederiColors.current, Modifier.testTag("waitingDot"))
-        } }
-        mainClock.advanceTimeByFrame()
-        val before = onNodeWithTag("waitingDot").captureToImage().toPixelMap()
-        mainClock.advanceTimeBy(WorkspaceMotionPolicy.TaskCycleMillis.toLong())
-        val after = onNodeWithTag("waitingDot").captureToImage().toPixelMap()
-        for (x in 0 until before.width) for (y in 0 until before.height) {
-            assertEquals(before[x, y], after[x, y], "Waiting-user dot must remain static")
-        }
-    }
 }

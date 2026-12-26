@@ -15,6 +15,7 @@ import xyz.mederi.domain.model.RequirementStatus
 import xyz.mederi.domain.model.RequirementSummary
 import xyz.mederi.domain.model.RequirementType
 import xyz.mederi.domain.model.SessionRole
+import xyz.mederi.requirement.PrdSectionValidator
 import xyz.mederi.store.RequirementStore
 import xyz.mederi.store.SessionStore
 import java.time.Instant
@@ -64,6 +65,7 @@ class RequirementManager(
         if (trimmedTitle.isEmpty()) {
             throw MederiStateException("需求标题不能为空")
         }
+        validatePrdSections(type, detail)
         val now = clock()
         val id = "req-" + UUID.randomUUID().toString().take(8)
         val requirement = Requirement(
@@ -111,6 +113,10 @@ class RequirementManager(
         }
         val existing = store.get(requirement.id)
             ?: throw NoSuchElementException("Requirement not found: ${requirement.id}")
+        // 只改 status/title（或 detail 未变）不触发 PRD 校验；BUG 卡在校验函数内豁免。
+        if (existing.detail != requirement.detail) {
+            validatePrdSections(requirement.type, requirement.detail)
+        }
         // 进入 DONE 的两条写路径（AI update / UI updateStatus）统一在此清空旧裁决：
         // 验收=用户裁决，改动后的 DONE 卡必须重新人工验收。
         val normalized = if (requirement.status == RequirementStatus.DONE) {
@@ -157,6 +163,9 @@ class RequirementManager(
             ?: throw NoSuchElementException("Requirement not found: $requirementId")
         if (existing.status == newStatus) {
             throw MederiStateException("无实际变更：拒绝无意义修订")
+        }
+        if (existing.status == RequirementStatus.VOIDED) {
+            throw MederiStateException("作废是终态，不可流转；需要重开请新建卡")
         }
         val now = clock()
         val clearedReview = if (newStatus == RequirementStatus.DONE) null else existing.review
@@ -338,7 +347,8 @@ class RequirementManager(
      */
     suspend fun formatOpenKanbanPrompt(projectId: String): String {
         val items = store.listByProject(projectId)
-        val open = items.filter { it.status != RequirementStatus.DONE }.sortedByDescending { it.updatedAt }
+        val open = items.filter { it.status !in setOf(RequirementStatus.DONE, RequirementStatus.VOIDED) }
+            .sortedByDescending { it.updatedAt }
         val doneCount = items.count { it.status == RequirementStatus.DONE }
         if (open.isEmpty() && doneCount == 0) {
             return ""
@@ -367,6 +377,20 @@ class RequirementManager(
                 timestamp = Instant.now().toString(),
             ),
         )
+    }
+
+    /**
+     * PRD 五章门禁：REQUIREMENT 卡在 detail 变化时五章必须齐备（BUG 卡豁免）。
+     * 缺章一次报全并指路 prd-writing；抛异常前无任何写入（create/update 入口均在落库前调用）。
+     */
+    private fun validatePrdSections(type: RequirementType, detail: String) {
+        if (type != RequirementType.REQUIREMENT) return
+        val missing = PrdSectionValidator.missingSections(detail)
+        if (missing.isNotEmpty()) {
+            throw MederiValidationException(
+                "PRD 章节不完整，缺少：${missing.joinToString("、")}。加载 prd-writing 技能后按规范补写。"
+            )
+        }
     }
 
     /**

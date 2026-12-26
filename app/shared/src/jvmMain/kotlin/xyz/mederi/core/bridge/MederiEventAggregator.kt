@@ -230,7 +230,10 @@ object MederiEventAggregator {
             workspaceInfo = hydratedWsInfo,
             activeWorkspaceOperation = hydratedWsInfo?.operation
         )
+        // 订阅晚于 SESSION_UPDATED(turnStarted) 时事件不重放：Running 会话首帧直接补等待标志，
+        // 避免 ArUI 扫光（isRunning && awaitingModelResponse）整轮缺失；首个输出到达后由 reducer 收起。
         return hydrateLastError(base, lastError()).withPendingInteractionStatus()
+            .let { if (it.conversation.status == ConversationStatus.Working) it.copy(awaitingModelResponse = true) else it }
     }
 
     /**

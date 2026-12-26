@@ -170,6 +170,7 @@ fun main() = application {
                                 if (kb != null) {
                                     xyz.emuci.diagram.mermaid.SingleMermaidWorker.attachBrowser(kb)
                                     xyz.emuci.inkcompose.MarkdownExporter.setBrowser(kb)
+                                    xyz.emuci.markdown.renderer.block.HtmlPrototypeWebViewRuntime.attachBrowser(kb)
                                 }
                             }
                         }

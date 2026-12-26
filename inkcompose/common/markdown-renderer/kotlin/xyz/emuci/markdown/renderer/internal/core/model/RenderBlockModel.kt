@@ -200,6 +200,14 @@ data class VerticalTextBlockModel(
     val widget: BlockWidgetModel,
 ) : InternalRenderBlockModel
 
+data class HtmlPrototypeBlockModel(
+    override val identity: RenderIdentity,
+    val html: String,
+    /** 原型文件引用（文件形态）：绝对路径或 file:// URL；null = 内联形态 */
+    val sourceFile: String? = null,
+    val widget: BlockWidgetModel,
+) : InternalRenderBlockModel
+
 data class ThematicBreakBlockModel(
     override val identity: RenderIdentity,
 ) : InternalRenderBlockModel

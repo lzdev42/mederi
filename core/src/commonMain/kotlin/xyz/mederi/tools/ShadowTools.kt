@@ -8,7 +8,7 @@ import xyz.mederi.api.exception.MederiWorkspaceException
 import xyz.mederi.shadow.ShadowRepoService
 
 /**
- * 影子仓库工具面：查询历史 / 差异 + 按提交恢复，接在 ToolFactory 的角色裁剪之后。
+ * 影子仓库工具面：查询历史 / 差异 + 按提交恢复 + 重置影子仓历史，接在 ToolFactory 的角色裁剪之后。
  *
  * projectId 与 directories 由 ToolFactory 从当前会话隐式注入，不向模型暴露；工具自身不接受
  * workDir 参数——所有 service 调用都落在注入的项目目录上。多目录时逐目录执行，输出按目录分段。
@@ -95,6 +95,28 @@ class ShadowTools(
             if (commit.isBlank()) return "Error: commit is required. Use shadow_log to find one."
             return forCommitOwner(commit) { dir -> service.restore(dir, commit, args.paths) }
         }
+    }
+
+    @Serializable
+    class ResetArgs
+
+    inner class ResetTool : SimpleTool<ResetArgs>(
+        argsType = typeToken<ResetArgs>(),
+        name = ToolName.SHADOW_RESET.value,
+        description = "WRITE OPERATION (shadow data only — never touches project files or the project's own .git). " +
+            "Delete the shadow repo history for the current project directory. " +
+            "Use when the history must be discarded (e.g. sensitive content was committed to the shadow repo). " +
+            "After reset, a fresh baseline is created automatically at the start of the next turn. " +
+            "Returns an honest not-initialized message when no shadow repo exists.",
+    ) {
+        override suspend fun execute(args: ResetArgs): String =
+            forEachDirectory { dir ->
+                if (service.reset(projectId, dir)) {
+                    "deleted shadow repo for $dir"
+                } else {
+                    "no shadow repo initialized for $dir"
+                }
+            }
     }
 
     private suspend fun forEachDirectory(block: suspend (String) -> String): String {

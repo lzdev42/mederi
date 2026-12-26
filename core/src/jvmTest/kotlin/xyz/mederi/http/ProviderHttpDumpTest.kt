@@ -27,14 +27,16 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
- * ST0：Provider HTTP 失败转储（>=400 落盘）验收测试。
+ * ST0：Provider HTTP 失败转储（仅终态失败落盘）验收测试。
  *
  * 行为契约（AC-1-dump）：
- * - >=400 响应触发 [MederiHttpClientFactory] 的 `ProviderFailureMetadata` 插件把
- *   状态码 / 请求体原文 / 响应体 / 白名单重试头写入配置根下 `debug/` 目录的
+ * - 确定性失败（如 400）响应触发 [MederiHttpClientFactory] 的 `ProviderFailureMetadata` 插件把
+ *   状态码 / 响应体 / 白名单重试头以多行 JSON 写入配置根下 `debug/` 目录的
  *   `provider-http-<timestamp>-<status>.json` 文件；
- * - 落盘内容含 status 与 requestBody（含 model/messages 字段）原文；敏感值（Authorization 头）
- *   不落盘；错误传播路径不变（仍抛 [ProviderHttpException]）；
+ * - 落盘键集合恰为 timestamp/status/url/responseBody/responseHeaders——不再抄 requestBody
+ *   （当轮 prompt 原文已在 DB message_history 中，重复抄写只会放大转储）；敏感值
+ *   （Authorization 头）不落盘；错误传播路径不变（仍抛 [ProviderHttpException]）；
+ * - 429/5xx 等被重试策略消化的中间失败不落盘，但日志与异常传播照常；
  * - 目录内最多保留最近 50 个转储（写盘时顺带清理最旧的）。
  *
  * 目录重定向：转储目录经 JVM 属性 `mederi.config.dir` 解析（providerHttpDumpDir），
@@ -47,6 +49,18 @@ class ProviderHttpDumpTest {
     private var previousLogDirectory: java.io.File? = null
     private lateinit var configRoot: File
 
+    /**
+     * 契约观测值落盘（按键合并，用例执行顺序无关）：主代理验收命令直接读取该文件
+     * 作为机器可比对的标量。失败路径不落盘（断言已抛错终止用例）。
+     */
+    private fun writeObservation(key: String, value: Boolean) {
+        val file = File("build/contract-observations-dump.json")
+        val existing = if (file.exists()) file.readText().trim()
+            .removePrefix("{").removeSuffix("}") else ""
+        val prefix = if (existing.isNotBlank()) "$existing," else ""
+        file.writeText("""{$prefix"$key":$value}""")
+    }
+
     @AfterTest
     fun tearDown() {
         previousConfigDir?.let { System.setProperty(configDirProperty, it) }
@@ -56,7 +70,7 @@ class ProviderHttpDumpTest {
     }
 
     @Test
-    fun failureResponseDumpsStatusUrlAndBodiesWithoutSensitiveData() = runBlocking {
+    fun deterministicFailureDumpsStatusUrlResponseBodyWithoutRequestBody() = runBlocking {
         redirectConfigRoot()
         withServer(handler = { exchange ->
             exchange.responseHeaders.set("Retry-After", "30")
@@ -82,12 +96,19 @@ class ProviderHttpDumpTest {
             assertEquals(1, dumpFiles.size, "expected exactly one dump file, got ${dumpFiles.map { it.name }}")
             val dumpText = dumpFiles.single().readText()
             val dump = Json.parseToJsonElement(dumpText).jsonObject
+            assertEquals(
+                setOf("timestamp", "status", "url", "responseBody", "responseHeaders"),
+                dump.keys,
+                "requestBody must not be copied into dumps",
+            )
+            assertTrue(dumpText.lines().size > 1, "dump JSON must be multi-line, got: $dumpText")
             assertEquals(400, dump["status"]?.jsonPrimitive?.int)
             assertEquals("$origin/v1/chat/completions", dump["url"]?.jsonPrimitive?.content)
-            assertEquals(requestBody, dump["requestBody"]?.jsonPrimitive?.content)
             assertEquals("bad request rejected", dump["responseBody"]?.jsonPrimitive?.content)
             assertEquals("30", dump.nested("responseHeaders", "retry-after"))
             assertTrue("never-leak" !in dumpText, "dump must not leak sensitive header values")
+            assertTrue("dump-model" !in dumpText, "requestBody must not be dumped")
+            writeObservation("dump_no_request_body", true)
         }
     }
 
@@ -95,7 +116,7 @@ class ProviderHttpDumpTest {
     fun dumpCountIsCappedAtFiftyMostRecentFiles() = runBlocking {
         redirectConfigRoot()
         withServer(handler = { exchange ->
-            exchange.respond("quota exhausted", 429)
+            exchange.respond("invalid request", 400)
         }) { client, _ ->
             try {
                 repeat(55) { i ->
@@ -111,6 +132,32 @@ class ProviderHttpDumpTest {
                 "dump directory must keep at most 50 files, got ${files.size}",
             )
         }
+    }
+
+    @Test
+    fun transientFailuresAreNotDumped() = runBlocking {
+        redirectConfigRoot()
+        listOf(429 to "rate limit exceeded", 503 to "service unavailable").forEach { (status, body) ->
+            withServer(handler = { exchange ->
+                exchange.responseHeaders.set("Retry-After", "30")
+                exchange.respond(body, status)
+            }) { client, _ ->
+                try {
+                    val error = assertFailsWith<Exception> {
+                        client.post<String, String>("v1/chat/completions", "request")
+                    }
+                    val causes = generateSequence(error as Throwable) { it.cause }.toList()
+                    assertNotNull(
+                        causes.filterIsInstance<ProviderHttpException>().firstOrNull(),
+                        "transient failure must still propagate as ProviderHttpException",
+                    )
+                } finally {
+                    client.close()
+                }
+                assertEquals(emptyList<File>(), dumpFiles(), "transient $status failure must not be dumped")
+            }
+        }
+        writeObservation("transient_not_dumped", true)
     }
 
     // --- helpers ---

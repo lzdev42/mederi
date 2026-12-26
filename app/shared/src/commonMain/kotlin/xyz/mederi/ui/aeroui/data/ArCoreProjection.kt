@@ -16,6 +16,7 @@ import xyz.mederi.core.contract.models.SubagentState
 import xyz.mederi.core.contract.models.ToolCallState
 import xyz.mederi.core.contract.models.ToolCallUi
 import xyz.mederi.currentTimeMillis
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import xyz.mederi.ui.aeroui.ArBgTaskItem
@@ -75,7 +76,9 @@ import kotlin.time.Instant
  *   保持数据类默认（不编造用量）；
  * - modelId / thinkingLevel / apiKeyId / draftText：core 会话绑定字段直传（输入框回填用）；
  * - projectName：调用方传入的所属项目名（跨项目展示用），默认 null（单工作区视图不携带）；
- *   updatedAtMillis：[Conversation.updatedAt] epoch 毫秒直传（跨项目排序 / 相对时间派生用）。
+ *   updatedAtMillis：[Conversation.updatedAt] epoch 毫秒直传（跨项目排序 / 相对时间派生用）；
+ * - hasUnread：真值派生 = 非运行中 且 最后已读时间早于会话最后更新时间（最新消息时间口径）。
+ *   运行中不依赖已读时间（有未产出结果的在途轮次，恒按活跃处理）；lastReadAt 缺省 0 = 从未读过。
  */
 internal fun Conversation.toArSessionItem(
     nowMillis: Long = currentTimeMillis(),
@@ -96,6 +99,9 @@ internal fun Conversation.toArSessionItem(
             ConversationStatus.Idle -> "空闲"
         },
         isRunning = status == ConversationStatus.Working,
+        // 未读接真：core sessions.last_read_at（DTO 默认 0 = 从未读过）与会话最后更新时间比较；
+        // 运行中会话恒不算未读（在途轮次由活跃态表达，不依赖已读位）。
+        hasUnread = status != ConversationStatus.Working && lastReadAt < updatedAt,
         tokenUsage = "0",
         maxTokens = "-",
         usedPercent = 0,
@@ -374,6 +380,7 @@ private fun projectAssistantMessage(
                             isUser = false,
                             authorName = message.modelName ?: "",
                             providerName = message.providerName.orEmpty(),
+                            activeSkills = message.activeSkills.orEmpty(),
                             content = block.text,
                             timestamp = TimeFormatter.formatShortTime(message.createdAt),
                             turnId = message.turnId,
@@ -392,6 +399,7 @@ private fun projectAssistantMessage(
                                 isUser = false,
                                 authorName = message.modelName ?: "",
                                 providerName = message.providerName.orEmpty(),
+                                activeSkills = message.activeSkills.orEmpty(),
                                 content = parsed.preamble,
                                 timestamp = TimeFormatter.formatShortTime(message.createdAt),
                                 turnId = message.turnId,
@@ -408,6 +416,7 @@ private fun projectAssistantMessage(
                             isUser = false,
                             authorName = message.modelName ?: "",
                             providerName = message.providerName.orEmpty(),
+                            activeSkills = message.activeSkills.orEmpty(),
                             content = "",
                             timestamp = TimeFormatter.formatShortTime(message.createdAt),
                             turnId = message.turnId,
@@ -435,6 +444,7 @@ private fun projectAssistantMessage(
                                 isUser = false,
                                 authorName = message.modelName ?: "",
                                 providerName = message.providerName.orEmpty(),
+                                activeSkills = message.activeSkills.orEmpty(),
                                 content = parsed.postscript,
                                 timestamp = TimeFormatter.formatShortTime(message.createdAt),
                                 turnId = message.turnId,
@@ -461,6 +471,7 @@ private fun projectAssistantMessage(
                         isUser = false,
                         authorName = message.modelName ?: "",
                         providerName = message.providerName.orEmpty(),
+                        activeSkills = message.activeSkills.orEmpty(),
                         content = block.text,
                         timestamp = TimeFormatter.formatShortTime(message.createdAt),
                         turnId = message.turnId,
@@ -479,6 +490,7 @@ private fun projectAssistantMessage(
                         isUser = false,
                         authorName = message.modelName ?: "",
                         providerName = message.providerName.orEmpty(),
+                        activeSkills = message.activeSkills.orEmpty(),
                         content = "",
                         timestamp = TimeFormatter.formatShortTime(message.createdAt),
                         turnId = message.turnId,
@@ -488,6 +500,9 @@ private fun projectAssistantMessage(
                         messageId = message.id,
                     ),
                 )
+                // 派发卡与老 UI SubagentCallsBlock 同源：只认已完成的 SPAWN 调用；
+                // 紧跟对应工具条目就地出卡（不做跨消息聚合）。
+                block.toArDispatchItem(message)?.let { add(it) }
             }
 
             is ChatBlock.Document -> {
@@ -498,6 +513,7 @@ private fun projectAssistantMessage(
                         isUser = false,
                         authorName = message.modelName ?: "",
                         providerName = message.providerName.orEmpty(),
+                        activeSkills = message.activeSkills.orEmpty(),
                         content = "",
                         timestamp = TimeFormatter.formatShortTime(message.createdAt),
                         turnId = message.turnId,
@@ -740,6 +756,52 @@ private fun ParsedEventMessage.toArSubagentEvent(): xyz.mederi.ui.aeroui.ArSubag
             ArSubagentEvent.Reported(job)
         }
     }
+}
+
+/** SPAWN 成功输出 JSON（agentId 之外还有 status/modelName，由 ignoreUnknownKeys 忽略）。 */
+@Serializable
+private data class SpawnDispatchOutput(val agentId: String = "")
+
+private val spawnDispatchJson = Json { ignoreUnknownKeys = true }
+private const val SUBAGENT_TOOL = "subagent"
+private val DISPATCH_ACTIONS = setOf("SPAWN", "SPAWN_RESEARCHER")
+
+/**
+ * 已完成且成功的 subagent SPAWN 工具调用 → 派发卡条目。
+ *
+ * 与老 UI `SubagentCallsBlock` 同口径：工具名 subagent、状态 Completed（Failed 不算）、
+ * input.action ∈ {SPAWN, SPAWN_RESEARCHER}，并从工具输出 JSON 解析出非空 agentId。
+ * core 不产出 DISPATCHED 型 event_message，这是 ArUI 派发卡唯一可靠数据源。
+ * 输出解析失败（含 "Error: ..." 纯文本）或 agentId 为空即不出卡，绝不伪造 id。
+ */
+private fun ChatBlock.ToolCall.toArDispatchItem(message: ChatMessage): ArMessageItem? {
+    if (name != SUBAGENT_TOOL) return null
+    val completed = state as? ToolCallState.Completed ?: return null
+    val action = completed.input["action"]?.takeIf { it in DISPATCH_ACTIONS } ?: return null
+    val agentId = runCatching {
+        spawnDispatchJson.decodeFromString<SpawnDispatchOutput>(completed.output).agentId
+    }.getOrNull()?.takeIf { it.isNotBlank() } ?: return null
+    val dispatchName = completed.input["task"]?.takeIf { it.isNotBlank() }
+        ?: completed.input["briefing"]?.lineSequence()?.firstOrNull { it.isNotBlank() }
+        ?: agentId
+    val role = completed.input["role"]?.takeIf { it.isNotBlank() }
+        ?: if (action == "SPAWN_RESEARCHER") "RESEARCHER" else "EXECUTOR"
+    return ArMessageItem(
+        id = "${message.id}_${id}_dispatch",
+        isUser = false,
+        authorName = message.modelName ?: "",
+        providerName = message.providerName.orEmpty(),
+        activeSkills = message.activeSkills.orEmpty(),
+        content = "",
+        timestamp = TimeFormatter.formatShortTime(message.createdAt),
+        turnId = message.turnId,
+        isFinalAnswer = if (message.isFinalAnswer == true && this === message.blocks.lastOrNull()) message.isFinalAnswer else null,
+        isStreaming = message.isStreaming,
+        messageId = message.id,
+        subagentEvent = ArSubagentEvent.Dispatched(
+            listOf(ArAgentDispatchItem(agentId, dispatchName, role)),
+        ),
+    )
 }
 
 // ─── 子代理面板投影 ───

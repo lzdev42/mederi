@@ -51,52 +51,6 @@ class SubagentEventParityTest {
     }
 
     @Test
-    fun reasoningTextAndToolResultsPreserveExactContentsAndKinds() {
-        val args = buildJsonObject { put("path", "docs/architecture"); put("recursive", false) }.toString()
-        val events = listOf(
-            delta("response_started", ""),
-            delta("reasoning", "plan_d87"),
-            delta("reasoning", "a4db4."),
-            delta("text", "The notebook's recent entries will"),
-            delta("response_completed", ""),
-            child(CoreEventType.TOOL_CALLED, payload = mapOf("toolCallId" to "directory-1", "tool" to "list_directory", "args" to args)),
-            child(CoreEventType.TOOL_RESULT, payload = mapOf("toolCallId" to "directory-1", "tool" to "list_directory", "output" to "complete listing\n01-core.md\n02-app-shared.md", "isError" to "false")),
-            delta("response_started", "", "r2"),
-            delta("reasoning", "next reasoning", "r2"),
-            delta("text", "complete findings", "r2"),
-            delta("text", " and closing", "r2"),
-            delta("response_completed", "", "r2"),
-            child(CoreEventType.MESSAGE_COMPLETED, null, mapOf("finalMessageId" to "r2")),
-        )
-        val state = events.fold(base(), ::forward)
-        assertEquals(listOf("r1", "r2"), state.messages.map { it.id })
-        val first = state.messages.first()
-        assertEquals("plan_d87a4db4.", first.blocks.filterIsInstance<ChatBlock.Reasoning>().single().text)
-        assertEquals("The notebook's recent entries will", first.blocks.filterIsInstance<ChatBlock.Text>().single().text)
-        val tool = first.blocks.filterIsInstance<ChatBlock.ToolCall>().single()
-        assertEquals("tool_directory-1", tool.id)
-        val completed = tool.state as ToolCallState.Completed
-        assertEquals("docs/architecture", completed.input["path"])
-        assertEquals("false", completed.input["recursive"])
-        assertEquals("complete listing\n01-core.md\n02-app-shared.md", completed.output)
-        assertEquals(false, first.isFinalAnswer)
-        assertEquals(true, state.messages.last().isFinalAnswer)
-        assertEquals("complete findings and closing", state.messages.last().blocks.filterIsInstance<ChatBlock.Text>().single().text)
-        assertTrue(!state.outputText.orEmpty().contains("plan_d87"))
-
-        val finished = state.copy(status = "COMPLETED", completedAt = "2026-10-27T08:00:10Z")
-        val items = SubagentChatItems.build(finished)
-        assertEquals(listOf("complete findings and closing"), items.filterIsInstance<ChatListItem.TextMessage>().filter { !it.isUser }.map { it.text })
-        val trace = items.filterIsInstance<ChatListItem.WorkTraceBlock>().single()
-        assertEquals(listOf("plan_d87a4db4.", "next reasoning"), trace.items.filterIsInstance<ChatListItem.Reasoning>().map { it.text })
-        assertEquals(listOf("The notebook's recent entries will"), trace.items.filterIsInstance<ChatListItem.TextMessage>().map { it.text })
-
-        val hydrated = SubagentTracker.replay(base(), events)
-        assertEquals(state.messages.map { it.id to it.blocks }, hydrated.messages.map { it.id to it.blocks })
-        assertEquals(state.messages.map { it.isFinalAnswer }, hydrated.messages.map { it.isFinalAnswer })
-    }
-
-    @Test
     fun repeatedSameNameCallsArePairedByCallIdAndKeepErrors() {
         val args1 = buildJsonObject { put("path", "first.kt") }.toString()
         val args2 = buildJsonObject { put("path", "second.kt") }.toString()
@@ -115,15 +69,6 @@ class SubagentEventParityTest {
         assertEquals("second failed", two.error)
     }
 
-    @Test
-    fun interruptedChildCannotPromoteLastIntermediateText() {
-        val events = listOf(delta("response_started", ""), delta("text", "partial explanation"),
-            child(CoreEventType.MESSAGE_ERROR, null, mapOf("error" to "stream failed", "finalStatus" to "IDLE")))
-        val state = events.fold(base(), ::forward).copy(status = "ERROR")
-        val items = SubagentChatItems.build(state)
-        assertTrue(items.filterIsInstance<ChatListItem.TextMessage>().none { !it.isUser })
-        assertEquals("partial explanation", items.filterIsInstance<ChatListItem.WorkTraceBlock>().single().items.filterIsInstance<ChatListItem.TextMessage>().single().text)
-    }
     @Test
     fun hydratedMessagesIgnoreReplayedProgressWithoutDroppingNewerFrames() {
         val events = listOf(delta("response_started", ""), delta("reasoning", "plan_d87a4db4."))

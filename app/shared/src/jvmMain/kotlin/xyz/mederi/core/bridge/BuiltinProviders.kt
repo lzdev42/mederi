@@ -47,7 +47,15 @@ data class BuiltinProviderDef(
     val models: List<BuiltinModelDef> = emptyList(),
     val responseSanitization: Boolean = false,
     val reasoningParameter: ReasoningParameter? = null,
-    val modelsDevKey: String? = null
+    val modelsDevKey: String? = null,
+    /**
+     * 「覆盖手动设置」开关出厂默认值（true = 创建供应商时即开覆盖）。
+     * 只给端点元数据可靠的预设开：端点自述完整模态/窗口/价格（商汤、OpenCode Go、OpenRouter），
+     * 或端点+models.dev 目录拼齐完整元数据（Google：端点给窗口/输出，目录给模态/价格/档位）。
+     * 端点不返回元数据的长尾预设（Hetzner/Agnes/nvidia）保持 false——目录对它们经常缺数据或标错，
+     * 不该默认压过用户手动设置。用户可随时在设置页关掉。
+     */
+    val metadataOverridesManual: Boolean = false
 ) {
     val effectiveReasoningParameter: ReasoningParameter
         get() = (reasoningParameter ?: ReasoningParameter.forType(type)).copy(useProtocolDefaults = false)
@@ -88,7 +96,9 @@ object BuiltinProviders {
             endpoints = listOf(EndpointDef("", "https://generativelanguage.googleapis.com/v1beta")),
             // 模型不内置：添加后由 fetchRemoteModels 从原生 models.list 拉取并保存（含上下文窗口等元数据）
             // 目录条目 api 字段缺失，必须显式指定 key
-            modelsDevKey = "google"
+            modelsDevKey = "google",
+            // 端点（models.list 给窗口/输出/thinking）+ models.dev 目录（模态/价格/档位）拼齐完整元数据
+            metadataOverridesManual = true
         ),
         BuiltinProviderDef(
             name = "Agnes",
@@ -116,34 +126,29 @@ object BuiltinProviders {
             modelsDevKey = "hetzner"
         ),
         BuiltinProviderDef(
-            name = "Empero",
-            type = ProviderType.OPENAI_CHAT,
-            endpoints = listOf(EndpointDef("", "https://free.empero.org/v1"))
-        ),
-        BuiltinProviderDef(
-            name = "OpenCode Zen",
-            type = ProviderType.OPENAI_CHAT,
-            endpoints = listOf(EndpointDef("", "https://opencode.ai/zen/v1")),
-            modelsDevKey = "opencode"
-        ),
-        BuiltinProviderDef(
             name = "OpenCode Go",
             type = ProviderType.OPENAI_CHAT,
             endpoints = listOf(EndpointDef("", "https://opencode.ai/zen/go/v1")),
-            modelsDevKey = "opencode-go"
+            modelsDevKey = "opencode-go",
+            // 端点自述完整：modalities.input / limit / capabilities.reasoning / cost
+            metadataOverridesManual = true
         ),
         BuiltinProviderDef(
             name = "OpenRouter",
             type = ProviderType.OPENAI_CHAT,
             endpoints = listOf(EndpointDef("", "https://openrouter.ai/api/v1")),
-            modelsDevKey = "openrouter"
+            modelsDevKey = "openrouter",
+            // 端点自述完整：architecture.input_modalities / top_provider / pricing
+            metadataOverridesManual = true
         ),
         BuiltinProviderDef(
             name = "商汤 SenseNova",
             type = ProviderType.OPENAI_RESPONSES,
             endpoints = listOf(EndpointDef("", "https://token.sensenova.cn/v1")),
             responseSanitization = true,
-            modelsDevKey = "sensenova"
+            modelsDevKey = "sensenova",
+            // 端点自述完整：input_modalities / context_length / max_output_length
+            metadataOverridesManual = true
         )
     )
 

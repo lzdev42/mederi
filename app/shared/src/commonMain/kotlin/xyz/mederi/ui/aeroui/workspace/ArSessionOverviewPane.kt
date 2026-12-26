@@ -105,6 +105,7 @@ import xyz.mederi.ui.aeroui.ArTodoItem
 import xyz.mederi.ui.aeroui.components.ArAccordionRow
 import xyz.mederi.ui.aeroui.components.ArAgentStatusIndicator
 import xyz.mederi.ui.aeroui.components.ArIconButton
+import xyz.mederi.ui.aeroui.components.ArOneLineDesc
 import xyz.mederi.ui.aeroui.components.ArSwitch
 import xyz.mederi.ui.aeroui.theme.ArDimens
 import xyz.mederi.ui.aeroui.theme.LocalArColors
@@ -159,6 +160,8 @@ fun ArSessionOverviewPane(
     onSetSkillEnabled: (String, Boolean) -> Unit = { _, _ -> },
     onInstallSkill: (String) -> Unit = {},
     onRefreshSkills: () -> Unit = {},
+    /** 减弱动效：运行中子代理状态点静态不呼吸；默认 false 兼容既有调用。 */
+    reducedMotion: Boolean = false,
 ) {
     val colors = LocalArColors.current
     var showInstallDialog by remember { mutableStateOf(false) }
@@ -389,7 +392,7 @@ fun ArSessionOverviewPane(
                                     .padding(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                ArAgentStatusIndicator(status = job.status, size = 8.dp)
+                                ArAgentStatusIndicator(status = job.status, size = 8.dp, reducedMotion = reducedMotion)
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
@@ -569,10 +572,10 @@ fun ArSessionOverviewPane(
                                         fontWeight = FontWeight.Medium,
                                         color = colors.textPrimary
                                     )
-                                    Text(
+                                    ArOneLineDesc(
                                         text = stringResource(Res.string.ar_overview_mcp_item_summary, mcp.toolsCount, mcp.summary),
                                         fontSize = 9.5.sp,
-                                        color = colors.textMuted
+                                        color = colors.textMuted,
                                     )
                                 }
                             }
@@ -626,7 +629,7 @@ fun ArSessionOverviewPane(
                                         fontSize = 11.sp,
                                         color = if (sk.enabled) colors.textPrimary else colors.textMuted,
                                     )
-                                    Text(text = sk.desc, fontSize = 9.5.sp, color = colors.textMuted)
+                                    ArOneLineDesc(text = sk.desc, fontSize = 9.5.sp, color = colors.textMuted)
                                 }
                                 if (sk.builtin) {
                                     Box(

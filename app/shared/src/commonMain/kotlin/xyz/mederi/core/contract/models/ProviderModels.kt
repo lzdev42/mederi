@@ -84,4 +84,6 @@ data class ProviderConfig(
     /** 重试随机退避上限秒数；null = 全局默认区间；0 = 无延迟立即重试；N≥1 = 随机 1~N 秒（服务端 Retry-After 优先） */
     val retryMaxDelaySeconds: Int? = null,
     val isChatGptOAuth: Boolean = false,
+    /** 用户显式开启覆盖存量模型元数据（刷新模型时按 端点 > 目录 > 本地 覆盖 FETCHED 存量） */
+    val metadataOverridesManual: Boolean = false,
 )

@@ -206,6 +206,8 @@ class TurnExecutor(
     private val projectsDir: java.io.File? = null,
     /** artifact 物化器（持久化模式由 Mederi.create 注入；纯内存/测试为 null，保持原行为）。 */
     private val artifactMaterializer: ArtifactMaterializer? = null,
+    /** 影子仓库服务（生产装配单例注入；null = 不建仓/不提交，子代理保持 null 由父 turn 统一提交）。 */
+    private val shadowRepoService: xyz.mederi.shadow.ShadowRepoService? = null,
 ) {
 
     /**
@@ -214,6 +216,9 @@ class TurnExecutor(
      * 内部消息轮构造 SendMessageRequest 时用 [ApiKeyResolver.currentKeyId] 填当前选定 key。
      */
     private val apiKeyResolver = ApiKeyResolver(providerManager)
+
+    /** 文档中心 Store：与计划共用 projects 数据根，懒创建 docs/<projectId> 子目录。 */
+    private val projectDocStore = projectsDir?.let { xyz.mederi.doccenter.ProjectDocStore(it) }
 
     private val subagentRunner = SubagentRunnerImpl(
         sandboxManager = sandboxManager,
@@ -916,7 +921,8 @@ class TurnExecutor(
                         planApprovalRequester = planApprovalRequester,
                         subagentRole = subagentRole,
                         apiKeyId = activeApiKeyId,
-                        verifiedWorkspaceRootProvider = verifiedWorkspaceRootProvider
+                        verifiedWorkspaceRootProvider = verifiedWorkspaceRootProvider,
+                        activeSkillNames = activeSkillNames,
                     )
                     if (outcome == null) break
                     val shouldContinue = inputLock.withLock {
@@ -1693,7 +1699,9 @@ class TurnExecutor(
         notebook: xyz.mederi.plan.Notebook,
         planApprovalRequester: xyz.mederi.plan.PlanApprovalRequester,
         subagentRole: SubagentRole? = null,
-        apiKeyId: String? = null
+        apiKeyId: String? = null,
+        /** 本轮注入系统提示词的已激活 skill 名单（enabled 过滤后），随落库快照一起写入 assistant 消息。 */
+        activeSkillNames: List<String> = emptyList(),
     ): TurnOutcome? {
         val newContextWindowFlag = AtomicBoolean(false)
         val turnId = activeTurnIds[sessionId] ?: "turn_${UUID.randomUUID()}"
@@ -1759,7 +1767,9 @@ class TurnExecutor(
         val diagnostics = requestDiagnostics(session, provider, model, reasoningLevel).copy(
             agentMode = agentMode.name,
             turnId = turnId,
-            workStartedAt = workClocks[sessionId]?.startedAt
+            workStartedAt = workClocks[sessionId]?.startedAt,
+            // 快照与系统提示词同源：直接用本轮 enabled 过滤后的注入名单，不读 session.activeSkills 全量。
+            activeSkills = activeSkillNames,
         )
         val toolTimings = TurnToolTimings()
         // 发送链路与实际一致：图片按当前模型能力剔除（与压缩/预检估算一致）
@@ -1835,6 +1845,14 @@ class TurnExecutor(
             // 自定义工具：每轮 turn 从全局注册表收集新实例（UI 层启动装配阶段 register 工厂闭包）
             val customTools = CustomToolRegistry.buildAll()
 
+            // 用户拍板：turn 开始建影子仓基线；失败只记日志，绝不阻断 turn 主流程。
+            val shadowProjectId = session.projectId
+            val shadowService = shadowRepoService
+            if (shadowService != null && shadowProjectId != null && directories.isNotEmpty()) {
+                runCatching { shadowService.ensureRepo(shadowProjectId, directories.first()) }
+                    .onFailure { DebugLog.error("TurnExec", "shadow ensureRepo failed: ${it.message}", it) }
+            }
+
             val toolRegistry = ToolFactory.build(
                 executionPermissions = executionPermissions,
                 toolNames = ToolFactory.ALL_TOOL_NAMES,
@@ -1871,7 +1889,9 @@ class TurnExecutor(
                 skills = skills,
                 backgroundTaskManager = backgroundTaskManager,
                 leaseManager = leaseManager,
-                requirementManager = requirementManager
+                requirementManager = requirementManager,
+                projectDocStore = projectDocStore,
+                browserOpenDisplaySessionId = approvalConversationId ?: sessionId
             )
 
             val incrementalPersister = TurnIncrementalPersister(sessionId, historyStore, ledgerDiagnostics, eventBus, toolTimings,
@@ -1921,6 +1941,13 @@ class TurnExecutor(
             // 计算本轮 diff 追踪与变更摘要（严格针对本轮 Turn）
             diffTracker.captureSnapshot()
             DebugLog.event("TurnExec", "diffTracker snapshot captured")
+            // 用户拍板：按 turn 边界提交——只有正常完成的 turn 才提交；异常/取消不提交，改动留到下次成功 turn。
+            if (shadowService != null && shadowProjectId != null && directories.isNotEmpty()) {
+                runCatching {
+                    val hash = shadowService.commitTurn(sessionId, subagentRole?.name, directories.first())
+                    if (hash != null) DebugLog.event("TurnExec", "shadow commit: $hash")
+                }.onFailure { DebugLog.error("TurnExec", "shadow commitTurn failed: ${it.message}", it) }
+            }
             val lastMsgId = incrementalPersister.lastAssistantMessageId.get()
                 ?: historyStore.load(sessionId).lastOrNull { it.role == MessageRole.ASSISTANT }?.id
             val turnDiff = diffTracker.buildDiff(lastMsgId, Instant.now().toString())
@@ -2149,8 +2176,15 @@ class TurnExecutor(
                     continue
                 }
                 if (item.started != null) {
+                    // 响应边界事件带上发出请求的供应商/模型显示名：UI 流式占位消息据此在
+                    // response_started 当帧即显示名字，无需等 MESSAGE_COMPLETED 回查落库。
                     emitBatched(EventType.MESSAGE_DELTA, item.messageId,
-                        mapOf("type" to if (item.started) "response_started" else "response_completed", "turnId" to turnId))
+                        mapOf(
+                            "type" to if (item.started) "response_started" else "response_completed",
+                            "turnId" to turnId,
+                            "providerName" to providerName,
+                            "modelName" to modelName,
+                        ))
                     continue
                 }
                 val frame = item.frame ?: continue

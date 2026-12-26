@@ -39,7 +39,7 @@ class KanbanToolsTest {
 
     @Test
     fun `list_returnsSummariesWithoutDetail`() = runBlocking {
-        add(title = "Feature A", summary = "One-line summary", detail = "Deep specification body that must not leak")
+        add(title = "Feature A", summary = "One-line summary")
         val out = call(KanbanTools.KanbanToolArgs(operation = "list"))
         assertTrue("list output should contain the title, got: $out", out.contains("Feature A"))
         assertTrue("list output should contain the status key, got: $out", out.contains("\"status\""))
@@ -83,7 +83,7 @@ class KanbanToolsTest {
         val getOut = call(KanbanTools.KanbanToolArgs(operation = "get", requirementId = created))
         val detail = Json.decodeFromString<DetailDto>(getOut)
         assertEquals(RequirementStatus.IN_PROGRESS, detail.requirement.status)
-        assertEquals("update must keep the full detail content", "Deep specification body that must not leak", detail.requirement.detail)
+        assertEquals("update must keep the full detail content", validPrdDetail(), detail.requirement.detail)
         val last = detail.revisions.last()
         assertEquals(note, last.revisionNote)
         assertTrue("changedFields must contain status, got: ${last.changedFields}", last.changedFields.contains("status"))
@@ -103,9 +103,9 @@ class KanbanToolsTest {
         // 空看板：空串
         assertEquals("", manager.formatOpenKanbanPrompt("proj-none"))
         // 非空：一个进行中（带摘要）+ 一个 BUG 进行中 + 一个 DONE
-        val a = manager.create("proj-1", RequirementType.REQUIREMENT, "登录改造", "登录改造摘要", "detail a", RequirementStatus.IN_PROGRESS, "")
+        val a = manager.create("proj-1", RequirementType.REQUIREMENT, "登录改造", "登录改造摘要", validPrdDetail(), RequirementStatus.IN_PROGRESS, "")
         manager.create("proj-1", RequirementType.BUG, "崩溃修复", "", "detail b", RequirementStatus.IN_PROGRESS, "")
-        manager.create("proj-1", RequirementType.REQUIREMENT, "已完成条目", "done", "detail c", RequirementStatus.DONE, "")
+        manager.create("proj-1", RequirementType.REQUIREMENT, "已完成条目", "done", validPrdDetail(), RequirementStatus.DONE, "")
 
         val prompt = manager.formatOpenKanbanPrompt("proj-1")
         assertTrue(
@@ -115,7 +115,7 @@ class KanbanToolsTest {
         assertTrue("BUG label line missing, got: $prompt", prompt.contains("- [缺陷]"))
         assertTrue("DONE footer missing, got: $prompt", prompt.contains("另有 1 个已完成条目"))
         // detail 永不进入提示词
-        assertFalse("detail content must never enter the prompt", prompt.contains("detail a"))
+        assertFalse("detail content must never enter the prompt", prompt.contains("问题定义"))
     }
 
     // ==================== 装配 ====================
@@ -132,7 +132,7 @@ class KanbanToolsTest {
     private suspend fun add(
         title: String,
         summary: String = "One-line summary",
-        detail: String = "Deep specification body that must not leak",
+        detail: String = validPrdDetail(),
     ): String {
         val out = runBlocking {
             tools.KanbanTool().execute(
@@ -143,6 +143,20 @@ class KanbanToolsTest {
         }
         return Json.parseToJsonElement(out).jsonObject["id"]!!.jsonPrimitive.content
     }
+
+    /** 合规五章 detail（2026-12 PRD 门禁后 REQUIREMENT 卡 create 必须五章齐全）。 */
+    private fun validPrdDetail() = """
+        # 问题定义
+        夹具
+        # 范围边界
+        夹具
+        # 需求与场景
+        夹具
+        # 规则模型
+        夹具
+        # 验收标准
+        夹具
+    """.trimIndent()
 }
 
 /** 内存 RequirementStore fake（listByProject / listDone 保持 updated_at 降序契约）。 */

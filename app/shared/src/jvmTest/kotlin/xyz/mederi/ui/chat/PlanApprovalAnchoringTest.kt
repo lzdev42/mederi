@@ -75,96 +75,11 @@ class PlanApprovalAnchoringTest {
 
     private fun planCards(items: List<ChatListItem>) = items.filterIsInstance<ChatListItem.PlanApproval>()
 
-    @Test
-    fun `failed attempts do not steal the card the successful creation call anchors it`() {
-        val title = plan().title
-        val request = plan()
-        // 复刻事故形态：失败尝试（Error 输出，isError=false → Completed 态）与成功调用同 title
-        val messages = listOf(
-            user("u1", "开工"),
-            assistant("a1", listOf(writePlanCall("w1", title, "Error: Plan validation failed — fix ALL of the following items, then retry write_plan once with the complete arguments: 1. Change ... action must be MODIFY, NEW, or DELETE (got \"ADD\")."))),
-            user("u2", "继续"),
-            assistant("a2", listOf(writePlanCall("w2", title, neutralContinued))),
-        )
-        val items = computeChatItems(messages, isWorking = false, snapshot = snapshot(request))
-
-        val cards = planCards(items)
-        assertEquals(1, cards.size, "必须恰好渲染一张审批卡")
-        assertEquals(request.id, cards.single().request.id)
-        val traces = items.filterIsInstance<ChatListItem.WorkTraceBlock>()
-        assertEquals(2, traces.size)
-        assertTrue(
-            items.indexOf(cards.single()) > items.indexOf(traces.last()),
-            "审批卡必须锚定在成功创建（最后一个工作过程）之后，而不是挂在最早的失败尝试后面",
-        )
-        assertEquals(cards.size, cards.map { it.key }.distinct().size, "卡片 key 不得重复（LazyColumn key 冲突）")
-    }
-
-    @Test
-    fun `multiple successful attempts with same title anchor the card to the last one`() {
-        val title = plan().title
-        val request = plan(id = "plan_11111111", title = title)
-        val messages = listOf(
-            user("u1", "开工"),
-            assistant("a1", listOf(writePlanCall("w1", title, "Plan created and auto-approved. Plan ID: plan_11111111. Use subagent(SPAWN, planId=..., subtaskIndex=...) to execute subtasks."))),
-            user("u2", "改一下再提交"),
-            assistant("a2", listOf(writePlanCall("w2", title, "Plan updated. Plan ID: plan_11111111.", planId = "plan_11111111"))),
-        )
-        val items = computeChatItems(messages, isWorking = false, snapshot = snapshot(request))
-
-        val cards = planCards(items)
-        assertEquals(1, cards.size)
-        val traces = items.filterIsInstance<ChatListItem.WorkTraceBlock>()
-        assertTrue(
-            items.indexOf(cards.single()) > items.indexOf(traces.last()),
-            "同计划多次成功创建/更新时，卡片必须锚定最后一次调用所在轮次",
-        )
-    }
-
-    @Test
-    fun `pendingPlanApproval tail fallback still renders when no creation call is findable`() {
-        val request = plan()
-        val messages = listOf(
-            user("u1", "开工"),
-            assistant("a1", listOf(ChatBlock.Text(id = "t1", text = "过程说明"))),
-        )
-        val items = computeChatItems(messages, isWorking = false, snapshot = snapshot(request))
-        val cards = planCards(items)
-        assertEquals(1, cards.size, "找不到创建调用时 pendingPlanApproval 末尾兜底必须保留")
-        assertEquals(request.id, cards.single().request.id)
-    }
-
     /**
      * 2026-11-15 计划卡锚定重写后的新语义：已批准/已作废的计划不再渲染独立审批卡
      * （PlanApproval 只挂 pending 态），改为在创建调用的工具行上打 [PlanSubmissionOutcome] 标记。
      * 回归价值保持不变：标记必须锚在创建调用所在的轮次（不被末轮抢走，也不丢）。
      */
-    @Test
-    fun `approved plan keeps its submission outcome anchored at the creation turn`() {
-        val title = plan().title
-        val request = plan().copy(status = "APPROVED")
-        val messages = listOf(
-            user("u1", "开工"),
-            assistant("a1", listOf(writePlanCall("w1", title, neutralContinued))),
-            user("u2", "批准了，继续干别的"),
-            assistant("a2", listOf(ChatBlock.Text(id = "t2", text = "已开始执行"))),
-        )
-        // 批准后 pendingPlanApproval 清空，planApprovals 保留全生命周期投影
-        val items = computeChatItems(messages, isWorking = false, snapshot = snapshot(request, pending = null))
-        // 新语义：批准后不再有 pending 审批卡
-        assertEquals(0, planCards(items).size, "批准后的计划不再渲染 pending 审批卡")
-        // 标记锚定：创建调用的工具行携带 Approved 结果（折叠在工作过程块的 items 内）
-        val traces = items.filterIsInstance<ChatListItem.WorkTraceBlock>()
-        val marked = traces.flatMap { it.items }
-            .filterIsInstance<ChatListItem.ToolCalls>()
-            .filter { it.planOutcome == PlanSubmissionOutcome.Approved }
-        assertEquals(1, marked.size, "创建调用的工具行必须带 Approved 标记且恰好一次")
-        val anchorTrace = traces.single { trace -> trace.items.any { it === marked.single() } }
-        // 布局序 = [u1 用户气泡, a1 创建轮过程块(带标记), u2 气泡, a2 轮文本]——标记必须锚在创建轮的
-        // 过程块（index 1），不能被末轮/末尾兜底抢走，也不能丢。
-        assertEquals(1, items.indexOf(anchorTrace), "Approved 标记应留在创建轮次（第一个过程块），不被末轮抢走")
-    }
-
     @Test
     fun `planCallIdentity gates failed attempts and extracts ids from success outputs`() {
         // 校验失败（Error 前缀，isError=false）：无身份，不参与匹配

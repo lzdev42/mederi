@@ -44,7 +44,7 @@ class ArBoardColumnContractTest {
 
     @Test
     fun ST3_COLUMN_MAPPING() {
-        // 契约钉死的观测顺序：BACKLOG, BLOCKED, FAILED, NONE, IN_PROGRESS, IN_REVIEW, DONE
+        // 契约钉死的观测顺序：BACKLOG, BLOCKED, FAILED, NONE, IN_PROGRESS, IN_REVIEW, DONE, VOIDED
         val observed = listOf(
             ArRequirementStatus.BACKLOG,
             ArRequirementStatus.BLOCKED,
@@ -53,11 +53,12 @@ class ArBoardColumnContractTest {
             ArRequirementStatus.IN_PROGRESS,
             ArRequirementStatus.IN_REVIEW,
             ArRequirementStatus.DONE,
+            ArRequirementStatus.VOIDED,
         ).joinToString("|") { "${it.name}:${columnOf(it).label}列" }
 
         assertEquals(
             "BACKLOG:待处理列|BLOCKED:待处理列|FAILED:待处理列|NONE:待处理列|" +
-                "IN_PROGRESS:处理中列|IN_REVIEW:处理中列|DONE:已完成列",
+                "IN_PROGRESS:处理中列|IN_REVIEW:处理中列|DONE:已完成列|VOIDED:已完成列",
             observed,
         )
         record("ST3_COLUMN_MAPPING", observed)

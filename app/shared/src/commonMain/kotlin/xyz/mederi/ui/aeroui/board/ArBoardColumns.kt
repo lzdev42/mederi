@@ -15,7 +15,8 @@ enum class ArBoardColumn(val label: String) {
  * 状态 → 看板列的唯一映射（UI 与契约测试共用这一处真理源）。
  *
  * NONE/BACKLOG/BLOCKED/FAILED 都归待处理；IN_REVIEW 归处理中（人工验收驳回会把卡投影回
- * BACKLOG，没有单独的 REJECTED 状态）；已完成列只放 DONE。
+ * BACKLOG，没有单独的 REJECTED 状态）；已完成列放 DONE 与 VOIDED——两者同为生命周期终态、
+ * 结局不同（完成 vs 作废），都停在已完成列。
  */
 fun columnOf(status: ArRequirementStatus): ArBoardColumn = when (status) {
     ArRequirementStatus.NONE,
@@ -26,5 +27,7 @@ fun columnOf(status: ArRequirementStatus): ArBoardColumn = when (status) {
     ArRequirementStatus.IN_PROGRESS,
     ArRequirementStatus.IN_REVIEW,
         -> ArBoardColumn.DOING
-    ArRequirementStatus.DONE -> ArBoardColumn.DONE
+    ArRequirementStatus.DONE,
+    ArRequirementStatus.VOIDED,
+        -> ArBoardColumn.DONE
 }

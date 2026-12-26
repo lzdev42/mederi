@@ -34,17 +34,34 @@ import xyz.mederi.ui.components.hasSpecificRole
 internal fun ArSubagentDispatchCard(
     agents: List<ArAgentDispatchItem>,
     modifier: Modifier = Modifier,
+    /** 当前仍处于运行中的子代理 id 集（会话 `agentJobs` 派生）；命中卡内任一条目时轮廓转光。 */
+    runningAgentIds: Set<String> = emptySet(),
+    reducedMotion: Boolean = false,
     onOpenAgent: (String) -> Unit = {},
 ) {
     if (agents.isEmpty()) return
     val colors = LocalArColors.current
+    val shape = RoundedCornerShape(ArDimens.RadiusLg)
+    val anyRunning = agents.any { it.id in runningAgentIds }
     val title = if (agents.size == 1) {
         stringResource(Res.string.subagent_strip_dispatched_one)
     } else {
         stringResource(Res.string.subagent_strip_dispatched_many, agents.size)
     }
 
-    ArSurface(modifier.fillMaxWidth(), color = colors.bgSurface) {
+    ArSurface(
+        modifier
+            .fillMaxWidth()
+            .arBorderBeam(
+                enabled = anyRunning,
+                shape = shape,
+                primaryColor = colors.accent,
+                secondaryColor = colors.accentStrong,
+                reducedMotion = reducedMotion,
+            ),
+        shape = shape,
+        color = colors.bgSurface,
+    ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(ArDimens.SpacingMd),
             verticalArrangement = Arrangement.spacedBy(ArDimens.SpacingSm),

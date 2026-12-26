@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -16,9 +17,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.drop
 import mederi.app.shared.generated.resources.Res
 import mederi.app.shared.generated.resources.arui_timeline_tool_count
 import mederi.app.shared.generated.resources.worktrace_summary_title
@@ -29,6 +33,61 @@ import xyz.mederi.ui.aeroui.ArTimelineItem
 import xyz.mederi.ui.aeroui.interaction.ArConversationInteraction
 import xyz.mederi.ui.aeroui.interaction.ArInteractionUiState
 import xyz.mederi.ui.aeroui.mvi.ArWorkspaceIntent
+import xyz.mederi.ui.aeroui.theme.ArDimens
+
+/**
+ * 贴底判定（reverseLayout：firstVisibleItemIndex 0 = 视觉底部）。
+ * 内容不足一屏时 canScrollBackward == false，恒视为贴底。
+ */
+private fun LazyListState.isAtBottom(tolerancePx: Int): Boolean =
+    !canScrollBackward || (firstVisibleItemIndex == 0 && firstVisibleItemScrollOffset <= tolerancePx)
+
+/**
+ * 对话流滚动跟随状态机（贴底自动跟随 + 上滑停跟随 + 滚回底部恢复 + 发送恢复）。
+ *
+ * 依赖的两个可观察语义（CMP 1.13.0 实证）：
+ * - [LazyListState.isScrollInProgress]：任何滚动路径（触摸拖拽/鼠标滚轮/触控板/惯性 fling/语义滚动）
+ *   都会置位该快照状态，桌面滚轮走 NonTouchScrollingLogic.userScroll 同样置位——因此无需按输入
+ *   类型分支，也不依赖 interactionSource（桌面鼠标拖拽被 CanDragCalculation 拦截、滚轮不发射
+ *   DragInteraction，靠它侦测用户意图在桌面不可靠）。
+ * - reverseLayout 布局层「贴底时新内容从底边向上长」只是隐式行为，条目 key 消失（时间线重分组、
+ *   流式块替换）时 LazyList 会重锚到邻近条目导致视口漂移——本状态机对「跟随中 + 无滚动进行
+ *   却不贴底」的情况用 scrollToItem(0) 显式拉回，作为确定性的兜底。
+ * - 切会话/换列表实例时 [LazyListState] 重建，跟随状态随之重置为 true（初始即贴底）。
+ */
+@Composable
+private fun rememberArFollowTheBottom(listState: LazyListState, timeline: List<ArTimelineItem>): Boolean {
+    var autoFollow by remember(listState) { mutableStateOf(true) }
+    // 用户滚动结束（isScrollInProgress true→false）按是否贴底更新跟随；滚动结束但未贴底 = 用户上滑，停跟随
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }
+            .drop(1) // 跳过初值（false）
+            .collect { scrolling ->
+                if (!scrolling && !listState.isAtBottom(ArDimens.BottomFollowTolerancePx)) {
+                    autoFollow = false
+                }
+            }
+    }
+    // 滚回底部即恢复跟随（含惯性 fling 到底；snapshotFlow 只在值变化时发射，跳变拉回不会在此抖动）
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isAtBottom(ArDimens.BottomFollowTolerancePx) }
+            .collect { atBottom ->
+                if (atBottom) autoFollow = true
+            }
+    }
+    // 用户发送新消息（时间线出现新的用户消息）→ 恢复跟随，让用户看到自己的消息与后续回复；
+    // 从尾部扫最近一条用户消息（AI 回复可能已紧随其后追加，只看末条会漏判）
+    var lastUserMessageId by remember(listState) { mutableStateOf<String?>(null) }
+    LaunchedEffect(timeline) {
+        val lastUser = timeline.lastOrNull { it is ArTimelineItem.Message && it.message.isUser }
+            as? ArTimelineItem.Message
+        if (lastUser != null && lastUser.message.id != lastUserMessageId) {
+            lastUserMessageId = lastUser.message.id
+            autoFollow = true
+        }
+    }
+    return autoFollow
+}
 
 /**
  * 会话流尾「工作中」指示展示判定（纯函数，可单测）：
@@ -79,8 +138,28 @@ fun ArMessageStreamList(
     isCompacting: Boolean = false,
     reducedMotion: Boolean = false,
     isTimelineLoaded: Boolean = true,
+    /** 当前会话仍处于运行中的子代理 id 集；派发卡据此决定是否显示轮廓转光。 */
+    runningAgentIds: Set<String> = emptySet(),
 ) {
     val showWorking = isCompacting || shouldShowArWorkingIndicator(timeline, isWorking)
+    val autoFollow = rememberArFollowTheBottom(listState, timeline)
+    // 跟随兜底：跟随中、无滚动进行、内容却把视口拽离底部（时间线重分组/流式块替换导致 key 消失重锚）
+    // → 无动画拉回底部。scrollToItem 不置位 isScrollInProgress，不会与用户滚动判定打架；
+    // key 用 timeline 引用（每次流式更新都是新引用），覆盖 size 不变但 key 更替的重分组漂移。
+    // 拉回前等一帧再复核：用户滚动刚结束的瞬间「滚动已停 + 尚未贴底 + autoFollow 仍为 true」的竞态窗口内，
+    // 先让滚动结束收集器把 autoFollow 置 false，避免把正在上翻的用户拽回底部。
+    LaunchedEffect(listState, autoFollow, timeline) {
+        if (autoFollow && !listState.isScrollInProgress && timeline.isNotEmpty() &&
+            !listState.isAtBottom(ArDimens.BottomFollowTolerancePx)
+        ) {
+            withFrameNanos { }
+            if (autoFollow && !listState.isScrollInProgress &&
+                !listState.isAtBottom(ArDimens.BottomFollowTolerancePx)
+            ) {
+                listState.scrollToItem(0)
+            }
+        }
+    }
     // 骨架可见性：数据到达前保持盖住（切会话自动重置）；反向布局下数据到达即天然贴底，直接撤
     var skeletonVisible by remember(sessionId) { mutableStateOf(!isTimelineLoaded) }
     if (isTimelineLoaded) skeletonVisible = false
@@ -106,7 +185,10 @@ fun ArMessageStreamList(
                 timeline.asReversed(),
                 key = { "${sessionId.orEmpty()}:${it.key}" },
             ) { reversedItem ->
-                ArTimelineRow(reversedItem, interactions, onInteraction, showTurnDiff, rollbackTargetId, onBeginRollback)
+                ArTimelineRow(
+                    reversedItem, interactions, onInteraction, showTurnDiff, rollbackTargetId, onBeginRollback,
+                    runningAgentIds, reducedMotion,
+                )
             }
         }
         if (skeletonVisible) {
@@ -123,10 +205,15 @@ private fun ArTimelineRow(
     showTurnDiff: Boolean,
     rollbackTargetId: String?,
     onBeginRollback: ((String) -> Unit)?,
+    runningAgentIds: Set<String>,
+    reducedMotion: Boolean,
 ) {
     when (item) {
         is ArTimelineItem.Message ->
-            ArMessageRow(item.message, interactions, onInteraction, showTurnDiff, rollbackTargetId, onBeginRollback)
+            ArMessageRow(
+                item.message, interactions, onInteraction, showTurnDiff, rollbackTargetId, onBeginRollback,
+                runningAgentIds, reducedMotion,
+            )
         is ArTimelineItem.Tools -> {
             var expanded by rememberSaveable { mutableStateOf(false) }
             ArAccordionRow(
@@ -139,7 +226,12 @@ private fun ArTimelineRow(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     item.messages.forEach { msg ->
-                        key(msg.id) { ArMessageRow(msg, interactions, onInteraction, showTurnDiff) }
+                        key(msg.id) {
+                            ArMessageRow(
+                                msg, interactions, onInteraction, showTurnDiff,
+                                runningAgentIds = runningAgentIds, reducedMotion = reducedMotion,
+                            )
+                        }
                     }
                 }
             }
@@ -157,7 +249,10 @@ private fun ArTimelineRow(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     item.items.forEach { child ->
                         key(child.key) {
-                            ArTimelineRow(child, interactions, onInteraction, showTurnDiff, rollbackTargetId, onBeginRollback)
+                            ArTimelineRow(
+                                child, interactions, onInteraction, showTurnDiff, rollbackTargetId, onBeginRollback,
+                                runningAgentIds, reducedMotion,
+                            )
                         }
                     }
                 }
@@ -180,6 +275,8 @@ private fun ArMessageRow(
     showTurnDiff: Boolean,
     rollbackTargetId: String? = null,
     onBeginRollback: ((String) -> Unit)? = null,
+    runningAgentIds: Set<String> = emptySet(),
+    reducedMotion: Boolean = false,
 ) {
     val toolCall = msg.toolCall
     val artifact = msg.artifact
@@ -206,7 +303,12 @@ private fun ArMessageRow(
             onDecision = { onInteraction(ArWorkspaceIntent.DecideExecution(card.key, it)) },
         )
         null -> when (val event = msg.subagentEvent) {
-            is ArSubagentEvent.Dispatched -> ArSubagentDispatchCard(event.agents, onOpenAgent = { onInteraction(ArWorkspaceIntent.OpenSubagentPanel(it)) })
+            is ArSubagentEvent.Dispatched -> ArSubagentDispatchCard(
+                agents = event.agents,
+                runningAgentIds = runningAgentIds,
+                reducedMotion = reducedMotion,
+                onOpenAgent = { onInteraction(ArWorkspaceIntent.OpenSubagentPanel(it)) },
+            )
             is ArSubagentEvent.Reported -> ArSubagentReportCard(event.agent, onOpenAgent = { onInteraction(ArWorkspaceIntent.OpenSubagentPanel(event.agent.id)) })
             null -> when {
                 msg.isUser -> ArUserBubble(

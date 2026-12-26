@@ -48,7 +48,11 @@ class ToolDescriptionsContractTest {
             if (needle.isEmpty()) 0 else text.windowed(needle.length).count { it == needle }
     }
 
-    /** 描述与装配无关；用最小依赖实例化工具，只读 descriptor.description，不执行任何工具。 */
+    /**
+     * 描述与装配无关；用最小依赖实例化工具，只读 descriptor.description，不执行任何工具。
+     * 2026-12-18 用户拍板「工具描述 = API 文档：只写干什么/参数/返回/限制，不教用法」后，
+     * TD2/TD5 锚反转：时机句与判断级方法论必须不在工具描述里（归系统提示词）。
+     */
     private fun descriptions(): Descriptions {
         val root = Files.createTempDirectory("td-desc").toFile()
         val eventBus = MutableSharedFlow<MederiEvent>(extraBufferCapacity = 16)
@@ -85,17 +89,19 @@ class ToolDescriptionsContractTest {
 
     @Test
     fun td2KanbanTimingLiteral() {
+        // 反转锚（2026-12-18）：kanban 时机句属系统提示词方法论，不得出现在工具描述里。
         val literal = "Before discussing a new requirement, call list"
         val contained = descriptions().kanban.contains(literal)
-        assertTrue(contained, "kanban_tool description must contain the timing sentence verbatim")
+        assertEquals(false, contained, "kanban_tool description must NOT contain the timing sentence (it is prompt-level discipline)")
         record("TD2_kanban_timing_literal", contained.toString())
     }
 
     @Test
     fun td3KanbanCardFields() {
+        // 反转锚（2026-12-18）：卡片四块模板属系统提示词撰写指南，不在工具描述里。
         val desc = descriptions().kanban
         val sum = countOccurrences(desc, "Business logic") + countOccurrences(desc, "Acceptance criteria")
-        assertEquals(2, sum, "each card-field phrase must appear exactly once: $desc")
+        assertEquals(0, sum, "kanban_tool description must NOT carry card-field templates: $desc")
         record("TD3_kanban_card_fields", sum.toString())
     }
 
@@ -111,8 +117,10 @@ class ToolDescriptionsContractTest {
 
     @Test
     fun td5SpecGuideInGenerateSpec() {
+        // 反转锚（2026-12-18）：spec 撰写方法论（SPEC_WRITING_GUIDE）归系统提示词，
+        // generate_spec 描述只留行为契约；'root cause' 方法论字样不得出现在描述里。
         val contained = descriptions().generateSpec.contains("root cause")
-        assertTrue(contained, "generate_spec description must carry the judgment-level spec guide")
+        assertEquals(false, contained, "generate_spec description must NOT carry the judgment-level spec guide")
         record("TD5_spec_guide_in_generate_spec", contained.toString())
     }
 

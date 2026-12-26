@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
 import kotlinx.coroutines.delay
+import xyz.emuci.diagram.mermaid.MermaidBitmapMemoryCache
 import xyz.emuci.diagram.mermaid.MermaidDiskCache
 import xyz.emuci.diagram.mermaid.SingleMermaidWorker
 import xyz.emuci.diagram.theme.DiagramTheme
@@ -57,13 +58,9 @@ internal actual fun DiagramBlockView(
             800
         }
 
-        // 1. 优先查磁盘自愈缓存（0 延迟秒开）
-        val initialCached = remember(cacheKey) {
-            MermaidDiskCache.readValidBitmap(cacheKey)
-        }
-
+        // 1. 优先查内存 LRU 缓存（纯内存读取，组合线程安全，无磁盘 IO）
         var imageBitmap by remember(cacheKey) {
-            mutableStateOf(initialCached)
+            mutableStateOf(MermaidBitmapMemoryCache.get(cacheKey))
         }
         var renderError by remember(cacheKey) {
             mutableStateOf<String?>(null)
@@ -73,7 +70,7 @@ internal actual fun DiagramBlockView(
             if (widthCss <= 0) return@LaunchedEffect
             if (imageBitmap != null) return@LaunchedEffect
 
-            val diskBitmap = MermaidDiskCache.readValidBitmap(cacheKey)
+            val diskBitmap = MermaidDiskCache.readValidBitmapAsync(cacheKey)
             if (diskBitmap != null) {
                 imageBitmap = diskBitmap
                 return@LaunchedEffect

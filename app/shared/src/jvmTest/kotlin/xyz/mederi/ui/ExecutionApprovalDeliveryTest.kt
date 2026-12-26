@@ -17,7 +17,6 @@ import xyz.mederi.core.contract.preferences.InMemoryPreferencesStore
 import xyz.mederi.core.mock.MockAiCore
 import xyz.mederi.theme.AppTheme
 import xyz.mederi.ui.appstate.AppState
-import xyz.mederi.ui.components.ExecutionApprovalCard
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.*
 
@@ -45,67 +44,4 @@ class ExecutionApprovalDeliveryTest {
         assertTrue(computeChatItems(emptyList(), false, snapshot(emptyList())).isEmpty())
     }
 
-    @Test
-    fun cardDisplaysExactOperationAndOnlyOffersOneShotActions() = runComposeUiTest {
-        val actions = mutableListOf<Boolean>()
-        var allow = ""; var deny = ""
-        val request = request().copy(paths = listOf("/workspace/a file"))
-        setContent { AppTheme {
-            allow = stringResource(Res.string.execution_approval_allow_once)
-            deny = stringResource(Res.string.execution_approval_deny)
-            ExecutionApprovalCard(request, false, null, { actions += it }, Modifier.width(460.dp))
-        } }
-        onNodeWithText(request.command!!).assertIsDisplayed()
-        onNodeWithText("/workspace/a file").assertIsDisplayed()
-        onNodeWithText(allow).performClick()
-        onNodeWithText(deny).performClick()
-        runOnIdle { assertEquals(listOf(true, false), actions) }
-    }
-
-    @Test
-    fun pendingSubmissionDisablesBothActionsAndFailureRemainsVisible() = runComposeUiTest {
-        var allow = ""; var deny = ""
-        setContent { AppTheme {
-            allow = stringResource(Res.string.execution_approval_allow_once)
-            deny = stringResource(Res.string.execution_approval_deny)
-            ExecutionApprovalCard(request(), true, "submission failed", { error("must stay disabled") })
-        } }
-        onNodeWithText(allow).assertIsNotEnabled()
-        onNodeWithText(deny).assertIsNotEnabled()
-        onNodeWithText("submission failed").assertIsDisplayed()
-    }
-
-    @Test
-    fun submissionUsesRequestOwnerRejectsDoubleClickAndFailureAllowsRetry() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val results = Channel<Result<Unit>>(Channel.UNLIMITED)
-        val calls = CopyOnWriteArrayList<Triple<String, String, Boolean>>()
-        val api = object : AiCore by MockAiCore() {
-            override suspend fun resolveExecutionApproval(conversationId: String, requestId: String, approved: Boolean): Result<Unit> {
-                calls += Triple(conversationId, requestId, approved)
-                return results.receive()
-            }
-        }
-        val vm = WorkspaceViewModel(AppState(api, InMemoryPreferencesStore(), scope))
-        val store = ViewModelStore(); store.put("vm", vm)
-        val old = request(conversation = "old-owner")
-        try {
-            vm.conversationId = "currently-open"
-            vm.resolveExecutionApproval(old, true)
-            vm.resolveExecutionApproval(old, true)
-            until { calls.size == 1 }
-            assertEquals(Triple("old-owner", old.id, true), calls.single())
-            vm.conversationId = "another-conversation"
-            results.send(Result.failure(IllegalStateException("approval-failed")))
-            until { !vm.isExecutionApprovalSubmitting(old) }
-            assertEquals(listOf("approval-failed"), vm.executionApprovalError(old)?.args)
-            assertNull(vm.executionApprovalError(old.copy(conversationId = "another-conversation")))
-            vm.resolveExecutionApproval(old, false)
-            until { calls.size == 2 }
-            assertEquals(Triple("old-owner", old.id, false), calls.last())
-            results.send(Result.success(Unit))
-            until { vm.executionApprovalError(old) == null }
-            assertTrue(vm.isExecutionApprovalSubmitting(old))
-        } finally { store.clear(); scope.cancel(); results.close() }
-    }
 }

@@ -52,9 +52,8 @@ class ApplyPatchRegistrationTest {
         assertTrue(description.contains("*** End Patch"))
         assertTrue(description.contains("FREEFORM takes raw patch"))
         assertTrue(description.contains("JSON object with a patch string"))
-        assertTrue(description.contains("re-read the reported file and correct the patch"))
-        assertTrue(description.contains("rollback/remaining changes before retrying"))
-        assertTrue(description.contains("never write the same paths concurrently"))
+        assertTrue(description.contains("rejects concurrent writes to any affected path"))
+        assertTrue(description.contains("rolled back"))
 
         val prompts = AgentMode.entries.map { SystemPrompts.build(it) } +
             SystemPrompts.forSubagent(SubagentRole.EXECUTOR)

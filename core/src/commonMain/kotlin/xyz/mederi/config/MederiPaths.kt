@@ -21,11 +21,12 @@ import java.io.File
  * ├── debug/                 诊断留痕（provider HTTP 失败转储等）
  * ├── projects/              项目级数据根；计划落 `projects/<projectId>/plans/`（唯一真理源）
  * │                          artifact 文档落 `projects/<projectId>/documents/`（按项目懒创建）
+ * │                          文档中心落 `projects/<projectId>/docs/`（目录即真理源，按项目懒创建）
  * ├── worktrees/             managed 工作区 checkout 根
  * ├── workspace-snapshots/   工作区快照
  * ├── shadow/                 零拷贝 git 影子仓库（按项目 id + 工作目录 hash 分仓）
  * ├── browser/               应用层浏览器槽位（宿主自理，core 只提供路径值）
- * └── mermaid/               应用层渲染缓存槽位（宿主自理，core 只提供路径值）
+ * └── cache/mermaid/         应用层渲染缓存槽位（宿主自理，core 只提供路径值）
  * ```
  *
  * 不指定 configDir = 不持久化（纯内存模式）；此时不构造本注册表，也不注入任何落盘目录。
@@ -65,6 +66,12 @@ class MederiPaths(val configRoot: File, val workingRoot: File) {
     /** 该项目的 artifact 文档根 `<projectsDir>/<projectId>/documents`（按项目懒创建）。 */
     fun projectDocumentsRoot(projectId: String): File = File(projectsDir, "$projectId/documents")
 
+    /**
+     * 该项目的文档中心根 `<projectsDir>/<projectId>/docs`（目录即真理源，按项目懒创建）。
+     * 与 [projectDocumentsRoot] 并存：`documents/` 是 artifact 旧链路，`docs/` 是文档中心。
+     */
+    fun projectDocCenterRoot(projectId: String): File = projectDocCenterRoot(projectsDir, projectId)
+
     /** managed 工作区 checkout 根（core 自管槽位）。 */
     val worktreesDir: File = File(workingRoot, "worktrees")
 
@@ -78,7 +85,7 @@ class MederiPaths(val configRoot: File, val workingRoot: File) {
     val browserDir: File = File(workingRoot, "browser")
 
     /** 应用层 Mermaid 缓存目录：只提供路径值，core 永不创建/写入，由渲染宿主自理。 */
-    val mermaidCacheDir: File = File(workingRoot, "mermaid")
+    val mermaidCacheDir: File = File(workingRoot, "cache/mermaid")
 
     /**
      * 创建所有 core 自管目录（配置根 + [ensureCoreDirectories]）。
@@ -96,6 +103,8 @@ class MederiPaths(val configRoot: File, val workingRoot: File) {
             dataDir, skillsDir, authDir, debugDir,
             planEvidenceDir, projectsDir, worktreesDir, workspaceSnapshotsDir, shadowDir,
         ).forEach { it.mkdirs() }
+        // projects/ 是项目级数据根：其下 plans/（计划）、documents/（artifact）、docs/（文档中心）
+        // 均按 projectId 懒创建，不在此处预建——core 只分配根路径，不替用户造项目目录。
     }
 
     companion object {
@@ -108,10 +117,16 @@ class MederiPaths(val configRoot: File, val workingRoot: File) {
         const val PROJECTS_DIR_NAME = "projects"
         const val WORKSPACE_SNAPSHOTS_DIR_NAME = "workspace-snapshots"
         const val SHADOW_DIR_NAME = "shadow"
+        /** 文档中心物理目录名（docs/ 与 artifact 的 documents/ 并存，互不干扰）。 */
+        const val DOC_CENTER_DIR_NAME = "docs"
 
         /** 执行链与 UI 链共用的项目计划根解析：`<projectsDir>/<projectId>`。 */
         fun projectPlansRoot(projectsDir: File, projectId: String): File =
             File(projectsDir, projectId)
+
+        /** 文档中心根解析：`<projectsDir>/<projectId>/docs`（Store 与测试共用同一路径来源）。 */
+        fun projectDocCenterRoot(projectsDir: File, projectId: String): File =
+            File(projectPlansRoot(projectsDir, projectId), DOC_CENTER_DIR_NAME)
 
         /** 配置库位置：config.db 先于工作目录解析就要打开，故提供单一来源的静态入口。 */
         fun configDatabaseFile(configRoot: File): File = File(configRoot, CONFIG_DATABASE_NAME)

@@ -22,6 +22,8 @@ import xyz.mederi.core.contract.models.ApiKeyOption
 import xyz.mederi.core.contract.models.ChatGptAuthState
 import xyz.mederi.core.contract.models.ProviderConfig
 import xyz.mederi.core.contract.models.ProjectPlanItem
+import xyz.mederi.core.contract.models.ProjectDocCenterDoc
+import xyz.mederi.core.contract.models.ProjectDocCenterItem
 import xyz.mederi.core.contract.models.QuestionRequest
 import xyz.mederi.core.contract.models.SandboxSettings
 import xyz.mederi.core.contract.models.SubagentConfigItem
@@ -273,6 +275,23 @@ internal class ArCoreRepository(
     /** 项目文档卡正文：直通 [AiCore.getProjectDocument]，不读消息里的本地绝对路径。 */
     override suspend fun readProjectDocument(projectId: String, docId: String): Result<String> =
         aiCore.getProjectDocument(projectId, docId)
+
+    /** 项目中心文档中心列表：冷流每次订阅直调 [AiCore.listProjectDocCenter]（含未读标记），失败交 VM guardedRead。 */
+    override fun observeProjectDocCenter(projectId: String): Flow<List<ProjectDocCenterItem>> = flow {
+        emit(aiCore.listProjectDocCenter(projectId).getOrThrow())
+    }
+
+    /** 文档中心正文：直通 [AiCore.readProjectDocCenterDoc]，正文 + 修订记录同源。 */
+    override suspend fun readProjectDocCenterDoc(projectId: String, docId: String): Result<ProjectDocCenterDoc> =
+        aiCore.readProjectDocCenterDoc(projectId, docId)
+
+    /** 文档已读：直通 [AiCore.markProjectDocRead]（幂等）。 */
+    override suspend fun markProjectDocRead(projectId: String, docId: String): Result<Unit> =
+        aiCore.markProjectDocRead(projectId, docId)
+
+    /** 会话已读：打开/选中会话时直通 [AiCore.markSessionRead]（幂等，推进 last_read_at）。 */
+    override suspend fun markSessionRead(conversationId: String): Result<Unit> =
+        aiCore.markSessionRead(conversationId)
 
     override suspend fun updateConversationSettings(conversationId: String, input: UpdateConversationSettingsInput): Result<Unit> =
         sessionRepository.updateConversationSettings(conversationId, input)
@@ -615,6 +634,10 @@ internal class ArCoreRepository(
 
     override suspend fun getUsageStatistics(): Result<UsageStatistics> =
         aiCore.getUsageStatistics()
+
+    /** 项目级用量：与全局 [getUsageStatistics] 共用聚合管线，只把账本限定在本项目会话。 */
+    override suspend fun getProjectUsageStatistics(projectId: String): Result<UsageStatistics> =
+        aiCore.getProjectUsageStatistics(projectId)
 }
 
 /**

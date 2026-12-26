@@ -76,3 +76,11 @@ data class VerticalTextBlockWidgetModel(
     val fontSize: TextUnit? = null,
     val wrap: Boolean = false,
 ) : BlockWidgetModel
+
+data class HtmlPrototypeWidgetModel(
+    override val identity: RenderIdentity,
+    val html: String,
+    /** 原型文件引用（文件形态）：绝对路径或 file:// URL；null = 内联形态 */
+    val sourceFile: String? = null,
+    val heightDp: Dp?,
+) : BlockWidgetModel

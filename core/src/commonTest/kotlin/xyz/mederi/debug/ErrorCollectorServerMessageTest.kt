@@ -16,7 +16,7 @@ class ErrorCollectorServerMessageTest {
             val record = ErrorCollector.collect(IllegalStateException("Error from client: MederiOpenAILLMClient", cause))
             assertEquals(ErrorCategory.NETWORK, record.category)
             kotlin.test.assertTrue(record.formatShortMessage().contains(cause.javaClass.simpleName))
-            kotlin.test.assertTrue(record.fullDiagnostic.contains("MederiOpenAILLMClient"))
+            kotlin.test.assertTrue(record.fullDiagnostic.contains("Exception chain (innermost):"))
             kotlin.test.assertTrue(record.fullDiagnostic.contains(cause.javaClass.simpleName))
         }
     }

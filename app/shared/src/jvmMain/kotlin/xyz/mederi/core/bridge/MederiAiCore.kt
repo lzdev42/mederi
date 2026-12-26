@@ -84,6 +84,10 @@ import xyz.mederi.core.contract.models.AgentOption
 import xyz.mederi.core.contract.models.ProcessStats
 import xyz.mederi.core.contract.models.TokenUsage
 import xyz.mederi.core.contract.models.UsageStatistics
+import xyz.mederi.core.contract.models.ProjectDocumentSummary
+import xyz.mederi.core.contract.models.ProjectDocCenterDoc
+import xyz.mederi.core.contract.models.ProjectDocCenterItem
+import xyz.mederi.core.contract.models.ProjectDocRevision
 import xyz.mederi.core.contract.models.SubagentConfigItem
 import xyz.mederi.core.contract.models.SubagentGlobalSettings
 import xyz.mederi.core.contract.models.SubagentReportDto
@@ -223,6 +227,7 @@ class MederiAiCore(
     private val retryMinDelayMs: Long? = null,
     private val retryMaxDelayMs: Long? = null,
     private val officialSkillSources: List<xyz.mederi.skills.OfficialSkillSource>? = null,
+    private val cdnSkillFetcher: xyz.mederi.skills.ConditionalFileFetcher? = null,
 ) : AiCore {
 
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -440,6 +445,7 @@ class MederiAiCore(
                 compactionThresholdPercent = { _compactionThresholdPercent.value }
                 // 测试传空清单关闭官方同步（不触网）；null 沿用 core 默认来源
                 this@MederiAiCore.officialSkillSources?.let { officialSkillSources = it }
+                this@MederiAiCore.cdnSkillFetcher?.let { cdnSkillFetcher = it }
             }
             // 官方 skill 同步：最多等 3s，超时后任务继续在后台跑（不取消、不阻塞 readiness）。
             // 纯内存模式 core 侧 officialSkills 为 null，syncOfficialSkills 是 no-op。
@@ -448,6 +454,13 @@ class MederiAiCore(
                     .onFailure { DebugLog.error("AiCore", "官方 skill 同步失败: ${it.message}", it) }
             }
             withTimeoutOrNull(3_000) { officialSyncJob.join() }
+            // CDN 逐文件同步：独立后台任务，不参与 3s readiness 等待；空清单 = 测试关闭官方同步（含 CDN）。
+            if (officialSkillSources?.isEmpty() != true) {
+                scope.launch(Dispatchers.IO) {
+                    runCatching { mederi.syncCdnSkills() }
+                        .onFailure { DebugLog.error("AiCore", "CDN skill 同步失败: ${it.message}", it) }
+                }
+            }
             // 崩溃窗口对账（文件/索引已写但消息正文未替换）：后台执行，失败只记日志，
             // 绝不阻塞 readiness 或用户新消息。先迁移存量 DocumentRef 为紧凑标签，再补做物化；
             // 纯内存模式 materializer / restore 为 null，直接跳过。
@@ -741,7 +754,7 @@ class MederiAiCore(
             createBuiltin(entry.def, entry.endpoint, apiKey)
         }
         refreshProvidersAndAgents()
-        MederiModelMapper.toProviderConfig(provider)
+        toProviderConfig(provider)
     }
 
     private suspend fun createBuiltin(def: BuiltinProviderDef, endpoint: EndpointDef, apiKey: String): xyz.mederi.provider.domain.model.Provider {
@@ -771,7 +784,9 @@ class MederiAiCore(
                 responseSanitization = def.responseSanitization,
                 // 内置供应商填 key 添加是唯一一次自动刷新：拉端点 /models + models.dev 目录补参数
                 fetchModels = true,
-                modelsDevKey = def.modelsDevKey
+                modelsDevKey = def.modelsDevKey,
+                // 端点元数据可靠的预设出厂即开「覆盖手动设置」（见 BuiltinProviderDef 注释）
+                metadataOverridesManual = def.metadataOverridesManual
             )
         )
     }
@@ -1192,8 +1207,13 @@ class MederiAiCore(
                 throw xyz.mederi.api.exception.MederiValidationException("Reasoning parameters for built-in providers are set by their preset")
             }
         }
-        if (input.baseUrl != null || input.name != null || input.reasoningParameter != null) {
-            mederi.providers.update(providerId, MederiInputMapper.toUpdateProviderRequest(input))
+        if (input.baseUrl != null || input.name != null || input.reasoningParameter != null || input.metadataOverridesManual != null) {
+            mederi.providers.update(
+                providerId,
+                MederiInputMapper.toUpdateProviderRequest(input).copy(
+                    metadataOverridesManual = input.metadataOverridesManual
+                )
+            )
         }
         if (!input.apiKey.isNullOrBlank()) {
             mederi.providers.addKey(
@@ -1302,10 +1322,10 @@ class MederiAiCore(
         refreshProvidersAndAgents()
     }
 
-    override suspend fun refreshProviderModels(providerId: String): Result<List<String>> = runCatching {
+    override suspend fun refreshProviderModels(providerId: String, overrideExisting: Boolean): Result<List<String>> = runCatching {
         // 必须走 ProviderApi.refreshModels（拉取 + 合并落库）；
         // 不能用 providerManager.fetchRemoteModelIds —— 那是只拉取不落库的裸方法
-        val ids = mederi.providers.refreshModels(providerId)
+        val ids = mederi.providers.refreshModels(providerId, overrideExisting)
         chatGptModelSyncErrors.remove(providerId)
         // 落库后必须刷新 UI StateFlow，否则设置页模型列表停留在旧数据
         refreshProvidersAndAgents()
@@ -1326,7 +1346,7 @@ class MederiAiCore(
         refreshProvidersAndAgents()
         // ProviderApi.create 返回的是 key/model 添加前的对象，需要重新 get 才能拿到合并后的 key。
         val provider = mederi.providers.get(created.id)
-        MederiModelMapper.toProviderConfig(provider)
+        toProviderConfig(provider)
     }
 
     override suspend fun addProviderApiKey(
@@ -1602,6 +1622,80 @@ class MederiAiCore(
             runCatching { mederi.readProjectDocument(projectId, docId) }
         }
 
+    /** 项目文档列表：core 侧只出概要（不含正文/内部路径），此处仅做同名 DTO 的跨模块投影。 */
+    override suspend fun listProjectDocuments(projectId: String): Result<List<ProjectDocumentSummary>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                mederi.listProjectDocuments(projectId).map { doc ->
+                    ProjectDocumentSummary(
+                        docId = doc.docId,
+                        title = doc.title,
+                        status = doc.status,
+                        mimeType = doc.mimeType,
+                        sizeBytes = doc.sizeBytes,
+                        lineCount = doc.lineCount,
+                        charCount = doc.charCount,
+                        createdAt = doc.createdAt,
+                    )
+                }
+            }
+        }
+
+    // === 项目文档中心（目录即真理源；已读状态落 data.db） ===
+
+    override suspend fun listProjectDocCenter(projectId: String): Result<List<ProjectDocCenterItem>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                mederi.listProjectDocCenter(projectId).map { item ->
+                    ProjectDocCenterItem(
+                        docId = item.docId,
+                        title = item.title,
+                        category = item.category,
+                        version = item.version,
+                        updatedAt = item.updatedAt,
+                        author = item.author,
+                        description = item.description,
+                        unread = item.unread,
+                        readOnly = item.readOnly,
+                    )
+                }
+            }
+        }
+
+    override suspend fun readProjectDocCenterDoc(projectId: String, docId: String): Result<ProjectDocCenterDoc> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val doc = mederi.readProjectDocCenterDoc(projectId, docId)
+                ProjectDocCenterDoc(
+                    docId = doc.docId,
+                    title = doc.title,
+                    category = doc.category,
+                    description = doc.description,
+                    version = doc.version,
+                    updatedAt = doc.updatedAt,
+                    author = doc.author,
+                    content = doc.content,
+                    revisions = doc.revisions.map {
+                        ProjectDocRevision(it.version, it.time, it.author, it.note)
+                    },
+                    readOnly = doc.readOnly,
+                )
+            }
+        }
+
+    override suspend fun markProjectDocRead(projectId: String, docId: String): Result<Unit> =
+        withContext(Dispatchers.IO) { runCatching { mederi.markProjectDocRead(projectId, docId) } }
+
+    override suspend fun markSessionRead(conversationId: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            val written = runCatching { mederi.markSessionRead(conversationId) }
+            // 已读时间推进后整表重投影：Conversation.lastReadAt 更新 → 列表 hasUnread 立即收敛为 false。
+            // 写入失败不重投影（未写入不冒充已读）；重投影失败不覆盖写入结果（后续事件再刷新）。
+            @Suppress("UNUSED_VARIABLE")
+            val ignoredRefresh = if (written.isSuccess) runCatching { refreshProjects() }.getOrNull() else null
+            written
+        }
+
     override suspend fun resolvePlanApproval(
         conversationId: String,
         planId: String,
@@ -1861,6 +1955,18 @@ class MederiAiCore(
         }
     }
 
+    override suspend fun getProjectUsageStatistics(projectId: String): Result<UsageStatistics> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                // 只换数据源（按 ownerSessionId 限定到项目会话），聚合/双价/join 与全局统计完全同源
+                val records = mederi.listModelRequestsForProject(projectId)
+                joinApiKeyNames(
+                    MederiModelMapper.toCumulativeUsageStatistics(records, ::referencePricing, ::providerPricing),
+                    _providers.value,
+                )
+            }
+        }
+
     override fun events(): Flow<CoreEvent> =
         mederi.sessions.events().map { MederiModelMapper.toCoreEvent(it) }
 
@@ -2116,7 +2222,10 @@ class MederiAiCore(
 
         _projects.value = coreProjects.map { coreProject ->
             val conversations = sessionMap[coreProject.id].orEmpty().map { session ->
-                MederiModelMapper.toConversation(session, modelToProvider[session.aiModel?.id])
+                // 已读时间真值：core sessions.last_read_at（markSessionRead 写入），供 UI 投影 hasUnread；
+                // 无 store（纯内存模式）或读失败按 0 = 未读过，不伪造已读。
+                val lastReadAt = runCatching { mederi.sessionStore?.lastReadAt(session.id) ?: 0L }.getOrDefault(0L)
+                MederiModelMapper.toConversation(session, modelToProvider[session.aiModel?.id], lastReadAt)
                     .withRuntimeLiveness(
                         // 整表重读会把 DB 真值带回（阶段交付后为 Idle），子代理仍在跑时必须叠加 Working，
                         // 否则 startSessionStatusSync 内存 patch 被冲掉、活跃会话误报闲置
@@ -2141,7 +2250,7 @@ class MederiAiCore(
         val coreProviders = mederi.providers.list()
         rebuildModelToProvider(coreProviders)
 
-        _providers.value = coreProviders.map { MederiModelMapper.toProviderConfig(it, mederi.chatGptAuth.isConnected(it.id)) }
+        _providers.value = coreProviders.map { toProviderConfig(it, mederi.chatGptAuth.isConnected(it.id)) }
         // 只暴露已配置 API Key 的供应商模型，未填 Key 的模型不出现在可选列表；
         // 用户关闭（isEnabled=false）的模型也不出现
         _availableModels.value = coreProviders
@@ -2154,6 +2263,11 @@ class MederiAiCore(
             }
         _availableAgents.value = BuiltinAgents.ALL
     }
+
+    /** core Provider → 契约 ProviderConfig，补齐覆盖开关回显。 */
+    private fun toProviderConfig(provider: Provider, oauthConnected: Boolean = false): ProviderConfig =
+        MederiModelMapper.toProviderConfig(provider, oauthConnected)
+            .copy(metadataOverridesManual = provider.metadataOverridesManual)
 
     private fun rebuildModelToProvider(providers: List<Provider>) {
         modelToProvider = providers.flatMap { provider ->

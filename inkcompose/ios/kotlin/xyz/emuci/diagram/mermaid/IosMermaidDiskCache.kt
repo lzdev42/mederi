@@ -26,7 +26,7 @@ internal object IosMermaidDiskCache {
             NSCachesDirectory, 1u, null, true, null
         )
         val dir = (cachesUrl as? NSURL)?.path ?: (NSHomeDirectory() + "/Library/Caches")
-        val path = "$dir/inkcompose"
+        val path = "$dir/inkcompose/mermaid"
         println("[IosMermaidDiskCache] defaultBaseDir initialized to: $path")
         path
     }
@@ -41,21 +41,21 @@ internal object IosMermaidDiskCache {
         // 防御：目标路径不可创建/不可写则拒绝切换并保留当前目录。
         // 场景：遥控端可能收到 server 机器的项目路径（设备上不存在/无沙盒权限），盲目切换会让缓存永久失效。
         val fm = NSFileManager.defaultManager
-        val probeDir = "$expanded/mermaid"
+        val probeDir = expanded
         if (!fm.fileExistsAtPath(probeDir) &&
             !fm.createDirectoryAtPath(probeDir, withIntermediateDirectories = true, attributes = null, error = null)
         ) {
             println("[IosMermaidDiskCache] baseDir not writable, keep current: $baseDir (rejected: $expanded)")
             return
         }
-        baseDir = expanded
+        baseDir = probeDir
         println("[IosMermaidDiskCache] baseDir updated to: $baseDir")
     }
 
     fun getBaseDir(): String = baseDir
 
     fun getMermaidDir(): String {
-        val dir = "$baseDir/mermaid"
+        val dir = baseDir
         val fm = NSFileManager.defaultManager
         if (!fm.fileExistsAtPath(dir)) {
             fm.createDirectoryAtPath(dir, withIntermediateDirectories = true, attributes = null, error = null)

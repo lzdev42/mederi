@@ -1,5 +1,6 @@
 package xyz.mederi.ui.aeroui.viewmodel
 
+import xyz.mederi.core.contract.dto.ProviderUpdateInput
 import xyz.mederi.core.contract.models.UpdateSubagentGlobalSettingsInput
 import xyz.mederi.ui.aeroui.data.ArSettingsRepository
 import xyz.mederi.ui.aeroui.settings.ArSettingsCommand
@@ -34,6 +35,9 @@ internal suspend fun ArSettingsRepository.executeSettingsCommand(command: ArSett
         }
         is ArSettingsCommand.DeleteModel -> deleteProviderModel(command.providerId, command.modelId)
         is ArSettingsCommand.SetModelsEnabled -> setProviderModelsEnabled(command.providerId, command.enabled)
+        is ArSettingsCommand.SetMetadataOverridesManual -> configureProvider(
+            command.providerId, ProviderUpdateInput(metadataOverridesManual = command.enabled),
+        )
         is ArSettingsCommand.SyncModels -> if (command.autoSetup) autoSetupProviderModels(command.providerId)
             else refreshProviderModels(command.providerId)
         is ArSettingsCommand.SetAgent -> updateSubagentConfig(command.role, command.input)

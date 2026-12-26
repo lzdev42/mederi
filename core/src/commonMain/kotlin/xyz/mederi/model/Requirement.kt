@@ -28,6 +28,12 @@ enum class RequirementStatus(val label: String) {
     BLOCKED("受阻"),
     FAILED("失败"),
     DONE("已完成"),
+    /**
+     * 作废：终态，作废卡不可再流转，重开需新建卡。
+     * 作废原因经 updateStatus 的 revisionNote 强制门禁留痕进修订历史。
+     * 与计划体系 PlanStatus.VOIDED 语义对齐。
+     */
+    VOIDED("作废"),
     /** 无状态：尚未归类；尾部追加，存量 payload 按枚举名解码零迁移。 */
     NONE("无状态"),
 }

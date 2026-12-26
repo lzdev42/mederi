@@ -7,6 +7,7 @@ import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.runBlocking
 import xyz.mederi.Mederi
+import xyz.mederi.Mederi.Companion.DATA_DB_VERSION
 import xyz.mederi.api.exception.MederiStateException
 import xyz.mederi.db.data.MederiDataDatabase
 import xyz.mederi.domain.model.MederiEvent
@@ -39,11 +40,30 @@ class SqliteRequirementStoreTest {
     @Test
     fun migrateDataDb_buildsV8Tables() {
         withDriver { driver ->
-            // 模拟已跑到 v7 的用户库（不跑 Schema.create，requirements 表尚不存在）。
+            // 模拟已跑到 v7 的用户库：v8 之前涉及的表必须先在（v10 起 ALTER sessions/documents
+            // 才能生效），requirements 表（v8）尚不存在——由迁移补建。
+            driver.execute(
+                null,
+                """
+                CREATE TABLE IF NOT EXISTS sessions (
+                    id TEXT NOT NULL PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    payload TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS diffs (
+                    id TEXT NOT NULL PRIMARY KEY,
+                    payload TEXT NOT NULL
+                )
+                """.trimIndent(),
+                0,
+            )
             driver.execute(null, "PRAGMA user_version = 7", 0)
             Mederi.migrateDataDb(driver)
 
-            assertEquals(9, driver.readUserVersion())
+            assertEquals(DATA_DB_VERSION, driver.readUserVersion())
             assertTrue(driver.objectExists("table", "requirements"), "requirements 表应被 v8 迁移创建")
             assertTrue(driver.objectExists("table", "requirement_revisions"), "requirement_revisions 表应被 v8 迁移创建")
             assertTrue(driver.objectExists("index", "idx_requirements_project"), "requirements 索引应被创建")
@@ -61,9 +81,9 @@ class SqliteRequirementStoreTest {
             assertTrue(driver.objectExists("index", "idx_requirements_project"))
             assertTrue(driver.objectExists("index", "idx_requirement_revisions_req"))
 
-            // 迁移幂等路径：user_version 0 → 9，CREATE IF NOT EXISTS 不报错。
+            // 迁移幂等路径：user_version 0 → 当前版本，CREATE IF NOT EXISTS 不报错。
             Mederi.migrateDataDb(driver)
-            assertEquals(9, driver.readUserVersion())
+            assertEquals(DATA_DB_VERSION, driver.readUserVersion())
         }
     }
 

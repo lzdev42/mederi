@@ -8,7 +8,6 @@ import xyz.mederi.core.contract.AiCore
 import xyz.mederi.core.contract.SandboxStatusInfo
 import xyz.mederi.core.contract.models.*
 import xyz.mederi.core.mock.MockAiCore
-import xyz.mederi.ui.settings.SandboxSettingsViewModel
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.*
@@ -101,31 +100,6 @@ class ProjectPermissionStoreTest {
             assertEquals(ExecutionPermissionMode.NEEDS_APPROVAL, b.value.settings?.mode)
             assertEquals(listOf("/b"), b.value.settings?.extraWritablePaths)
         } finally { scope.cancel() }
-    }
-
-    @Test
-    fun switchingSettingsTargetDoesNotRedirectAnInFlightProjectWrite() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val result = CompletableDeferred<Result<SandboxSettings>>()
-        val writes = CopyOnWriteArrayList<String>()
-        val api = object : AiCore by MockAiCore() {
-            override fun events() = emptyFlow<CoreEvent>()
-            override suspend fun getSandboxSettings(projectId: String) = Result.success(SandboxSettings(extraWritablePaths = listOf("/$projectId")))
-            override suspend fun getSandboxStatus(projectId: String) = Result.success(status)
-            override suspend fun updateSandboxSettings(projectId: String, settings: SandboxSettings): Result<SandboxSettings> { writes += projectId; return result.await() }
-        }
-        val store = ProjectPermissionStore(api, scope); val vm = SandboxSettingsViewModel(store)
-        val lifecycle = ViewModelStore(); lifecycle.put("vm", vm)
-        try {
-            vm.bindProject("a"); until { vm.uiState.canEdit }
-            vm.selectMode(ExecutionPermissionMode.FULL_ACCESS); until { writes.size == 1 }
-            vm.bindProject("b"); until { vm.uiState.projectId == "b" && vm.uiState.canEdit }
-            result.complete(Result.failure(IllegalStateException("a-write-failed")))
-            until { store.state("a").value.error != null }
-            assertEquals(listOf("a"), writes.toList())
-            assertNull(vm.uiState.error)
-            assertEquals(listOf("/b"), vm.uiState.settings?.extraWritablePaths)
-        } finally { result.cancel(); lifecycle.clear(); scope.cancel() }
     }
 
     @Test
