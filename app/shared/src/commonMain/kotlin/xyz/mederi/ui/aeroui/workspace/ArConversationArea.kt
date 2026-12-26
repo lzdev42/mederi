@@ -23,6 +23,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.debounce
@@ -177,12 +178,14 @@ fun ArConversationArea(
     val listState = remember(sessionId) { androidx.compose.foundation.lazy.LazyListState() }
 
     Box(modifier = modifier.fillMaxHeight()) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        // 对话列锚定测量点：承载居中消息列与底部输入区的容器（中心 x = 对话列中心）
+        Column(modifier = Modifier.fillMaxSize().testTag("ar-conversation-anchor")) {
         // 消息滚动列表 (chat-scroll)
         Box(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .testTag("ar-scroll-area"),
             contentAlignment = Alignment.TopCenter
         ) {
             ArMessageStreamList(
@@ -204,7 +207,7 @@ fun ArConversationArea(
                 runningAgentIds = runningAgentIds,
                 modifier = Modifier
                     .fillMaxHeight()
-                    .arConversationColumnWidth()
+                    .fillMaxSize()
                     .padding(vertical = 14.dp)
             )
         }

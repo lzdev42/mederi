@@ -306,13 +306,18 @@ fun ArWorkspaceScreen(
         var requestedToolWidth by rememberSaveable(currentWorkspace.id) { mutableStateOf<Float?>(null) }
         var resizingTool by remember { mutableStateOf(false) }
         var dragToolWidth by remember { mutableStateOf<Dp?>(null) }
+        // 让位语义：左右面板停靠占位，对话层占剩余宽度；右栏上限按「左栏宽 + 360dp 保底对话可见宽」扣减。
         val toolMaxWidth = if (canDockRight) {
             screenWidth - targetLeftWidth - 360.dp
         } else {
             screenWidth * 0.95f
         }
         val toolMinWidth = minOf(if (canDockRight) 320.dp else 260.dp, toolMaxWidth)
-        val defaultToolWidth = if (canDockRight) minOf(screenWidth * 0.39f, 560.dp) else minOf(screenWidth * 0.9f, 560.dp)
+        val defaultToolWidth = if (canDockRight) {
+            minOf(screenWidth * 0.45f, 640.dp)
+        } else {
+            minOf(screenWidth * 0.9f, 560.dp)
+        }
         val committedToolWidth = (requestedToolWidth?.dp ?: defaultToolWidth).coerceIn(toolMinWidth, toolMaxWidth)
         val toolWidth = dragToolWidth ?: committedToolWidth
         val resizeTool: (Dp) -> Unit = { change ->
@@ -630,6 +635,7 @@ fun ArWorkspaceScreen(
                                     if (shownTool != null) {
                                         ArDockToolPane(
                                             dock = activeDock.copy(tool = shownTool),
+                                            sessionId = currentSession?.id.orEmpty(),
                                             reducedMotion = reducedMotion,
                                             onIntent = onIntent,
                                             modifier = Modifier.fillMaxSize(),
@@ -715,6 +721,7 @@ fun ArWorkspaceScreen(
             key(dockTool) {
                 ArDockToolPane(
                     dock = activeDock.copy(tool = dockTool),
+                    sessionId = currentSession?.id.orEmpty(),
                     reducedMotion = reducedMotion,
                     onIntent = onIntent,
                     modifier = Modifier.fillMaxSize(),

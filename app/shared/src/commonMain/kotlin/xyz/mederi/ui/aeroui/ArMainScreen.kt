@@ -157,6 +157,9 @@ private fun ArMainScreenContent(
     var topBarAction by remember { mutableStateOf<ArPendingTopBarAction?>(null) }
     LaunchedEffect(viewModel, compactToastText, compactLowTokensText, compactTooFewText) {
         viewModel.effects.collect { effect ->
+            if (effect is ArWorkspaceEffect.OpenBrowserInHost) {
+                appState?.uiBrowserHost?.loadUrl(effect.sessionId, effect.url)
+            }
             if (effect is ArWorkspaceEffect.ShowToast) {
                 val resolved = when (effect.message) {
                     ArWorkspaceEffect.COMPACT_DONE_KEY -> compactToastText

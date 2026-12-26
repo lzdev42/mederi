@@ -187,7 +187,7 @@ class ArReaderVirtualizationTest {
             setContent {
                 ArTheme {
                     Box(Modifier.size(600.dp, 500.dp)) {
-                        ArDockToolPane(dock = dock, reducedMotion = true, onIntent = {})
+                        ArDockToolPane(dock = dock, sessionId = "sess-test", reducedMotion = true, onIntent = {})
                     }
                 }
             }

@@ -292,6 +292,18 @@ class JcefBrowserHost(private val browser: xyz.kbrowser.webview.KBrowser) : UiBr
         }
     }
 
+    /** 在指定会话的新标签页中加载 URL（内置浏览器打开请求）。 */
+    override fun loadUrl(sessionId: String, url: String) {
+        if (!isAvailable) {
+            println("[JcefBrowserHost] JCEF browser runtime is not initialized; ignore loadUrl(url=$url).")
+            return
+        }
+        val session = getOrCreateSession(sessionId)
+        scope.launch {
+            session.openTab(initialUrl = url, select = true)
+        }
+    }
+
     /** 关闭并清理指定会话的所有 Tab。 */
     override fun closeSession(sessionId: String) {
         val effectiveId = sessionId.ifBlank { BrowserConstants.DEFAULT_SESSION_ID }

@@ -324,6 +324,10 @@ internal class ArCoreSessionRepository(
     fun observeMessages(sessionId: String): Flow<List<ArMessageItem>> =
         conversationFlow(sessionId).map { projectArMessages(it) }
 
+    /** BROWSER_OPENED 事件流（当前会话限定）：browser 工具 action=OPEN 的 UI 消费入口。 */
+    fun observeBrowserOpenRequests(sessionId: String): Flow<CoreEvent> =
+        aiCore.events().filter { it.sessionId == sessionId && it.type == CoreEventType.BROWSER_OPENED }
+
     /** 拉取会话（可选按 messageId 限定 turn）真实文件 diff：契约模型直用不映射（老 UI InfoPanels 同款）。 */
     suspend fun loadTurnDiffs(sessionId: String, messageId: String?): Result<List<FileDiff>> =
         aiCore.getFileDiffs(sessionId, messageId)

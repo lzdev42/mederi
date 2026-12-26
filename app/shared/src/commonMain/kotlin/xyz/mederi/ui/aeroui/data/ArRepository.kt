@@ -1,10 +1,12 @@
 package xyz.mederi.ui.aeroui.data
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
 import xyz.mederi.core.contract.dto.ChatPromptInput
 import xyz.mederi.core.contract.dto.CreateProjectInput
 import xyz.mederi.core.contract.dto.UpdateConversationSettingsInput
+import xyz.mederi.core.contract.models.CoreEvent
 import xyz.mederi.core.contract.models.PlanDetail
 import xyz.mederi.core.contract.models.ProjectPlanItem
 import xyz.mederi.core.contract.models.ProjectDocCenterDoc
@@ -75,6 +77,9 @@ interface ArRepository : ArSettingsRepository, ArOverviewRepository {
 
     /** [Core已有] 会话时间线流 */
     fun observeMessages(sessionId: String): Flow<List<ArMessageItem>>
+
+    /** [Core已有] 当前会话的 BROWSER_OPENED 事件流（browser 工具 action=OPEN 的 UI 消费入口）；不支持宿主恒空流。 */
+    fun observeBrowserOpenRequests(sessionId: String): Flow<CoreEvent> = emptyFlow()
 
     /**
      * [Core已有] 拉取会话（可选按 messageId 限定 turn）真实文件 diff。

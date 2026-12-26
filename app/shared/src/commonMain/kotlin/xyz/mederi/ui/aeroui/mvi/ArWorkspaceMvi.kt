@@ -524,6 +524,8 @@ sealed interface ArWorkspaceIntent {
     data class DockFilesReceived(val files: List<ArDockFile>) : ArWorkspaceIntent
     object ToggleDockExplorer : ArWorkspaceIntent
     object ToggleDockBrowser : ArWorkspaceIntent
+    /** BROWSER_OPENED 事件的内部投影（sessionId 供 Reducer 判定是否当前会话；面板抢不抢由它决定）。 */
+    data class BrowserOpenReceived(val sessionId: String, val url: String) : ArWorkspaceIntent
     object CloseDockTool : ArWorkspaceIntent
     object ToggleDockTerminal : ArWorkspaceIntent
     data class SelectDockFile(val path: String) : ArWorkspaceIntent
@@ -540,10 +542,6 @@ sealed interface ArWorkspaceIntent {
     data class DocumentReaderLoaded(val document: ArDocumentRef, val markdown: String) : ArWorkspaceIntent
     data class DocumentReaderFailed(val document: ArDocumentRef, val message: String) : ArWorkspaceIntent
     data class SubmitDockCommand(val command: String) : ArWorkspaceIntent
-    data class NavigateDockBrowser(val address: String) : ArWorkspaceIntent
-    object BackDockBrowser : ArWorkspaceIntent
-    object ForwardDockBrowser : ArWorkspaceIntent
-    object ReloadDockBrowser : ArWorkspaceIntent
     data class TimelineReceived(val timeline: ArSessionTimeline) : ArWorkspaceIntent
     data class AnswerQuestion(val key: ArInteractionKey, val answers: List<List<String>>) : ArWorkspaceIntent
     data class DecidePlan(val key: ArInteractionKey, val approved: Boolean) : ArWorkspaceIntent
@@ -885,6 +883,8 @@ internal fun ArWorkspaceUiState.settledOptimisticIds(): List<String> {
  */
 sealed interface ArWorkspaceEffect {
     data class ShowToast(val message: String) : ArWorkspaceEffect
+    /** 当前会话收到 BROWSER_OPENED 时的一次性宿主加载命令（url 非空才发）。 */
+    data class OpenBrowserInHost(val sessionId: String, val url: String) : ArWorkspaceEffect
     companion object {
         const val COMPACT_DONE_KEY = "compact_done"
         const val COMPACT_SKIPPED_LOW_TOKENS_KEY = "compact_skipped_low_tokens"

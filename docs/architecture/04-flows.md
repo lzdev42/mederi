@@ -778,6 +778,39 @@ sequenceDiagram
 
 > `BrowserTaskManager` 把父会话 ID 和任务 ID 传给注册的浏览器工厂，终态关闭控制器。
 
+## 8.2 内置浏览器 OPEN（展示用，2026-12-26）
+
+> 与 §8.1 的自动化轨道（RUN/STATUS/STOP/INFO）正交：`browser(action=OPEN, url)` 只把网页或本地文件展示给用户看，fire-and-forget、无浏览器后端依赖，也不创建浏览器任务。主代理与 EXECUTOR 均可用（EXECUTOR 仅 OPEN）；子代理触发时 `TurnExecutor` 经 `browserOpenDisplaySessionId = approvalConversationId ?: sessionId` 把事件落到用户可见父会话。
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant AI as 主代理 / EXECUTOR 工具协程
+    participant BT as BrowserTool → OpenBrowserTool(core)
+    participant EB as eventBus / MederiEvent
+    participant VM as WorkspaceViewModel(BROWSER_OPENED 收集器)
+    participant HOST as UiBrowserHost(JcefBrowserHost)
+    participant R as ConversationStateReducer
+
+    AI->>BT: browser(action=OPEN, url)
+    BT->>BT: 校验白名单：http/https 原样；file:// 或裸本地路径须存在且为文件<br/>→ canonicalFile.toURI()；其它 scheme / 空白拒绝
+    alt 校验失败
+        BT-->>AI: "Error: ..."（不发 BROWSER_OPENED 事件）
+    else 校验通过
+        BT->>EB: emit BROWSER_OPENED(sessionId=可见会话, payload={url: resolvedUrl})
+        BT-->>AI: {status:OPENED, url}（立即返回，不等待 UI 加载）
+        EB-->>R: CoreEventType.BROWSER_OPENED → no-op（不改会话状态机）
+        EB-->>VM: 裸事件旁路（单次守卫，viewModelScope 常驻）
+        VM->>HOST: uiBrowserHost?.loadUrl(e.sessionId, url)
+        HOST->>HOST: getOrCreateSession(sessionId) + openTab(initialUrl=url, select=true)
+        opt 事件会话 == 当前绑定会话 且会话快照已缓存
+            VM->>VM: updateActiveDockPanel(RightDockPanel.BROWSER)<br/>（本地写 sessionCache，与用户点击同权）
+        end
+    end
+```
+
+失败分支与边界：URL 校验失败只返回 `Error:` 文本、零事件；桌面宿主未注入或遥控端 / headless server 下 `BROWSER_OPENED` 事件无人消费，`loadUrl` 无操作而工具仍如实返回 `{status:OPENED,url}`（仅表示请求已发出，不谎报页面已加载或失败）。后台会话收到 OPEN 时只在其浏览器容器常驻开 tab，不抢当前会话的面板焦点。
+
 ## 9. 会话自动改名（SessionTitleService）
 
 ```mermaid
@@ -1714,3 +1747,39 @@ sequenceDiagram
 ### ArUI 消息一键复制（2026-12）
 
 `ArMessageStreamList` 的用户气泡与助手气泡在正文非空时常显复制按钮 → 点击 `ArMessageCopyButton` 经 `rememberCopyFeedback` 把该条 `ArMessageItem.content` 原文写入 `LocalClipboard`（跨平台，wasm 保持用户手势上下文）→ 图标切 Check / 无障碍描述变「已复制」，1.5s 自动复位。助手工具条目无正文时不渲染按钮；用户粘贴大文本卡片与图片不并入复制内容。数据流不经过 ViewModel/core，不改变消息投影、交付标记与运行状态。
+
+### ArUI browser OPEN → 消费链与覆盖层布局（2026-12）
+
+```mermaid
+sequenceDiagram
+    participant AI as AI 工具 browser(action=OPEN, url)
+    participant Core as core（校验 + 发 BROWSER_OPENED）
+    participant Repo as ArCoreSessionRepository / ArCoreRepository
+    participant VM as ArWorkspaceViewModel（guardedRead）
+    participant Red as ArWorkspaceReducer
+    participant Screen as ArMainScreen
+    participant Host as UiBrowserHost（KBrowser BrowserContent）
+
+    AI->>Core: browser(action=OPEN, url)
+    Core->>Core: 校验 URL 并发布 CoreEvent(BROWSER_OPENED, sessionId, payload.url)
+    Core-->>Repo: aiCore.events()
+    Repo-->>VM: observeBrowserOpenRequests(currentSessionId)（按 sessionId 过滤）
+    VM->>VM: payload["url"] → BrowserOpenReceived(sessionId, url)
+    VM->>Red: processIntent(BrowserOpenReceived)
+    Red-->>VM: 仅当前会话置 dock.tool = BROWSER（后台会话不改面板）
+    alt url 非空
+        VM-->>Screen: Effect OpenBrowserInHost(sessionId, url)
+        Screen->>Host: appState.uiBrowserHost?.loadUrl(sessionId, url)
+        Host->>Host: BrowserContent 容器开新 tab 加载 URL
+    else url 为空
+        Note over VM,Host: 只切 BROWSER 面板，不发加载 Effect
+    end
+    alt 宿主不可用（wasm / 遥控 / jvmTest 无 JCEF）
+        Note over Screen,Host: uiBrowserHost == null → ArDockBrowserHost 渲染诚实占位 ar-dock-browser-unavailable
+    end
+    alt 后台会话的 BROWSER_OPENED
+        Note over Repo,Red: selectedSessionIdFlow.flatMapLatest 只订阅当前会话流，且 Reducer 二次校验 sessionId，后台事件不打断当前面板
+    end
+```
+
+工作模式覆盖层布局结构：对话层恒满窗宽并锚定窗口几何中心（列中心 = 窗口中心，左右面板开合不改变 `ar-conversation-anchor` 中心 x），左右项目/概览与工具面板贴窗口边缘作为覆盖层盖在其上（`Box` 分层替代原 Row 三同层，宽屏 `defaultToolWidth = min(屏宽 45%, 640dp)`、`toolMaxWidth = 屏宽 - 360dp`）；滚动容器 `ar-scroll-area` 全宽、内容列 `ar-stream-column` 按 `ChatMaxWidth` 居中。`< 1080dp` 沿用 `ArResizableDrawer(scrim = true)` 遮罩抽屉（右工具面板 / 左文件抽屉从对应方向滑入，点遮罩关闭），助理模式分支未动。验收见 `ArOverlayAnchorTest` / `ArScrollAreaTest` / `ArLayoutScreenshotTest`（截图落 `app/shared/build/outputs/ui-verify/`）。

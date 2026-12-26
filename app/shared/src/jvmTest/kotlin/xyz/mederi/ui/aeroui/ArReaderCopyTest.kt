@@ -125,6 +125,7 @@ class ArReaderCopyTest {
                 CompositionLocalProvider(LocalClipboard provides clipboard) {
                     ArDockToolPane(
                         dock = dock,
+                        sessionId = "sess-test",
                         reducedMotion = true,
                         onIntent = {},
                         modifier = Modifier.size(800.dp, 900.dp),

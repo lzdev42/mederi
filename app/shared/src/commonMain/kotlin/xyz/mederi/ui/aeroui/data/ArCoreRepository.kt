@@ -348,6 +348,10 @@ internal class ArCoreRepository(
     override fun observeMessages(sessionId: String): Flow<List<ArMessageItem>> =
         sessionRepository.observeMessages(sessionId)
 
+    /** 当前会话 BROWSER_OPENED 事件流：真数据（透传 [sessionRepository]）。 */
+    override fun observeBrowserOpenRequests(sessionId: String): Flow<xyz.mederi.core.contract.models.CoreEvent> =
+        sessionRepository.observeBrowserOpenRequests(sessionId)
+
     /** 拉取会话真实文件 diff：透传 [sessionRepository]（[AiCore.getFileDiffs] 契约直用）。 */
     override suspend fun loadTurnDiffs(sessionId: String, messageId: String?): Result<List<FileDiff>> =
         sessionRepository.loadTurnDiffs(sessionId, messageId)

@@ -24,6 +24,8 @@ import xyz.mederi.ui.aeroui.tools.ArDockUiState
  */
 object ArWorkspaceReducer {
 
+    // 右面板与左侧项目栏真实显隐（isLeftPaneVisible）IDE 式单向互斥：右开收左、左开不收右、关右不自动开左；
+    // dock.explorerOpen 仍联动窄屏文件抽屉与宽屏文件边栏。
     /**
      * 纯状态转换入口。
      *
@@ -105,15 +107,24 @@ object ArWorkspaceReducer {
                     state.updateDock { copy(snapshot = intent.snapshot) }
             }
             ArWorkspaceIntent.ToggleDockExplorer -> state.updateDock { copy(explorerOpen = !explorerOpen) }
-            ArWorkspaceIntent.ToggleDockBrowser -> state.updateDock {
-                copy(tool = if (tool == ArDockTool.BROWSER) null else ArDockTool.BROWSER)
+            ArWorkspaceIntent.ToggleDockBrowser -> state.updateDockAndCollapseLeft {
+                val nextTool = if (tool == ArDockTool.BROWSER) null else ArDockTool.BROWSER
+                copy(tool = nextTool, explorerOpen = if (nextTool == null) explorerOpen else false)
+            }
+            is ArWorkspaceIntent.BrowserOpenReceived -> {
+                // 仅当前会话的打开请求切 BROWSER 面板；后台会话不抢当前面板
+                if (intent.sessionId == state.currentSession?.id) {
+                    state.updateDockAndCollapseLeft { copy(tool = ArDockTool.BROWSER, explorerOpen = false) }
+                } else state
             }
             ArWorkspaceIntent.CloseDockTool -> state.updateDock { copy(tool = null) }
-            ArWorkspaceIntent.ToggleDockTerminal -> state.updateDock { copy(terminalOpen = !terminalOpen) }
-            is ArWorkspaceIntent.SelectDockFile -> state.updateDock {
-                copy(tool = ArDockTool.FILES, selectedPath = intent.path)
+            ArWorkspaceIntent.ToggleDockTerminal -> state.updateDockAndCollapseLeft {
+                copy(terminalOpen = !terminalOpen, explorerOpen = if (terminalOpen) explorerOpen else false)
             }
-            is ArWorkspaceIntent.ShowDockChanges -> state.updateDock {
+            is ArWorkspaceIntent.SelectDockFile -> state.updateDockAndCollapseLeft {
+                copy(tool = ArDockTool.FILES, selectedPath = intent.path, explorerOpen = false)
+            }
+            is ArWorkspaceIntent.ShowDockChanges -> state.updateDockAndCollapseLeft {
                 if (intent.show == showChanges) {
                     copy(reviewPaths = null)
                 } else {
@@ -122,15 +133,17 @@ object ArWorkspaceReducer {
                         selectedPath = null,
                         showChanges = intent.show,
                         reviewPaths = null,
+                        explorerOpen = if (intent.show) false else explorerOpen,
                     )
                 }
             }
-            is ArWorkspaceIntent.OpenDockDiff -> state.updateDock {
+            is ArWorkspaceIntent.OpenDockDiff -> state.updateDockAndCollapseLeft {
                 copy(
                     tool = ArDockTool.FILES,
                     showChanges = true,
                     selectedPath = intent.selectedPath ?: intent.paths.firstOrNull(),
                     reviewPaths = intent.paths,
+                    explorerOpen = false,
                 )
             }
             is ArWorkspaceIntent.DockFilesReceived -> state.updateDock {
@@ -141,20 +154,22 @@ object ArWorkspaceReducer {
                 val kept = snapshot.files.filter { it.path !in merged }
                 copy(snapshot = snapshot.copy(files = kept + intent.files))
             }
-            is ArWorkspaceIntent.OpenArtifact -> state.updateDock {
+            is ArWorkspaceIntent.OpenArtifact -> state.updateDockAndCollapseLeft {
                 copy(
                     tool = ArDockTool.READER,
                     readerArtifact = intent.artifact,
                     readerDocument = null,
                     showChanges = false,
+                    explorerOpen = false,
                 )
             }
-            is ArWorkspaceIntent.OpenDocument -> state.updateDock {
+            is ArWorkspaceIntent.OpenDocument -> state.updateDockAndCollapseLeft {
                 copy(
                     tool = ArDockTool.READER,
                     readerArtifact = null,
                     readerDocument = ArDocumentReaderState.Loading(intent.document),
                     showChanges = false,
+                    explorerOpen = false,
                 )
             }
             is ArWorkspaceIntent.DocumentReaderLoaded ->
@@ -599,5 +614,22 @@ object ArWorkspaceReducer {
         val activeDock = dock.takeIf { it.workspaceId == currentWorkspace.id }
             ?: ArDockUiState(workspaceId = currentWorkspace.id)
         return copy(dock = activeDock.update())
+    }
+
+    /**
+     * 打开右侧停靠面板/工具时同步收起真实左侧项目栏（[ArWorkspaceUiState.isLeftPaneVisible]），
+     * 兼顾窄屏文件抽屉的 explorerOpen 联动；关右不自动开左，ToggleLeftPane 亦不动 dock.tool。
+     */
+    private fun ArWorkspaceUiState.updateDockAndCollapseLeft(
+        update: ArDockUiState.() -> ArDockUiState,
+    ): ArWorkspaceUiState {
+        val activeDock = dock.takeIf { it.workspaceId == currentWorkspace.id }
+            ?: ArDockUiState(workspaceId = currentWorkspace.id)
+        val nextDock = activeDock.update()
+        val rightOpened = nextDock.tool != null || nextDock.terminalOpen || nextDock.showChanges
+        return copy(
+            dock = nextDock,
+            isLeftPaneVisible = if (rightOpened) false else isLeftPaneVisible,
+        )
     }
 }

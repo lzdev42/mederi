@@ -29,6 +29,7 @@ import mederi.app.shared.generated.resources.cancel
 import org.jetbrains.compose.resources.stringResource
 import org.jetbrains.compose.resources.painterResource
 import xyz.mederi.browser.DesktopKBrowserRuntime
+import xyz.mederi.browser.JcefBrowserHost
 import xyz.mederi.core.bridge.MederiAiCore
 import xyz.mederi.core.i18n.AppEnvironment
 import xyz.mederi.mcp.runtime.McpRuntime
@@ -171,6 +172,8 @@ fun main() = application {
                                     xyz.emuci.diagram.mermaid.SingleMermaidWorker.attachBrowser(kb)
                                     xyz.emuci.inkcompose.MarkdownExporter.setBrowser(kb)
                                     xyz.emuci.markdown.renderer.block.HtmlPrototypeWebViewRuntime.attachBrowser(kb)
+                                    // 生产端内置浏览器宿主注入点——此前只存在于测试，生产断链导致浏览器面板恒占位。
+                                    appState.uiBrowserHost = JcefBrowserHost(kb)
                                 }
                             }
                         }

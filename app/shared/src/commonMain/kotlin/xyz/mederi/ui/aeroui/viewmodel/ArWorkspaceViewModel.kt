@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
@@ -630,6 +631,18 @@ class ArWorkspaceViewModel(
     private var ensureMainChatJob: Job? = null
 
     init {
+        // BROWSER_OPENED 事件接线（会话作用域）：仅消费当前会话的 browser 工具打开请求。
+        // 每次读取经 guardedRead（Toast + 退避重订阅，收集器不随上游异常死亡）。
+        viewModelScope.launch {
+            selectedSessionIdFlow.flatMapLatest { sessionId ->
+                if (sessionId == null) emptyFlow()
+                else repository.observeBrowserOpenRequests(sessionId).guardedRead()
+            }.collect { event ->
+                val url = event.payload["url"].orEmpty()
+                processIntent(ArWorkspaceIntent.BrowserOpenReceived(event.sessionId, url))
+            }
+        }
+
         // 助理主聊幂等引导：首个列表无 ASSISTANT_MAIN 项（或列表空）时确保主聊存在。
         // 无主聊时静默保持空列表直至真会话流回流（UI 欢迎模态已解除工作目录强制前置）；
         // 防重入：引导 Job 在飞时不重复发起。
@@ -1583,12 +1596,17 @@ class ArWorkspaceViewModel(
             }
             is ArWorkspaceIntent.DocumentReaderLoaded,
             is ArWorkspaceIntent.DocumentReaderFailed -> Unit // VM 内部回写，Reducer 已处理
-            // 实现中: dock 域（ArUI Fake 退役，待接真）——终端命令 / 浏览器导航暂不执行
+            is ArWorkspaceIntent.BrowserOpenReceived -> {
+                // url 非空才发一次性宿主加载命令；空 url 只走 Reducer 切面板不加载
+                if (intent.url.isNotEmpty()) {
+                    viewModelScope.launch {
+                        _effects.send(ArWorkspaceEffect.OpenBrowserInHost(intent.sessionId, intent.url))
+                    }
+                }
+            }
+            // 实现中: dock 域终端命令暂不执行（浏览器已接 BROWSER_OPENED → UiBrowserHost）
             is ArWorkspaceIntent.SubmitDockCommand,
-            is ArWorkspaceIntent.NavigateDockBrowser,
-            ArWorkspaceIntent.BackDockBrowser,
-            ArWorkspaceIntent.ForwardDockBrowser,
-            ArWorkspaceIntent.ReloadDockBrowser -> Unit
+            -> Unit
             is ArWorkspaceIntent.OpenDockDiff -> {
                 // 真数据链：OpenDockDiff reducer 先行置面板态（面板立即开），此处拉真 diff
                 // 成功后 DockFilesReceived 覆写 dock snapshot files；失败静默（空态兜底，不打断用户）

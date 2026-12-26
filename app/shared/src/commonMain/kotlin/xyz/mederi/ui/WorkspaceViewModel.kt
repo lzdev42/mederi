@@ -2263,6 +2263,9 @@ class WorkspaceViewModel(
     var compactionCompletedNotice by mutableStateOf(false)
         private set
 
+    /** BROWSER_OPENED 事件收集器单次启动守卫（viewModelScope 全生命周期只绑定一次）。 */
+    private var browserOpenCollectorStarted = false
+
     /**
      * 「用默认程序打开文件失败」的一次性提示（5 秒自动消失）。false = 不显示。
      * `confirmPendingFileOpen` 收到 openFile 返回 false 时置位——打开失败绝不静默
@@ -2506,6 +2509,27 @@ class WorkspaceViewModel(
                         }
                     }
                 }
+        }
+
+        // BROWSER_OPENED：内置浏览器打开请求（browser 工具 action=OPEN，core fire-and-forget 事件）。
+        // 任何会话的事件都在该会话的浏览器容器开 tab（后台会话容器常驻，不切面板）；
+        // 仅当事件会话 == 当前绑定会话时本地切 BROWSER 面板——本地写 sessionCache，
+        // 与用户点击同权（mergeLocalUiState 本地优先），不经 core 快照。
+        if (!browserOpenCollectorStarted) {
+            browserOpenCollectorStarted = true
+            viewModelScope.launch {
+                appState.aiCore.events()
+                    .filter { it.type == CoreEventType.BROWSER_OPENED }
+                    .collect { e ->
+                        val url = e.payload["url"].orEmpty()
+                        if (url.isNotBlank()) {
+                            appState.uiBrowserHost?.loadUrl(e.sessionId, url)
+                        }
+                        if (e.sessionId == conversationId && sessionCache.conversationStates[e.sessionId] != null) {
+                            updateActiveDockPanel(RightDockPanel.BROWSER)
+                        }
+                    }
+            }
         }
     }
 

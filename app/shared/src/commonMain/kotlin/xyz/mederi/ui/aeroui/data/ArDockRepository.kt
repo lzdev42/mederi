@@ -1,13 +1,11 @@
 package xyz.mederi.ui.aeroui.data
 
 import kotlinx.coroutines.flow.Flow
-import xyz.mederi.ui.aeroui.tools.ArDockBrowserPage
 import xyz.mederi.ui.aeroui.tools.ArDockFile
 
 data class ArDockSnapshot(
     val files: List<ArDockFile> = emptyList(),
     val terminalLines: List<String> = emptyList(),
-    val browser: ArDockBrowserPage? = null,
 )
 
 interface ArDockRepository {

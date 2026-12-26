@@ -394,7 +394,9 @@ Deliver it as a fenced block whose info string is exactly `html`. File-reference
 the default: write ONE self-contained page (DOCTYPE or `<html>` first, all CSS/JS
 inline, no external URLs) to a file under the working directory (e.g.
 `prototypes/<topic>.html`), then put just the file's absolute path or `file://` URL
-on a single line in the fence — the desktop chat loads the file and renders it as a
+on a single line in the fence — ALWAYS absolute, NEVER a bare relative path (the
+desktop webview may fail to load it and remote clients cannot resolve it at all).
+The desktop chat loads the file and renders it as a
 live, clickable webview embedded in the conversation, keeping conversation history
 small. Inline source in the fence is only for very small snippets. Keep prototype
 files in place — the user scrolls back and re-opens them. Attribute: `html height=640`

@@ -29,6 +29,12 @@ interface UiBrowserHost {
      */
     fun loadHtml(sessionId: String = "", title: String, html: String)
 
+    /**
+     * 在指定会话的新 tab 中加载任意 URL（内置浏览器打开请求：browser 工具 action=OPEN / BROWSER_OPENED 事件）。
+     * 实现端创建一个 KBPage 并 loadUrl；tab 标题由页面自身提供。
+     */
+    fun loadUrl(sessionId: String = "", url: String)
+
     /** 关闭并回收指定会话的所有 Tab 与 KBPage 资源。 */
     fun closeSession(sessionId: String)
 

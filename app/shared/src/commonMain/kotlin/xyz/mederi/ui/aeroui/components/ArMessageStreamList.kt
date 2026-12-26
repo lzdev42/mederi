@@ -5,7 +5,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -21,6 +24,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.drop
 import mederi.app.shared.generated.resources.Res
@@ -175,24 +179,50 @@ fun ArMessageStreamList(
             verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.Top),
         ) {
             // 固定锚点不随最后一条消息 key 变化，否则追加消息会离开底部
-            item(key = "ar_bottom_anchor") { Spacer(Modifier.height(12.dp)) }
+            item(key = "ar_bottom_anchor") {
+                ArStreamColumn { Spacer(Modifier.height(12.dp)) }
+            }
             if (showWorking) {
                 item(key = "$sessionId-working-indicator") {
-                    ArWorkingIndicator(reducedMotion = reducedMotion, compacting = isCompacting)
+                    ArStreamColumn {
+                        ArWorkingIndicator(reducedMotion = reducedMotion, compacting = isCompacting)
+                    }
                 }
             }
             items(
                 timeline.asReversed(),
                 key = { "${sessionId.orEmpty()}:${it.key}" },
             ) { reversedItem ->
-                ArTimelineRow(
-                    reversedItem, interactions, onInteraction, showTurnDiff, rollbackTargetId, onBeginRollback,
-                    runningAgentIds, reducedMotion,
-                )
+                ArStreamColumn {
+                    ArTimelineRow(
+                        reversedItem, interactions, onInteraction, showTurnDiff, rollbackTargetId, onBeginRollback,
+                        runningAgentIds, reducedMotion,
+                    )
+                }
             }
         }
         if (skeletonVisible) {
             ArSkeletonList(reducedMotion = reducedMotion)
+        }
+    }
+}
+
+/**
+ * 滚动热区与消息内容列分离：LazyColumn 占满中间层全宽（滚轮在列两侧留白也生效），
+ * 每个 item 的内容经本包装收敛到原 arConversationColumnWidth 的居中列——
+ * 即 widthIn(max = ChatMaxWidth) + 左右 SpacingXl 留白，视觉宽度与横向留白前后等价。
+ * 判据：滚动容器宽 = 中间层全宽；内容列（ar-stream-column）宽 ≤ ChatMaxWidth - 2*SpacingXl 且居中。
+ */
+@Composable
+private fun ArStreamColumn(content: @Composable () -> Unit) {
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+        Box(
+            modifier = Modifier
+                .widthIn(max = ArDimens.ChatMaxWidth)
+                .fillMaxWidth()
+                .padding(horizontal = ArDimens.SpacingXl),
+        ) {
+            Box(Modifier.fillMaxWidth().testTag("ar-stream-column")) { content() }
         }
     }
 }

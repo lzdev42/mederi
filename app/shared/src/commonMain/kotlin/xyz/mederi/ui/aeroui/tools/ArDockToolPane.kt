@@ -32,6 +32,7 @@ import compose.icons.feathericons.File
 import compose.icons.feathericons.X
 import mederi.app.shared.generated.resources.Res
 import mederi.app.shared.generated.resources.ar_dock_browser
+import mederi.app.shared.generated.resources.ar_dock_browser_empty
 import mederi.app.shared.generated.resources.ar_dock_close_tool
 import mederi.app.shared.generated.resources.ar_dock_diff_view
 import mederi.app.shared.generated.resources.ar_dock_file_view
@@ -50,8 +51,10 @@ import xyz.mederi.ui.aeroui.components.ArSurface
 import xyz.mederi.ui.aeroui.mvi.ArWorkspaceIntent
 import xyz.mederi.ui.aeroui.theme.ArDimens
 import xyz.mederi.ui.aeroui.theme.LocalArColors
+import xyz.mederi.ui.appstate.LocalAppState
 import xyz.mederi.ui.components.atoms.CopyFeedbackScope
 import xyz.mederi.ui.components.atoms.rememberCopyFeedback
+import xyz.mederi.theme.LocalMederiColors
 
 private sealed interface ArDockPaneContent {
     data class File(val path: String?, val diff: Boolean) : ArDockPaneContent
@@ -62,6 +65,7 @@ private sealed interface ArDockPaneContent {
 @Composable
 internal fun ArDockToolPane(
     dock: ArDockUiState,
+    sessionId: String,
     reducedMotion: Boolean,
     onIntent: (ArWorkspaceIntent) -> Unit,
     modifier: Modifier = Modifier,
@@ -149,14 +153,7 @@ internal fun ArDockToolPane(
                 label = "dock tool content",
             ) { shown ->
                 when (shown) {
-                    ArDockPaneContent.Browser -> ArDockBrowser(
-                        page = dock.snapshot.browser,
-                        onNavigate = { onIntent(ArWorkspaceIntent.NavigateDockBrowser(it)) },
-                        onBack = { onIntent(ArWorkspaceIntent.BackDockBrowser) },
-                        onForward = { onIntent(ArWorkspaceIntent.ForwardDockBrowser) },
-                        onReload = { onIntent(ArWorkspaceIntent.ReloadDockBrowser) },
-                        modifier = Modifier.fillMaxSize(),
-                    )
+                    ArDockPaneContent.Browser -> ArDockBrowserHost(sessionId, Modifier.fillMaxSize())
                     is ArDockPaneContent.File -> {
                         val file = dock.snapshot.files.firstOrNull { it.path == shown.path }
                         if (file == null) {
@@ -173,6 +170,23 @@ internal fun ArDockToolPane(
                     )
                 }
             }
+        }
+    }
+}
+
+/** 浏览器工具面板：真宿主渲染 KBrowser（自带 tab / 导航 / 地址栏）；无宿主时诚实空态。 */
+@Composable
+internal fun ArDockBrowserHost(sessionId: String, modifier: Modifier = Modifier) {
+    val host = LocalAppState.current.uiBrowserHost
+    if (host?.isAvailable == true) {
+        host.BrowserContent(sessionId = sessionId, colors = LocalMederiColors.current)
+    } else {
+        Box(modifier.testTag("ar-dock-browser-unavailable"), contentAlignment = Alignment.Center) {
+            Text(
+                text = stringResource(Res.string.ar_dock_browser_empty),
+                color = LocalArColors.current.textMuted,
+                fontSize = 13.sp,
+            )
         }
     }
 }

@@ -2,32 +2,54 @@ package xyz.mederi.ui.aeroui
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import xyz.mederi.core.contract.preferences.InMemoryPreferencesStore
+import xyz.mederi.core.mock.MockAiCore
 import xyz.mederi.ui.aeroui.data.ArDockSnapshot
 import xyz.mederi.ui.aeroui.interaction.ArInteractionUiState
+import xyz.mederi.ui.aeroui.mvi.ArWorkspaceIntent
+import xyz.mederi.ui.aeroui.mvi.ArWorkspaceReducer
+import xyz.mederi.ui.aeroui.mvi.ArWorkspaceUiState
 import xyz.mederi.ui.aeroui.theme.ArTheme
 import xyz.mederi.ui.aeroui.theme.ArThemeMode
+import xyz.mederi.ui.aeroui.tools.ArDockTool
 import xyz.mederi.ui.aeroui.tools.ArDockUiState
 import xyz.mederi.ui.aeroui.workspace.ArWorkspaceScreen
+import xyz.mederi.ui.appstate.AppState
+import xyz.mederi.ui.appstate.LocalAppState
 import java.io.File
 import javax.imageio.ImageIO
+import kotlin.math.roundToInt
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
- * 左右侧栏收起动画验收：槽宽动画负责给中间对话区让位，面板内容按满宽测量、贴保留边滑出，
+ * 左右侧栏收起动画与让位验收：工作模式左右停靠面板占位、槽宽动画收缩，中间对话层占剩余空间并居中；
+ * 右面板展开经真实 reducer 同步收起左侧项目栏（isLeftPaneVisible），面板内容按满宽测量、贴保留边滑出，
  * 绝不被收缩约束压到槽宽（那会在动画中反复重排：文本折行、卡片挤压变形）。
  *
  * 观测点 = 真实 `ArWorkspaceScreen` 上的两个 testTag：
@@ -41,6 +63,26 @@ import kotlin.test.assertTrue
  */
 @OptIn(ExperimentalTestApi::class)
 class ArPaneCollapseSlideTest {
+
+    private companion object {
+        val observationFile = File("build/arui-mutual-observations.json")
+        val json = Json { ignoreUnknownKeys = true }
+
+        fun record(key: String, observed: String) {
+            val existing = if (observationFile.exists()) {
+                runCatching {
+                    json.decodeFromString<Map<String, String>>(observationFile.readText(Charsets.UTF_8))
+                }.getOrNull() ?: emptyMap()
+            } else emptyMap()
+            val payload = buildJsonObject {
+                existing.forEach { (name, value) -> put(name, value) }
+                put(key, observed)
+            }
+            observationFile.apply { parentFile?.mkdirs() }.writeText(
+                json.encodeToString(payload), Charsets.UTF_8,
+            )
+        }
+    }
 
     private val sampleWorkspace = ArWorkspaceItem(
         id = "ws-pane-slide",
@@ -65,9 +107,12 @@ class ArPaneCollapseSlideTest {
     private fun ComposeUiTest.showWorkspace(
         leftVisible: MutableState<Boolean>,
         rightVisible: MutableState<Boolean>,
+        reducedMotion: Boolean = false,
+        dockState: MutableState<ArDockUiState>? = null,
+        appState: AppState? = null,
     ) {
         setContent {
-            ArTheme(ArThemeMode.DARK) {
+            val content: @Composable () -> Unit = {
                 Box(Modifier.fillMaxSize().testTag("ar-pane-collapse-preview")) {
                     ArWorkspaceScreen(
                         currentWorkspace = sampleWorkspace,
@@ -86,9 +131,10 @@ class ArPaneCollapseSlideTest {
                                 ),
                             )
                         ),
-                        dock = ArDockUiState(workspaceId = sampleWorkspace.id, snapshot = ArDockSnapshot()),
-                        // 关闭减动效：走真实 spring 收起动画
-                        reducedMotion = false,
+                        dock = dockState?.value
+                            ?: ArDockUiState(workspaceId = sampleWorkspace.id, snapshot = ArDockSnapshot()),
+                        // 默认关闭减动效：走真实 spring 收起动画
+                        reducedMotion = reducedMotion,
                         interactions = ArInteractionUiState(),
                         onIntent = {},
                         agentJobs = emptyList(),
@@ -115,6 +161,13 @@ class ArPaneCollapseSlideTest {
                     )
                 }
             }
+            if (appState != null) {
+                CompositionLocalProvider(LocalAppState provides appState) {
+                    ArTheme(ArThemeMode.DARK, content = content)
+                }
+            } else {
+                ArTheme(ArThemeMode.DARK, content = content)
+            }
         }
     }
 
@@ -123,6 +176,10 @@ class ArPaneCollapseSlideTest {
         onNodeWithTag(tag, useUnmergedTree = true).getUnclippedBoundsInRoot()
 
     private val DpRect.widthValue: Float get() = (right - left).value
+
+    /** 对话列锚点的中心 x（= 剩余空间内对话列中心）。 */
+    private fun ComposeUiTest.anchorCenterX(): Float =
+        bounds("ar-conversation-anchor").let { ((it.left + it.right) / 2f).value }
 
     /** 截图归档（报告证据）：整屏工作台当前帧。 */
     private fun ComposeUiTest.screenshot(name: String) {
@@ -211,5 +268,135 @@ class ArPaneCollapseSlideTest {
         runCatching { screenshot("right-mid-animation") }
         mainClock.advanceTimeBy(64)
         assertEquals(400f, bounds("ar-pane-content-right").widthValue, 0.5f, "后段帧内容宽仍应恒为满宽")
+    }
+
+    @Test
+    fun conversationAnchorYieldsToRightPaneWhenMutualExclusionActive() = runDesktopComposeUiTest(width = 1600, height = 900) {
+        val leftVisible = mutableStateOf(false)
+        val rightVisible = mutableStateOf(false)
+        val dockState = mutableStateOf(
+            ArDockUiState(workspaceId = sampleWorkspace.id, snapshot = ArDockSnapshot()),
+        )
+        val appStateScope = CoroutineScope(SupervisorJob())
+        val appState = AppState(MockAiCore(), InMemoryPreferencesStore(), appStateScope)
+        try {
+            showWorkspace(leftVisible, rightVisible, reducedMotion = true, dockState = dockState, appState = appState)
+            waitForIdle()
+
+            // 全关：对话列中心 = 窗口中心 800dp
+            assertEquals(800f, anchorCenterX(), 0.5f, "全关时对话列中心应为窗口中心 800dp")
+            record("conversation_centered_all_closed", anchorCenterX().roundToInt().toString())
+
+            // 先展开左项目栏，再经真实 reducer 展开右面板（ToggleDockBrowser）：
+            // 单向互斥收起真实左侧显隐 isLeftPaneVisible（与 explorerOpen 非同一标志），对话列让位
+            runOnIdle {
+                leftVisible.value = true
+                dockState.value = dockState.value.copy(explorerOpen = true)
+            }
+            waitForIdle()
+            val rightOpen = ArWorkspaceReducer.reduce(
+                ArWorkspaceUiState(
+                    currentWorkspace = sampleWorkspace,
+                    isLeftPaneVisible = leftVisible.value,
+                    dock = dockState.value,
+                ),
+                ArWorkspaceIntent.ToggleDockBrowser,
+            )
+            assertEquals(ArDockTool.BROWSER, rightOpen.dock.tool)
+            assertFalse(rightOpen.dock.explorerOpen, "右面板展开时左侧文件抽屉必须已收起")
+            assertFalse(rightOpen.isLeftPaneVisible, "右面板展开时左侧项目栏真实显隐必须已收起")
+            runOnIdle {
+                dockState.value = rightOpen.dock
+                leftVisible.value = rightOpen.isLeftPaneVisible
+                rightVisible.value = true
+            }
+            waitForIdle()
+
+            val rightSlot = bounds("ar-pane-slot-right")
+            assertEquals(640f, rightSlot.widthValue, 0.5f, "右面板默认宽应为 640dp")
+            assertTrue(
+                onAllNodesWithTag("ar-pane-slot-left", useUnmergedTree = true).fetchSemanticsNodes().isEmpty(),
+                "右面板展开后左侧项目栏槽应已收起",
+            )
+            assertEquals(960f, bounds("ar-conversation-anchor").widthValue, 0.5f, "对话层应为让位后的剩余宽度 960dp")
+            val rightOpenCenter = anchorCenterX()
+            val remainingSpaceCenter = rightSlot.left.value / 2f
+            println(
+                "AR_MUTUAL_ANCHOR: rightOpen anchorCenter=$rightOpenCenter, " +
+                    "remainingSpaceCenter=$remainingSpaceCenter, rightSlotLeft=${rightSlot.left.value}"
+            )
+            // 让位布局：对话层中心 = 剩余空间中心 = (1600-640)/2 = 480dp
+            assertEquals(480f, rightOpenCenter, 0.5f, "右开 640dp 左收后对话列中心应为 480dp")
+            assertEquals(480f, remainingSpaceCenter, 0.5f, "剩余空间中心应为 480dp")
+            record("conversation_recenters_left", rightOpenCenter.roundToInt().toString())
+
+            // 右面板收起：对话列回到窗口中心；左侧不因关右而复活（单向互斥）
+            val rightClosed = ArWorkspaceReducer.reduce(
+                ArWorkspaceUiState(
+                    currentWorkspace = sampleWorkspace,
+                    isLeftPaneVisible = rightOpen.isLeftPaneVisible,
+                    dock = rightOpen.dock,
+                ),
+                ArWorkspaceIntent.CloseDockTool,
+            )
+            assertFalse(rightClosed.isLeftPaneVisible, "关右面板不应自动复活左侧项目栏")
+            assertFalse(rightClosed.dock.explorerOpen, "关右面板不应复活左侧文件抽屉")
+            runOnIdle {
+                dockState.value = rightClosed.dock
+                leftVisible.value = rightClosed.isLeftPaneVisible
+                rightVisible.value = false
+            }
+            waitForIdle()
+            assertEquals(800f, anchorCenterX(), 0.5f, "右面板收起后对话层中心回到窗口中心 800dp")
+            assertEquals(1600f, bounds("ar-conversation-anchor").widthValue, 0.5f, "全关时对话层占满窗宽 1600dp")
+        } finally {
+            appStateScope.cancel()
+        }
+    }
+
+    @Test
+    fun arMutualExclusionRightClosesLeft() {
+        val initial = ArWorkspaceUiState(
+            currentWorkspace = sampleWorkspace,
+            isLeftPaneVisible = true,
+            dock = ArDockUiState(workspaceId = sampleWorkspace.id, explorerOpen = true),
+        )
+        val after = ArWorkspaceReducer.reduce(initial, ArWorkspaceIntent.ToggleDockBrowser)
+        val observedExplorer = after.dock.explorerOpen.toString()
+        val observedLeftPane = after.isLeftPaneVisible.toString()
+        record("ar_mutual_exclusion_right_closes_left", observedExplorer)
+        record("left_pane_collapses_on_right_open", observedLeftPane)
+        assertEquals("false", observedExplorer)
+        assertEquals("false", observedLeftPane)
+    }
+
+    @Test
+    fun arMutualExclusionLeftKeepsRight() {
+        val initial = ArWorkspaceUiState(
+            currentWorkspace = sampleWorkspace,
+            dock = ArDockUiState(workspaceId = sampleWorkspace.id, tool = ArDockTool.BROWSER),
+        )
+        val after = ArWorkspaceReducer.reduce(initial, ArWorkspaceIntent.ToggleDockExplorer)
+        val observed = after.dock.tool?.name.orEmpty()
+        record("ar_mutual_exclusion_left_keeps_right", observed)
+        assertEquals("BROWSER", observed)
+    }
+
+    @Test
+    fun arBrowserHostInjected() {
+        val candidates = listOf(
+            "app/desktopApp/src/main/kotlin/xyz/mederi/main.kt",
+            "../desktopApp/src/main/kotlin/xyz/mederi/main.kt",
+            "../../app/desktopApp/src/main/kotlin/xyz/mederi/main.kt",
+            "../../desktopApp/src/main/kotlin/xyz/mederi/main.kt",
+        )
+        val source = candidates.firstNotNullOfOrNull { path ->
+            runCatching { File(path).takeIf { it.isFile }?.readText(Charsets.UTF_8) }.getOrNull()
+        }
+        val observed = if (source != null &&
+            source.contains("uiBrowserHost = ") && source.contains("JcefBrowserHost")
+        ) "injected" else "missing"
+        record("ar_browser_host_injected", observed)
+        assertEquals("injected", observed)
     }
 }
