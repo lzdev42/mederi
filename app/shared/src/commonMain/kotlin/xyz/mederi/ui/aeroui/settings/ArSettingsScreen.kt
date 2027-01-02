@@ -5,12 +5,9 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -20,21 +17,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -49,7 +40,9 @@ import xyz.mederi.ui.aeroui.components.ArButtonVariant
 import xyz.mederi.ui.aeroui.components.ArIconButton
 import xyz.mederi.ui.aeroui.components.ArSelectableRow
 import xyz.mederi.ui.aeroui.components.ArSurface
+import xyz.mederi.ui.aeroui.components.ArTextField
 import xyz.mederi.ui.aeroui.mvi.ArWorkspaceIntent
+import xyz.mederi.ui.aeroui.theme.ArControlSize
 import xyz.mederi.ui.aeroui.theme.ArDimens
 import xyz.mederi.ui.aeroui.theme.LocalArColors
 
@@ -116,7 +109,6 @@ internal fun ArSettingsScreen(state: ArSettingsScreenState, onIntent: (ArWorkspa
                                     when (tab) {
                                         ArSettingsTab.GENERAL -> ArGeneralSettings(
                                             theme = state.themeMode,
-                                            reducedMotion = data.reducedMotion,
                                             language = data.language,
                                             onCommand = command,
                                             workingDirectory = state.workingDirectory,
@@ -221,44 +213,21 @@ private fun ArSettingsNavItem(tab: ArSettingsTab, active: Boolean, compact: Bool
 
 @Composable
 private fun ArSettingsSearchField(query: String, onChange: (String) -> Unit) {
-    val colors = LocalArColors.current
     val label = stringResource(Res.string.ar_settings_search)
-    var focused by remember { mutableStateOf(false) }
-    ArSurface(
+    ArTextField(
+        value = query,
+        onValueChange = onChange,
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(ArDimens.RadiusSm),
-        color = colors.bgInput,
-        borderColor = if (focused) colors.accent else colors.borderStrong,
-    ) {
-        BasicTextField(
-            query, onChange,
-            modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }
-                .semantics { contentDescription = label },
-            singleLine = true,
-            cursorBrush = SolidColor(colors.accentStrong),
-            textStyle = TextStyle(color = colors.textPrimary, fontSize = 13.sp),
-            decorationBox = { inner ->
-                Row(
-                    Modifier.heightIn(min = 36.dp).padding(horizontal = ArDimens.SpacingSm),
-                    horizontalArrangement = Arrangement.spacedBy(ArDimens.SpacingSm),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(FeatherIcons.Search, contentDescription = null, tint = colors.textMuted,
-                        modifier = Modifier.size(14.dp))
-                    Box(Modifier.weight(1f)) {
-                        if (query.isEmpty()) Text(label, fontSize = 13.sp, color = colors.textMuted)
-                        inner()
-                    }
-                }
-            },
-        )
-    }
+        placeholder = label,
+        size = ArControlSize.M,
+        leadingIcon = FeatherIcons.Search,
+    )
 }
 
 @Composable
 private fun ArSettingsSearchResults(query: String, onSelect: (ArSettingsTab) -> Unit) {
     val topics = mapOf(
-        ArSettingsTab.GENERAL to listOf(stringResource(Res.string.settings_language_title), stringResource(Res.string.settings_motion_title)),
+        ArSettingsTab.GENERAL to listOf(stringResource(Res.string.settings_language_title)),
         ArSettingsTab.PROVIDERS to listOf(stringResource(Res.string.settings_panel_base_url_label), stringResource(Res.string.ar_settings_provider_models), "API Key"),
         ArSettingsTab.AGENTS to listOf(stringResource(Res.string.settings_tab_agents)),
         ArSettingsTab.SANDBOX to listOf(stringResource(Res.string.settings_sandbox_title), stringResource(Res.string.settings_sandbox_whitelist_title)),

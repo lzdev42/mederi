@@ -40,7 +40,6 @@
     <string name="tool_action_verify_one">验证子任务</string>
     <string name="tool_action_verify_many">验证 %1$d 项子任务</string>
     <!-- 工具动作时间线：带目标/执行中变体 -->
-    <string name="tool_action_failed_suffix">（失败）</string>
     <string name="tool_action_run_target">运行命令 %1$s</string>
     <string name="tool_action_run_running">正在运行命令…</string>
     <string name="tool_action_run_running_target">正在运行命令 %1$s</string>
@@ -97,6 +96,7 @@
     <string name="tool_action_verify_running_target">正在验证子任务 %1$s…</string>
     <string name="tool_detail_report">任务报告</string>
     <string name="worktrace_summary_title">工作过程</string>
+    <string name="worktrace_summary_active">工作中</string>
     <string name="arui_timeline_tool_count">%1$d 次工具调用</string>
     <string name="arui_timeline_tool_pending">等待执行</string>
     <string name="worktrace_steps_count">%1$d 个步骤</string>
@@ -117,6 +117,7 @@
     <string name="footer_completed">完成 %1$s</string>
     <string name="copy">复制</string>
     <string name="copy_done">已复制</string>
+    <string name="copy_failed">复制失败，请手动选中内容复制</string>
     <string name="chat_copy_last_message">复制最后消息</string>
     <string name="chat_copy_full_turn">复制完整内容</string>
     <string name="close">关闭</string>
@@ -127,12 +128,18 @@
     <string name="attachment_lines">%1$d 行</string>
     <string name="attachment_chars_unit">字符</string>
     <string name="question_title">交互提问 %1$d/%2$d</string>
+    <string name="question_description">详细说明</string>
     <string name="question_free_input_tag">自由输入</string>
     <string name="question_multi_tag">多选</string>
     <string name="question_single_tag">单选</string>
     <string name="question_input_placeholder">请输入您的回答...</string>
     <string name="question_custom_placeholder">其他自定义输入...</string>
     <string name="question_cancel">取消</string>
+    <string name="question_decline">拒绝</string>
+    <string name="question_decline_reason_title">请输入拒绝原因</string>
+    <string name="question_decline_reason_placeholder">请填写拒绝原因...</string>
+    <string name="question_decline_reason_back">返回</string>
+    <string name="question_decline_reason_submit">提交</string>
     <string name="question_prev">上一步</string>
     <string name="question_next">下一步</string>
     <string name="question_submit">提交全部答案</string>
@@ -648,7 +655,7 @@
     <string name="term_title">终端</string>
     <string name="term_unavailable">本地终端不可用</string>
     <string name="term_unavailable_hint">当前端为遥控端，远程终端将在后续版本接入</string>
-    <!-- 工作区错误消息（WorkspaceViewModel，UiMessage） -->
+    <!-- 工作区错误消息（ArWorkspaceViewModel，UiMessage） -->
     <string name="err_select_project_or_conversation">请先选择项目以创建会话，或选择一个已有会话</string>
     <string name="err_engine_not_ready">Engine 尚未就绪,请稍后</string>
     <string name="err_select_model_first">请先在输入框选择模型</string>
@@ -916,10 +923,6 @@
     <string name="skill_download_url">下载地址</string>
     <string name="skill_url_placeholder">https://example.com/skills/my-skill.zip</string>
     <string name="mcp_configuration_json">MCP 配置 JSON</string>
-    <string name="settings_motion_title">界面动效</string>
-    <string name="settings_motion_desc">减弱动效会关闭持续动画与过渡，任务状态和数量仍会正常显示。此选项仅影响当前设备。</string>
-    <string name="settings_motion_standard">标准动效</string>
-    <string name="settings_motion_reduced">减弱动效</string>
     <string name="settings_sandbox_load_failed">读取沙盒状态失败：%1$s</string>
     <string name="settings_sandbox_retry">重新读取</string>
     <string name="settings_sandbox_shell">Shell：%1$s</string>
@@ -1140,9 +1143,6 @@
     <string name="ar_agents_assistant_only">仅用于助理模式执行任务</string>
     <string name="ar_agents_key_missing">Key 已失效（原 %1$s）</string>
     <string name="ar_settings_topbar_home">返回首页</string>
-    <string name="ar_settings_topbar_primary_chat">主要聊天</string>
-    <string name="ar_settings_topbar_main_session">主会话</string>
-    <string name="ar_settings_topbar_new_session">新会话</string>
     <string name="ar_settings_topbar_assistant">助理</string>
     <string name="ar_settings_topbar_work">工作</string>
     <string name="ar_settings_provider_keys_count">%1$d 个密钥</string>
@@ -1164,8 +1164,6 @@
     <string name="ar_settings_current_project">当前设置项目</string>
     <string name="ar_settings_theme">主题</string>
     <string name="ar_settings_theme_hint">调整当前设备的界面配色。</string>
-    <string name="ar_settings_motion_level">动效强度</string>
-    <string name="ar_settings_motion_hint">减少界面中的持续动画和过渡。</string>
     <string name="ar_settings_display_language">显示语言</string>
     <string name="ar_plan_subtask_count">%1$d 项子任务</string>
     <string name="ar_overview_plans_title">计划与子步骤</string>
@@ -1190,6 +1188,7 @@
     <string name="ar_overview_view_spec">Spec</string>
     <string name="ar_overview_view_report">验收报告</string>
     <string name="ar_workspace_create_title">新建工作区</string>
+    <string name="ar_workspace_pick_dir_title">选择工作区目录</string>
     <string name="ar_workspace_name_placeholder">工作区名称</string>
     <string name="ar_workspace_dir_placeholder">项目目录路径（例如 ~/Projects/demo）</string>
     <string name="ar_workspace_create_submit">创建工作区</string>
@@ -1209,13 +1208,18 @@
     <string name="ar_menu_delete">删除</string>
     <string name="ar_menu_rename">改名</string>
     <string name="ar_more_actions">更多操作</string>
-    <string name="ar_delete_workspace_title">删除项目</string>
-    <string name="ar_delete_workspace_message">确定删除项目「%1$s」吗？该项目下的所有会话也会被删除，此操作不可撤销。</string>
-    <string name="ar_delete_session_title">删除会话</string>
-    <string name="ar_delete_session_message">确定删除会话「%1$s」吗？此操作不可撤销。</string>
     <string name="ar_session_untitled">未命名会话</string>
     <!-- 关闭窗口时的退出确认 -->
     <string name="app_close_confirm_title">确认退出</string>
     <string name="app_close_confirm_message">确定要退出 Mederi 吗？未完成的任务将被中断。</string>
     <string name="app_close_confirm_exit">退出</string>
+    <!-- 工作模式左栏会话列表 + 右侧概览升级 -->
+    <string name="ar_left_new_session">新建会话</string>
+    <string name="ar_session_recent_title">[%1$s] %2$s</string>
+    <string name="ar_left_sessions_title">会话</string>
+    <string name="ar_left_sessions_empty">暂无会话</string>
+    <string name="ar_overview_workspace_eyebrow">WORKSPACE</string>
+    <string name="ar_overview_tasks_eyebrow">TASKS</string>
+    <string name="ar_overview_session_plans_title">本会话计划</string>
+    <string name="ar_overview_session_plans_empty">本会话暂无计划</string>
 </resources>

@@ -31,25 +31,42 @@ import xyz.mederi.ui.aeroui.settings.ArSettingsData
 import xyz.mederi.ui.aeroui.settings.ArTunnelState
 import xyz.mederi.ui.aeroui.theme.ArThemeMode
 
+private val DefaultSidebarUncollapsed: StateFlow<Boolean> = MutableStateFlow(false)
+private val DefaultNoLastSession: StateFlow<String?> = MutableStateFlow(null)
+
 /**
- * 设备级偏好源（主题 / 语言 / 减弱动效）。
+ * 设备级偏好源（主题 / 语言）。
  *
- * AGENTS.md §5.7：theme / language / reducedMotion 属 AppState（宿主设备级偏好），不归 AiCore（服务端状态）。
+ * AGENTS.md §5.7：theme / language 属 AppState（宿主设备级偏好），不归 AiCore（服务端状态）。
  * 本接口把 ArUI 数据层与具体 AppState 实现隔离（测试可换内存实现）：
- * - 读侧：StateFlow，与 AppState.theme / language / reducedMotion / selectedProjectId 同源；
+ * - 读侧：StateFlow，与 AppState.theme / language / selectedProjectId 同源；
  *   lastProjectId：上次打开项目（设备级偏好，恢复上次工作区用）；
  * - 写侧：suspend 回调，失败以异常上抛，由仓储包装为 Result（禁止崩溃、禁止静默伪装成功）。
  */
 internal interface ArAppPreferencesSource {
     val theme: StateFlow<ArThemeMode>
     val language: StateFlow<String>
-    val reducedMotion: StateFlow<Boolean>
     /** 上次打开项目（设备级偏好，恢复上次工作区用；null = 无记录） */
     val lastProjectId: StateFlow<String?>
 
+    /** 上次打开会话（设备级偏好，恢复上次会话用；null = 无记录）。默认实现：常量 null + 写入显式失败。 */
+    val lastSessionId: StateFlow<String?> get() = DefaultNoLastSession
+    suspend fun setLastSessionId(sessionId: String?) {
+        throw UnsupportedOperationException("Last session preferences require the real host")
+    }
+
+    /** 左侧手风琴是否手动收起（设备级偏好）。默认实现：常量未收起 + 写入显式失败。 */
+    val leftSidebarCollapsed: StateFlow<Boolean> get() = DefaultSidebarUncollapsed
+    val rightSidebarCollapsed: StateFlow<Boolean> get() = DefaultSidebarUncollapsed
+    suspend fun setLeftSidebarCollapsed(collapsed: Boolean) {
+        throw UnsupportedOperationException("Sidebar collapse preferences require the real host")
+    }
+    suspend fun setRightSidebarCollapsed(collapsed: Boolean) {
+        throw UnsupportedOperationException("Sidebar collapse preferences require the real host")
+    }
+
     suspend fun setTheme(theme: ArThemeMode)
     suspend fun setLanguage(language: String)
-    suspend fun setReducedMotion(enabled: Boolean)
     /** 记录上次打开项目（null = 清除记录） */
     suspend fun setLastProjectId(projectId: String?)
 }
@@ -61,7 +78,7 @@ internal interface ArAppPreferencesSource {
  * - sandboxStatuses / sandboxes 为本地投影：契约无沙箱批量流，由 [getSandboxStatus] / [updateSandboxSettings]
  *   成功后更新并随 [observeSettings] 发出（首版初始为空 map，按项目懒填充）；
  * - agents / agentConcurrency 为本地投影：订阅 observeSettings 时懒加载一次 + 写侧成功后重拉刷新；
- * - 设备级偏好（theme / language / reducedMotion）走 [appPreferences]，不进 AiCore（AGENTS.md §5.7）；
+ * - 设备级偏好（theme / language）走 [appPreferences]，不进 AiCore（AGENTS.md §5.7）；
  * - 远程遥控走 [remoteHost] 宿主能力：读侧 combine 进 observeSettings，写侧转调宿主回调；
  *   null = 平台不支持，读侧 supported=false、写侧 Result.failure（不伪装成功）；
  * - dismissNotification 首版占位返回 success（通知不来自真实数据源）；
@@ -90,15 +107,13 @@ internal class ArCoreSettingsRepository(
             aiCore.providers,
             appPreferences.theme,
             appPreferences.language,
-            appPreferences.reducedMotion,
             sandboxStatuses,
-        ) { providers, theme, language, reducedMotion, statuses ->
+        ) { providers, theme, language, statuses ->
             ArSettingsData(
                 providers = providers,
                 builtinPresets = aiCore.builtinPresets,
                 theme = theme,
                 language = language,
-                reducedMotion = reducedMotion,
                 sandboxStatuses = statuses,
             )
         }
@@ -231,8 +246,15 @@ internal class ArCoreSettingsRepository(
     override suspend fun setLanguage(language: String): Result<Unit> =
         runCatching { appPreferences.setLanguage(language) }
 
-    override suspend fun setReducedMotion(enabled: Boolean): Result<Unit> =
-        runCatching { appPreferences.setReducedMotion(enabled) }
+    override fun observeSidebarCollapsed(): Flow<ArSidebarCollapsed> =
+        combine(appPreferences.leftSidebarCollapsed, appPreferences.rightSidebarCollapsed) { left, right ->
+            ArSidebarCollapsed(left, right)
+        }
+
+    override suspend fun setSidebarCollapsed(collapsed: ArSidebarCollapsed): Result<Unit> = runCatching {
+        appPreferences.setLeftSidebarCollapsed(collapsed.left)
+        appPreferences.setRightSidebarCollapsed(collapsed.right)
+    }
 
     /** 上次打开项目：读侧转发 [appPreferences.lastProjectId]（AppState 设备级偏好同源，StateFlow 本身即 Flow）。 */
     fun observeLastProjectId(): Flow<String?> = appPreferences.lastProjectId
@@ -243,6 +265,13 @@ internal class ArCoreSettingsRepository(
      */
     suspend fun setLastProjectId(projectId: String?): Result<Unit> =
         runCatching { appPreferences.setLastProjectId(projectId) }
+
+    /** 上次打开会话：读侧转发 [appPreferences.lastSessionId]（AppState 设备级偏好同源）。 */
+    fun observeLastSessionId(): Flow<String?> = appPreferences.lastSessionId
+
+    /** 记录上次打开会话（null = 清除记录）；回调异常经 Result 上抛，不崩溃。 */
+    suspend fun setLastSessionId(sessionId: String?): Result<Unit> =
+        runCatching { appPreferences.setLastSessionId(sessionId) }
 
     // ── 供应商域（与 AiCore 同签名直通，透传返回） ──
 

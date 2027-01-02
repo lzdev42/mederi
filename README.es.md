@@ -23,8 +23,6 @@ Los builds de release se publican como artefactos separados:
 ## Build y tests
 
 ```bash
-./gradlew :inkcompose:jvmTest     # red de pruebas principal
-./gradlew :inkcompose:assemble    # construir todos los targets
 ./gradlew :app:shared:jvmTest     # pruebas del módulo shared
 ./gradlew :core:jvmTest           # pruebas de core
 ```

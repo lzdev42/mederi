@@ -91,6 +91,10 @@ class SessionManagerImpl(
     private val artifactReferenceGuard: xyz.mederi.artifact.ArtifactReferenceGuard? = null,
     /** 影子仓库服务（持久化模式由 Mederi.create 单例注入；纯内存/测试为 null）。 */
     private val shadowRepoService: xyz.mederi.shadow.ShadowRepoService? = null,
+    /** MCP 连接失败回调（装配层接 markUnavailable + 全量体检重置），透传给 [TurnExecutor]。 */
+    private val mcpOnConnectionFailure: suspend (String) -> Unit = {},
+    /** 新会话成功落库后的回调（装配层接 MCP 全量体检重置与立即执行）。 */
+    private val onSessionCreated: suspend () -> Unit = {},
 ) : SessionManager {
 
     private val turnExecutor = TurnExecutor(
@@ -103,6 +107,7 @@ class SessionManagerImpl(
         diffStore = diffStore,
         requirementManager = requirementManager,
         mcpConnector = mcpConnector,
+        mcpOnConnectionFailure = mcpOnConnectionFailure,
         skills = skills,
         subagentConfigManager = subagentConfigManager,
         compactionThresholdPercent = compactionThresholdPercent,  // 新增
@@ -164,6 +169,7 @@ class SessionManagerImpl(
                 timestamp = now
             )
         )
+        onSessionCreated()
         return session
     }
 
@@ -207,6 +213,7 @@ class SessionManagerImpl(
                 timestamp = now
             )
         )
+        onSessionCreated()
         return session
     }
 
@@ -355,12 +362,18 @@ class SessionManagerImpl(
         DebugLog.event("SessionMgr", "deactivateSkill: sessionId=$id, skill=$skillName, active=${current.size}")
     }
 
-    override suspend fun resolveQuestion(id: String, questionId: String, answers: List<List<String>>) {
+    override suspend fun resolveQuestion(
+        id: String,
+        questionId: String,
+        answers: List<List<String>>,
+        declined: Boolean,
+        declineReason: String?
+    ) {
         // 与 [resolvePlanApproval] 同款守卫：resolve 失败（会话无此挂起问题）必须抛错上抛。
         // 旧行为把 false 静默吞掉、桥层 runCatching 包装成 Result.success —— UI 侧"提交问题"
         // 无声无息地伪装成功，卡片既不消失也不报错（真实现：会话/问题 ID 不匹配时用户
         // 只看到按钮"没反应"）。不兜底原则：调用方必须拿到失败才能向用户反馈。
-        val resolved = turnExecutor.resolveQuestion(id, questionId, answers)
+        val resolved = turnExecutor.resolveQuestion(id, questionId, answers, declined, declineReason)
         if (!resolved) throw MederiStateException(
             "No pending question '$questionId' in session '$id' — it may already be answered, declined, or expired."
         )
@@ -368,6 +381,8 @@ class SessionManagerImpl(
 
     override suspend fun getPendingQuestion(id: String): PendingQuestion? =
         turnExecutor.pendingQuestion(id)
+
+    override suspend fun isWaitingOnUser(id: String): Boolean = turnExecutor.isWaitingOnUser(id)
 
     override suspend fun getPlanAcceptanceReport(id: String, planId: String): String =
         turnExecutor.getPlanAcceptanceReport(id, planId)
@@ -380,6 +395,17 @@ class SessionManagerImpl(
         val resolved = turnExecutor.resolvePlanApproval(id, planId, approved)
         if (approved && !resolved) throw xyz.mederi.api.exception.MederiStateException(
             "This draft is no longer pending or its approved collector files changed."
+        )
+    }
+
+    override suspend fun resolvePlanVoidRequest(
+        id: String,
+        planId: String,
+        approved: Boolean
+    ) {
+        val resolved = turnExecutor.resolveVoidRequest(id, planId, approved)
+        if (!resolved) throw xyz.mederi.api.exception.MederiStateException(
+            "This plan has no pending void request in session '$id'."
         )
     }
 

@@ -6,7 +6,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import xyz.mederi.core.contract.ToolArgParser
-import xyz.mederi.ui.components.parseAskItems
+import xyz.mederi.ui.common.parseAskItems
 
 /**
  * parseAskItems 回归测试（ask_user 已回答显示修复的 UI 侧）。

@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>ArUI · AI 工作日志（原型）</title>
+<style>
+  :root {
+    --canvas: #0b0d0e; --panel: #111416; --panel-2: #161a1c; --float: #1b2023;
+    --hover: rgba(255,255,255,.045); --active: rgba(255,255,255,.07);
+    --line: rgba(255,255,255,.055); --line-strong: rgba(255,255,255,.10);
+    --text: #e9edeb; --text-2: #a3ada8; --text-3: #6f7a75;
+    --accent: #8fbca8; --accent-strong: #aad4c2; --accent-soft: rgba(143,188,168,.13);
+    --amber: #d6b170; --amber-soft: rgba(214,177,112,.13);
+    --font: -apple-system, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+    --mono: "SF Mono", ui-monospace, Menlo, monospace;
+  }
+  :root[data-theme="light"] {
+    --canvas: #f4f5f3; --panel: #fbfbfa; --panel-2: #ffffff; --float: #ffffff;
+    --hover: rgba(0,0,0,.035); --active: rgba(0,0,0,.055);
+    --line: rgba(0,0,0,.07); --line-strong: rgba(0,0,0,.12);
+    --text: #1c2022; --text-2: #58625d; --text-3: #8a938e;
+    --accent: #3f7a63; --accent-strong: #2f6a54; --accent-soft: rgba(63,122,99,.10);
+    --amber: #96702c; --amber-soft: rgba(150,112,44,.12);
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--canvas); color: var(--text); font: 13px/1.5 var(--font); -webkit-font-smoothing: antialiased; overflow: hidden; }
+
+  .app { display: grid; grid-template-columns: 288px minmax(0,1fr) 0px; height: 100vh; transition: grid-template-columns .28s cubic-bezier(.4,0,.2,1); }
+  .app.reader-open { grid-template-columns: 288px minmax(0,1fr) 520px; }
+
+  /* ── 左栏（占位，不是本次设计重点） ── */
+  .rail { background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
+  .rail-head { display: flex; align-items: center; gap: 18px; padding: 20px 16px 8px; }
+  .tab { position: relative; font-size: 13px; color: var(--text-3); padding: 2px 0 6px; }
+  .tab.on { color: var(--text); font-weight: 600; }
+  .tab.on::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; border-radius: 2px; background: var(--accent); }
+  .new-btn { margin: 12px 14px 10px; height: 36px; border: 0; border-radius: 9px; background: var(--active); color: var(--text); font: 500 12.5px var(--font); display: flex; align-items: center; justify-content: center; }
+  .groups { flex: 1; overflow: auto; padding: 2px 8px; }
+  .gh { padding: 10px 8px 6px; color: var(--text-2); font-size: 12.5px; font-weight: 600; }
+  .sr { padding: 7px 8px; border-radius: 8px; color: var(--text-2); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sr.on { background: var(--active); color: var(--text); }
+  .rail-foot { border-top: 1px solid var(--line); padding: 10px 14px; display: flex; align-items: center; gap: 8px; color: var(--text-2); font-size: 12.5px; }
+  .rail-foot button { margin-left: auto; background: transparent; border: 0; color: var(--text-3); cursor: pointer; font: 12px var(--font); padding: 4px 8px; border-radius: 7px; }
+  .rail-foot button:hover { background: var(--hover); color: var(--text); }
+
+  /* ── 中列：对话（占位） ── */
+  .center { display: flex; flex-direction: column; min-height: 0; background: var(--canvas); }
+  .stream { flex: 1; overflow: auto; padding: 28px 0 16px; }
+  .col { width: min(700px, calc(100% - 48px)); margin: 0 auto; }
+  .msg-user { display: flex; justify-content: flex-end; margin: 0 0 20px; }
+  .bubble { max-width: 82%; padding: 10px 14px; border-radius: 14px 14px 4px 14px; background: var(--panel-2); font-size: 13px; }
+  .prose { font-size: 13.5px; line-height: 1.75; color: var(--text-2); margin: 0 0 18px; }
+  .prose p { margin: 0 0 10px; }
+  .msg-block { padding: 10px 12px; border-radius: 10px; margin: 0 0 14px; transition: background .4s; }
+  .msg-block.flash { background: var(--accent-soft); }
+  .msg-tag { font: 11px var(--mono); color: var(--text-3); margin-bottom: 6px; }
+
+  /* ── 右侧手风琴：浮层，只是入口 ── */
+  .side { position: fixed; right: 0; top: 0; bottom: 0; width: 336px; background: var(--panel); display: flex; flex-direction: column; transition: transform .22s ease, opacity .22s ease; }
+  .side.hidden { transform: translateX(100%); opacity: 0; pointer-events: none; }
+  .side-head { padding: 16px 18px 6px; font-size: 11px; color: var(--text-3); letter-spacing: .04em; }
+  .side-body { flex: 1; overflow: auto; padding: 4px 10px 16px; }
+  .ov-row { display: flex; align-items: center; gap: 10px; padding: 10px 10px; border-radius: 10px; cursor: pointer; }
+  .ov-row:hover { background: var(--hover); }
+  .ov-row .arname { font-size: 12.5px; color: var(--text); flex: 1; }
+  .ov-row .arnote { font-size: 11px; color: var(--text-3); }
+  .ov-row.entry-log { background: var(--accent-soft); }
+  .ov-row.entry-log .arname { color: var(--accent-strong); }
+  .rule { height: 1px; background: var(--line); margin: 8px 6px; }
+
+  /* ── 右侧弹出容器：日志阅读器 ── */
+  .reader { min-width: 0; overflow: hidden; background: var(--panel); display: flex; flex-direction: column; }
+  .r-head { display: flex; align-items: center; gap: 8px; padding: 16px 18px 10px; }
+  .r-title { font-size: 13px; font-weight: 600; color: var(--text); }
+  .r-sub { font: 11px var(--mono); color: var(--text-3); margin-left: 2px; }
+  .r-close { margin-left: auto; border: 0; background: transparent; color: var(--text-3); cursor: pointer; border-radius: 7px; padding: 4px 8px; font: 12px var(--font); }
+  .r-close:hover { background: var(--hover); color: var(--text); }
+  .r-body { flex: 1; overflow: auto; padding: 4px 14px 24px; }
+
+  .day { padding: 12px 6px 6px; font: 11px var(--mono); color: var(--text-3); letter-spacing: .05em; }
+
+  /* 日志行：时间 · 类型 · 标题 · 结果 */
+  .logrow { border-radius: 10px; padding: 8px 8px 8px 6px; cursor: pointer; }
+  .logrow:hover { background: var(--hover); }
+  .lrow-main { display: flex; align-items: baseline; gap: 10px; }
+  .ltime { font: 11.5px var(--mono); color: var(--text-3); width: 44px; flex: none; }
+  .lkind { font-size: 11px; width: 62px; flex: none; color: var(--text-2); }
+  .lkind.plan { color: var(--accent-strong); }
+  .lkind.err { color: var(--amber); }
+  .ltitle { font-size: 12.5px; color: var(--text); flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .lres { font: 11.5px var(--mono); color: var(--text-3); flex: none; }
+  .lres.ok { color: var(--accent); }
+  .lres.bad { color: var(--amber); }
+  .lchev { color: var(--text-3); font-size: 10px; width: 12px; text-align: center; flex: none; transition: transform .16s; }
+  .logrow.expanded .lchev { transform: rotate(90deg); }
+
+  /* 缩进区（子任务 / 细节） */
+  .losub { margin: 2px 0 2px 26px; padding-left: 12px; border-left: 1px solid var(--line); display: none; }
+  .logrow.expanded > .losub { display: block; }
+  .subrow { display: flex; align-items: baseline; gap: 10px; padding: 6px 6px; border-radius: 8px; cursor: pointer; }
+  .subrow:hover { background: var(--hover); }
+  .subrow .stime { font: 11px var(--mono); color: var(--text-3); width: 42px; flex: none; }
+  .subrow .slabel { font-size: 12px; color: var(--text-2); flex: 1; }
+  .subrow .sres { font: 11px var(--mono); color: var(--text-3); }
+  .subrow .sres.ok { color: var(--accent); }
+  .subrow .sres.bad { color: var(--amber); }
+  .subrow.open .slabel { color: var(--text); }
+
+  .detail { display: none; margin: 2px 0 10px 12px; padding: 10px 12px; border-radius: 10px; background: var(--panel-2); }
+  .detail.open { display: block; }
+  .dline { display: flex; gap: 10px; font-size: 12px; color: var(--text-3); padding: 3px 0; }
+  .dline b { color: var(--text-2); font-weight: 500; }
+  .dline .q { color: var(--text-2); }
+  .dq { margin: 6px 0; padding: 8px 10px; border-left: 2px solid var(--line-strong); color: var(--text-2); font-size: 12px; line-height: 1.6; }
+  .dacts { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+  .dbtn { border: 0; background: var(--active); color: var(--text-2); font: 11.5px var(--font); padding: 4px 10px; border-radius: 7px; cursor: pointer; }
+  .dbtn:hover { background: var(--hover); color: var(--text); }
+  .dfiles { margin-top: 6px; }
+  .drow { display: flex; gap: 8px; align-items: baseline; font-size: 12px; padding: 2px 0; }
+  .drow .fn { font: 11.5px var(--mono); color: var(--text-2); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .drow .stat { font: 11px var(--mono); color: var(--text-3); }
+  .drow .stat b { color: var(--accent); font-weight: 500; }
+  .drow .stat i { color: var(--amber); font-style: normal; }
+  .hint { font-size: 11px; color: var(--text-3); padding: 10px 6px 0; }
+</style>
+</head>
+<body>
+<div class="app" id="app">
+
+  <!-- 左栏占位 -->
+  <aside class="rail">
+    <div class="rail-head">
+      <span class="tab">助理</span><span class="tab on">工作</span>
+    </div>
+    <button class="new-btn">＋ 新建会话</button>
+    <div class="groups">
+      <div class="gh">mederi</div>
+      <div class="sr on">ArUI 布局层级重构</div>
+      <div class="sr">左侧会话列表与右侧概览 UI 重构</div>
+      <div class="sr">流式连接中断回复不完整</div>
+      <div class="sr">模型元数据升级</div>
+      <div class="sr">错误提示 UX</div>
+    </div>
+    <div class="rail-foot">设置<button onclick="toggleTheme()">切换主题</button></div>
+  </aside>
+
+  <!-- 中列对话（占位） -->
+  <main class="center">
+    <div class="stream" id="stream">
+      <div class="col">
+        <div class="msg-user"><div class="bubble">对话列居中不该被左栏开合影响，只有右侧弹窗能挤压它。</div></div>
+        <div class="msg-block" id="msg-1836">
+          <div class="msg-tag">19:36</div>
+          <div class="prose"><p>已把左侧面板移出排版占位，改为覆盖层；现在开始跑子任务 2 的验收。</p></div>
+        </div>
+        <div class="msg-block" id="msg-1940">
+          <div class="msg-tag">19:40</div>
+          <div class="prose"><p>验收不通过：对话列中心期望 800，实测 1000 —— 左侧槽还在占宽度。重试。</p></div>
+        </div>
+        <div class="msg-block" id="msg-1944">
+          <div class="msg-tag">19:44</div>
+          <div class="prose"><p>已修正：子任务 2 验收通过（3/3）。</p></div>
+        </div>
+        <div class="msg-block" id="msg-2005">
+          <div class="msg-tag">20:05</div>
+          <div class="prose"><p>已给 plan-writing 加三条规则：裁决作用对象、不得推翻 PRD、既有断言变更清单。</p></div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- 右侧手风琴（浮层）：只是一个入口 -->
+  <aside class="side" id="side">
+    <div class="side-head">会话概览</div>
+    <div class="side-body">
+      <div class="ov-row entry-log" onclick="openReader()">
+        <span class="arname">AI 工作日志</span>
+        <span class="arnote">今天 6 条 ›</span>
+      </div>
+      <div class="rule"></div>
+      <div class="ov-row"><span class="arname">上下文</span><span class="arnote">62%</span></div>
+      <div class="ov-row"><span class="arname">计划</span><span class="arnote">1 个执行中</span></div>
+      <div class="ov-row"><span class="arname">待办</span><span class="arnote">2</span></div>
+      <div class="ov-row"><span class="arname">子代理</span><span class="arnote">0</span></div>
+      <div class="ov-row"><span class="arname">工具</span><span class="arnote">3</span></div>
+      <div class="ov-row"><span class="arname">原始消息</span><span class="arnote">›</span></div>
+    </div>
+  </aside>
+
+  <!-- 右侧弹出容器：日志阅读器 -->
+  <section class="reader" id="reader">
+    <div class="r-head">
+      <span class="r-title">AI 工作日志</span>
+      <span class="r-sub">plan_a1b2c3</span>
+      <button class="r-close" onclick="closeReader()">关闭</button>
+    </div>
+    <div class="r-body">
+
+      <div class="day">今天 · 12-28</div>
+
+      <!-- 计划块 -->
+      <div class="logrow" onclick="toggleRow(this)">
+        <div class="lrow-main">
+          <span class="ltime">19:22</span>
+          <span class="lkind plan">执行计划</span>
+          <span class="ltitle">ArUI 布局层级重构</span>
+          <span class="lres ok">36 分钟</span>
+          <span class="lchev">›</span>
+        </div>
+        <div class="losub">
+          <div class="subrow" onclick="toggleSub(this, event)">
+            <span class="stime">19:31</span><span class="slabel">子任务 1 · 布局骨架</span><span class="sres ok">通过 3/3</span>
+          </div>
+          <div class="detail">
+            <div class="dline"><b>验收</b><span>19:31 3 项契约用例全过（中心差 0 · 手风琴不占宽 · 弹窗挤压）</span></div>
+            <div class="dline"><b>改动</b><span>2 个文件 <b>+180 −22</b></span></div>
+            <div class="dacts"><button class="dbtn" onclick="locate('msg-1836', event)">在对话中定位</button></div>
+          </div>
+
+          <div class="subrow" onclick="toggleSub(this, event)">
+            <span class="stime">19:36</span><span class="slabel">子任务 2 · 手风琴自动显隐</span><span class="sres bad">出错 1 次 → 通过</span>
+          </div>
+          <div class="detail">
+            <div class="dline"><b>19:36</b><span>派发执行器，用时 8 分钟</span></div>
+            <div class="dline"><b>19:40</b><span>验收不通过：对话列中心 期望 <b>800</b>，实测 <b>1000</b></span></div>
+            <div class="dline"><b>19:40</b><span>AI 说：</span></div>
+            <div class="dq">左侧槽还在 Row 里占宽度，把它移出排版占位、改成覆盖层再验。</div>
+            <div class="dline"><b>19:44</b><span>重试通过（3/3） · 工具调用 6 次（读 4 · 写 1 · 命令 1）</span></div>
+            <div class="dfiles">
+              <div class="drow"><span class="fn">ui/aeroui/workspace/ArWorkspaceScreen.kt</span><span class="stat"><b>+142</b> <i>−18</i></span></div>
+              <div class="drow"><span class="fn">ui/aeroui/workspace/ArPaneSlide.kt</span><span class="stat"><b>+38</b> <i>−4</i></span></div>
+            </div>
+            <div class="dacts"><button class="dbtn" onclick="locate('msg-1940', event)">在对话中定位</button></div>
+          </div>
+
+          <div class="subrow" onclick="toggleSub(this, event)">
+            <span class="stime">19:52</span><span class="slabel">子任务 3 · 右侧弹窗统一容器</span><span class="sres ok">通过 2/2</span>
+          </div>
+          <div class="detail">
+            <div class="dline"><b>验收</b><span>19:52 阅读器 / 浏览器同容器切换正常</span></div>
+            <div class="dline"><b>改动</b><span>3 个文件 <b>+90 −56</b></span></div>
+            <div class="dacts"><button class="dbtn" onclick="locate('msg-1944', event)">在对话中定位</button></div>
+          </div>
+
+          <div class="subrow" style="cursor:default">
+            <span class="stime">19:58</span><span class="slabel"><b>交付</b> · 7 个文件 +412 −96</span><span class="sres ok">计划完成</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 直接修改 -->
+      <div class="logrow" onclick="toggleRow(this)">
+        <div class="lrow-main">
+          <span class="ltime">20:05</span>
+          <span class="lkind">直接修改</span>
+          <span class="ltitle">给 plan-writing 加三条规则（无计划）</span>
+          <span class="lres">1 个文件 +26 −0</span>
+          <span class="lchev">›</span>
+        </div>
+        <div class="losub">
+          <div class="detail" style="margin-left:0">
+            <div class="dline"><b>AI 说：</b></div>
+            <div class="dq">在计划里补上现有断言改动清单、裁决作用对象和 PRD 优先权三条硬约束。</div>
+            <div class="drow"><span class="fn">skills/plan-writing/SKILL.md</span><span class="stat"><b>+26</b> <i>−0</i></span></div>
+            <div class="dacts"><button class="dbtn" onclick="locate('msg-2005', event)">在对话中定位</button></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 出错 -->
+      <div class="logrow" onclick="toggleRow(this)">
+        <div class="lrow-main">
+          <span class="ltime">20:12</span>
+          <span class="lkind err">出错</span>
+          <span class="ltitle">供应商 400：缺 input[1].output</span>
+          <span class="lres bad">重试 1 次后成功</span>
+          <span class="lchev">›</span>
+        </div>
+        <div class="losub">
+          <div class="detail" style="margin-left:0">
+            <div class="dline"><b>20:12</b><span>工具输出为空，请求被供应商拒绝</span></div>
+            <div class="dline"><b>20:12</b><span>AI 说：改成占位 (no output) 后重发</span></div>
+            <div class="dacts"><button class="dbtn" onclick="locate('msg-1944', event)">在对话中定位</button></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="hint">行内展开看细节 · 「在对话中定位」跳到对话里当时那条消息</div>
+    </div>
+  </section>
+</div>
+
+<script>
+  const app = document.getElementById('app');
+  const side = document.getElementById('side');
+  const reader = document.getElementById('reader');
+
+  function openReader() {
+    app.classList.add('reader-open');
+    side.classList.add('hidden');
+  }
+  function closeReader() {
+    app.classList.remove('reader-open');
+    side.classList.remove('hidden');
+  }
+  function toggleRow(el) {
+    el.classList.toggle('expanded');
+  }
+  function toggleSub(el, e) {
+    e.stopPropagation();
+    el.classList.toggle('open');
+    let d = el.nextElementSibling;
+    if (d && d.classList.contains('detail')) d.classList.toggle('open');
+  }
+  function locate(id, e) {
+    e.stopPropagation();
+    closeReader();
+    const target = document.getElementById(id);
+    if (!target) return;
+    target.scrollIntoView({behavior:'smooth', block:'center'});
+    target.classList.add('flash');
+    setTimeout(() => target.classList.remove('flash'), 1600);
+  }
+  function toggleTheme() {
+    const root = document.documentElement;
+    root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
+  }
+  // 预览默认打开日志阅读器；点「关闭」回手风琴，再点「AI 工作日志」重新打开
+  openReader();
+</script>
+</body>
+</html>

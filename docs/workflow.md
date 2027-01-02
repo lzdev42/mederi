@@ -175,4 +175,4 @@ AUTONOMOUS → 计划自动批准（自己批准自己），立即执行
 | `core/.../prompt/SystemPrompts.kt` | 提示词骨架（身份/原则/工具清单/分诊工作流） |
 | `core/.../prompt/PromptGuides.kt` | 提示词教程素材（SANDBOX_USAGE 等） |
 | `app/.../contract/SandboxHooks.kt` | 设置页沙盒状态接口 |
-| `app/.../ui/settings/SettingsScreen.kt` | 设置页（含沙盒状态卡 + 全局白名单编辑器） |
+| `app/.../aeroui/settings` 下的 `ArSettingsScreen.kt`（沙盒段在 `ArSandboxSettings.kt`） | 设置页（含沙盒状态卡 + 全局白名单编辑器） |

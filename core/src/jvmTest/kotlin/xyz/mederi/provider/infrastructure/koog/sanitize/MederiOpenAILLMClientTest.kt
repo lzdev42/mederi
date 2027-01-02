@@ -473,6 +473,74 @@ class MederiOpenAILLMClientTest {
         assertEquals(5, end.metaInfo.outputTokensCount)
     }
 
+    // ------------------------------------------------------------------
+    // 同 chunk 双字段（content + reasoning_content）：按「延续上一段」决定块内先后，
+    // 否则推理尾巴被排到正文之后，落库成交错的 推理|正文|推理|正文。
+    // ------------------------------------------------------------------
+
+    private fun streamChunk(content: String? = null, reasoning: String? = null, finish: String? = null) =
+        SanitizedStreamResponse(
+            choices = listOf(
+                SanitizedStreamChoice(
+                    delta = SanitizedStreamDelta(content = content, reasoningContent = reasoning),
+                    finishReason = finish.orEmpty(),
+                    index = 0,
+                )
+            ),
+            created = 0L,
+            id = "1",
+            model = "test",
+            objectType = "chat.completion.chunk",
+        )
+
+    @Test
+    fun `dual-field chunk during reasoning flushes reasoning tail before content`() = runBlocking {
+        // deepseek 式切换点挤块：推理流中一个 chunk 同时带 reasoning 尾巴与正文开头
+        val response = flowOf(
+            streamChunk(reasoning = "R1."),
+            streamChunk(reasoning = "R2-tail", content = "T1"),
+            streamChunk(content = "T2"),
+            streamChunk(finish = "stop"),
+        )
+
+        val frames = makeClient().processStreamingFlow(response).toList()
+
+        // R1+R2 合并为一段推理（双字段块的推理尾巴不被正文切开），正文为另一段
+        assertEquals(
+            listOf("R1.R2-tail"),
+            frames.filterIsInstance<StreamFrame.ReasoningComplete>().map { it.content.joinToString("") },
+            "推理应合并为一段 Complete: $frames"
+        )
+        assertEquals(listOf("T1T2"), frames.filterIsInstance<StreamFrame.TextComplete>().map { it.text })
+        assertTrue(
+            frames.indexOfFirst { it is StreamFrame.ReasoningComplete } < frames.indexOfFirst { it is StreamFrame.TextComplete },
+            "推理 Complete 应先于正文 Complete: $frames"
+        )
+    }
+
+    @Test
+    fun `dual-field chunk during content keeps content first`() = runBlocking {
+        // 正文流中一个 chunk 同时带正文增量与新推理段开头：延续上一段（正文），content 先处理
+        val response = flowOf(
+            streamChunk(reasoning = "R1."),
+            streamChunk(content = "T1"),
+            streamChunk(content = "T2", reasoning = "R2"),
+            streamChunk(reasoning = "R3"),
+            streamChunk(finish = "stop"),
+        )
+
+        val frames = makeClient().processStreamingFlow(response).toList()
+
+        assertEquals(listOf("R1."), frames.filterIsInstance<StreamFrame.ReasoningComplete>().map { it.content.joinToString("") }.filter { it == "R1." })
+        assertEquals(listOf("T1T2"), frames.filterIsInstance<StreamFrame.TextComplete>().map { it.text })
+        // R2+R3 合并为一段新推理且排在正文之后
+        assertEquals(listOf("R2R3"), frames.filterIsInstance<StreamFrame.ReasoningComplete>().map { it.content.joinToString("") }.filter { it == "R2R3" })
+        assertTrue(
+            frames.indexOfFirst { it is StreamFrame.TextComplete } < frames.indexOfLast { it is StreamFrame.ReasoningComplete },
+            "正文后的新推理段应排在正文 Complete 之后: $frames"
+        )
+    }
+
     @Test
     fun `responses streaming handles null content array, cached tokens, and incomplete status`() = runBlocking {
         val rawEvents = listOf(

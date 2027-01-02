@@ -10,10 +10,8 @@ import xyz.mederi.store.SessionStore
 import xyz.mederi.store.SettingsStore
 import xyz.mederi.skills.ConditionalFileFetcher
 import xyz.mederi.skills.GitHubArchiveDownloader
-import xyz.mederi.skills.GitHubOfficialSkillResolver
 import xyz.mederi.skills.JsDelivrConditionalFileFetcher
 import xyz.mederi.skills.OfficialSkillArchiveDownloader
-import xyz.mederi.skills.OfficialSkillRefResolver
 import xyz.mederi.skills.OfficialSkillSource
 import xyz.mederi.skills.OfficialSkillSources
 
@@ -45,17 +43,17 @@ class MederiConfig {
      */
     var workingDirectory: String? = null
 
-    /** 官方 skill 仓库来源（启动同步扫描的仓库清单）。 */
-    var officialSkillSources: List<OfficialSkillSource> = OfficialSkillSources.DEFAULT
+    /**
+     * 内置 skill 仓库来源（唯一内置仓库；技能名单与版本由仓库 skills.json 声明）。
+     * 测试传空列表关闭同步（不触网）。
+     */
+    var builtinSkillSource: OfficialSkillSource? = OfficialSkillSources.MEDERI_SKILLS
 
-    /** 官方 skill 最新引用解析器（release tag / commit 兜底），测试可注入假实现。 */
-    var officialSkillRefResolver: OfficialSkillRefResolver = GitHubOfficialSkillResolver
+    /** skills.json 清单条件 GET 客户端，测试可注入假实现。 */
+    var skillManifestFetcher: ConditionalFileFetcher = JsDelivrConditionalFileFetcher
 
-    /** 官方 skill 压缩包下载器，测试可注入假实现。 */
-    var officialSkillArchiveDownloader: OfficialSkillArchiveDownloader = GitHubArchiveDownloader
-
-    /** CDN 逐文件条件 GET 客户端，测试可注入假实现。 */
-    var cdnSkillFetcher: ConditionalFileFetcher = JsDelivrConditionalFileFetcher
+    /** 仓库 zip 整包下载器，测试可注入假实现。 */
+    var skillArchiveDownloader: OfficialSkillArchiveDownloader = GitHubArchiveDownloader
 
     /**
      * 旧版存储文件清理审批器。

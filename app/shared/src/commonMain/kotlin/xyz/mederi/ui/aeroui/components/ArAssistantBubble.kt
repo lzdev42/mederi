@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import xyz.mederi.ui.aeroui.ArMessageItem
+import xyz.mederi.ui.aeroui.theme.ArType
 import xyz.mederi.ui.aeroui.theme.LocalArColors
 
 /** 模型显示名（[ArMessageItem.authorName] 由投影层填入消息的模型名，空 = 无模型名） */
@@ -69,7 +70,7 @@ fun ArAssistantBubble(
                 if (msg.toolCall == null && metaLine.isNotBlank()) {
                     Text(
                         text = metaLine,
-                        fontSize = 10.sp,
+                        fontSize = ArType.Caption,
                         color = colors.textMuted
                     )
                 }

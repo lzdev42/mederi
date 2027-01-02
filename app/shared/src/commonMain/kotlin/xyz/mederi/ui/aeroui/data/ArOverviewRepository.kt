@@ -62,11 +62,29 @@ interface ArOverviewRepository {
     /** [Core需改动] 对应 `AiCore.compressHistory`，收敛跳过原因为显式返回值 */
     suspend fun compressHistory(conversationId: String): Result<ArCompactionOutcome>
 
-    /** [Core已有] 对应 `AiCore.listMcpServers` 的响应式流封装 */
-    fun observeMcpServers(): Flow<List<ArMcpItem>>
+    /** [Core已有] 对应 `AiCore.listMcpServers(projectId)` 的响应式流封装；projectId = null 为全局展示 */
+    fun observeMcpServers(projectId: String?): Flow<List<ArMcpItem>>
 
-    /** [Core已有] 对应 `AiCore.setMcpServerEnabled` */
-    suspend fun setMcpServerEnabled(name: String, enabled: Boolean): Result<Unit>
+    /** [Core已有] 对应 `AiCore.setMcpServerEnabledForProject` */
+    suspend fun setMcpServerEnabled(projectId: String, name: String, enabled: Boolean): Result<Unit>
+
+    /** [Core已有] 对应 `AiCore.installMcpServer`（标准 mcpServers JSON；校验失败全有或全无，不入库任何条目） */
+    suspend fun installMcpServer(json: String): Result<Unit>
+
+    /** [Core已有] 对应 `AiCore.getMcpServerJson`（取当前配置 JSON） */
+    suspend fun getMcpServerJson(name: String): Result<String>
+
+    /** [Core已有] 对应 `AiCore.updateMcpServer`（单条，条目名须与服务名一致） */
+    suspend fun updateMcpServer(name: String, json: String): Result<Unit>
+
+    /** [Core已有] 对应 `AiCore.deleteMcpServer` */
+    suspend fun deleteMcpServer(name: String): Result<Unit>
+
+    /** [Core已有] 对应 `AiCore.verifyMcpServer`（重新检测并刷新状态缓存） */
+    suspend fun verifyMcpServer(name: String): Result<Unit>
+
+    /** 本地写操作兜底刷新：递增刷新计数，让 [observeMcpServers] 重发一次快照（另由 core MCP_CHANGED 事件驱动）。 */
+    fun refreshMcpServers()
 
     /** [Core已有] 对应 `AiCore.listSkills` 的响应式流封装 */
     fun observeSkills(): Flow<List<ArSkillItem>>

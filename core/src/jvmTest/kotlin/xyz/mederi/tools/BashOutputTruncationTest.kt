@@ -1,7 +1,13 @@
 package xyz.mederi.tools
 
 import kotlinx.coroutines.runBlocking
+import xyz.mederi.tools.sandbox.CommandSandbox
+import xyz.mederi.tools.sandbox.ExecutionPermissionMode
+import xyz.mederi.tools.sandbox.ExecutionPermissions
+import xyz.mederi.tools.sandbox.SandboxManager
+import xyz.mederi.tools.sandbox.SandboxSettings
 import java.io.File
+import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertTrue
 
@@ -14,19 +20,39 @@ class BashOutputTruncationTest {
 
     @Test
     fun oversizedForegroundOutputIsTruncatedForContext() = runBlocking {
-        // sandbox=null 时 prepareCommand 回退到 CommandSandbox(allowedDirectories, emptyList())，
-        // 默认沙箱模式下经 OS 沙箱包装执行；本命令只读 /dev/zero 并写 stdout，受限策略允许。
-        val shell = ShellTools(listOf(System.getProperty("java.io.tmpdir")))
-        val result = shell.runCommand("""head -c 200000 /dev/zero | tr '\0' 'x'""")
-        val output = result.output
+        val dir = createTempDirectory().toFile()
+        try {
+            // Windows 无受限命令沙箱：仅 FULL_ACCESS 授权可裸跑真实 shell；Unix 仍走默认 OS 沙箱。
+            val isWindows = System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
+            val permissions = if (isWindows) SandboxManager().apply {
+                updateSettings("project", SandboxSettings(mode = ExecutionPermissionMode.FULL_ACCESS))
+            } else null
+            val shell = ShellTools(
+                listOf(dir.absolutePath),
+                executionPermissions = permissions?.let {
+                    ExecutionPermissions(it, listOf(dir.absolutePath), "session", projectId = "project")
+                },
+            )
+            // 大输出由 JVM 写临时文件，再经当前平台 shell 回显，避免 Unix-only 管道。
+            File(dir, "large-output.txt").writeText("x".repeat(200_000), Charsets.UTF_8)
+            val command = if (isWindows && CommandSandbox(listOf(dir.absolutePath)).shell == "cmd") {
+                "type large-output.txt"
+            } else {
+                "cat large-output.txt"
+            }
+            val result = shell.runCommand(command, cwd = dir.absolutePath)
+            val output = result.output
 
-        assertTrue(
-            output.length in 64000..65600,
-            "expected output truncated to ~64k chars, got ${output.length}",
-        )
-        assertTrue(output.contains("truncated"), "expected truncation note in output tail")
-        assertTrue(output.contains("chars omitted"), "expected omitted char count in note")
+            assertTrue(
+                output.length in 64000..65600,
+                "expected output truncated to ~64k chars, got ${output.length}",
+            )
+            assertTrue(output.contains("truncated"), "expected truncation note in output tail")
+            assertTrue(output.contains("chars omitted"), "expected omitted char count in note")
 
-        writeObservation(output.length, output.contains("truncated"))
+            writeObservation(output.length, output.contains("truncated"))
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 }

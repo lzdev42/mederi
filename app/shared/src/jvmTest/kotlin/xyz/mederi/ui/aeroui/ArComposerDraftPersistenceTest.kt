@@ -119,7 +119,7 @@ class ArComposerDraftPersistenceTest {
                     currentReasoning = "MEDIUM",
                     onSendMessage = {},
                     onWorkspaceChipClick = {},
-                    onSelectBranch = {},
+                    onBranchChipClick = {},
                     onSelectSandbox = {},
                     onSelectApproval = {},
                     onConfirmModelReasoning = { _, _ -> },

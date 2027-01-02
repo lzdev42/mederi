@@ -14,7 +14,7 @@ import mederi.app.shared.generated.resources.skill_uninstall_failed
 import xyz.mederi.core.contract.AiCore
 import xyz.mederi.core.contract.models.SkillItem
 import xyz.mederi.ui.DebugLog
-import xyz.mederi.ui.UiMessage
+import xyz.mederi.ui.common.UiMessage
 
 /**
  * Skill 唯一真理源（Single Source of Truth）。
@@ -53,6 +53,10 @@ class SkillStore(
             _isRefreshing.value = true
             try {
                 DebugLog.info("SkillStore", "Refreshing skills...")
+                // 先触发官方同步（拉取仓库新增技能/更新），失败不阻塞本地列表读取。
+                aiCore.syncSkills().onFailure {
+                    DebugLog.error("SkillStore", "Sync skills failed: ${it.message}", it)
+                }
                 val listRes = aiCore.listSkills()
                 if (listRes.isSuccess) {
                     val list = listRes.getOrDefault(emptyList())

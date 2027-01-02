@@ -114,7 +114,8 @@ internal fun ArRemoteSettings(remote: ArRemoteSettingsData, onCommand: (ArSettin
                         value = portText,
                         onValueChange = { portText = it; portError = null },
                         label = portLabel,
-                        modifier = Modifier.weight(1f).testTag("ar-remote-port-field"),
+                        modifier = Modifier.weight(1f),
+                        inputTestTag = "ar-remote-port-field",
                     )
                     ArButton(
                         text = stringResource(Res.string.settings_remote_port_save),

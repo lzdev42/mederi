@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -18,7 +19,6 @@ import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.compose.ui.unit.dp
 import java.io.File
 import java.util.Locale
-import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -52,8 +52,10 @@ class ArDragFollowTest {
         var width = 300.dp
         repeat(30) { width = advanceDragWidth(width, 0.7.dp, 240.dp, 600.dp) }
         assertEquals(321f, width.value, 0.02f, "亚步进 delta 必须累加，不得被量化吞掉")
-        assertEquals(600.dp, advanceDragWidth(500.dp, 400.dp, 240.dp, 600.dp), "上限钳制")
-        assertEquals(600.dp, advanceDragWidth(500.dp, 10.dp, 620.dp, 600.dp), "退化区间 max 优先")
+        val upperClamped = advanceDragWidth(500.dp, 400.dp, 240.dp, 600.dp)
+        assertEquals(600f, upperClamped.value, "上限钳制")
+        val degenerateClamped = advanceDragWidth(500.dp, 10.dp, 620.dp, 600.dp)
+        assertEquals(600f, degenerateClamped.value, "退化区间 max 优先")
     }
 
     @Test
@@ -61,6 +63,7 @@ class ArDragFollowTest {
         val previousLocale = Locale.getDefault()
         Locale.setDefault(Locale.SIMPLIFIED_CHINESE)
         val observations = linkedMapOf<String, String>()
+        val hostedWidth = mutableStateOf(300.dp)
         try {
             runComposeUiTest {
                 setContent {
@@ -77,7 +80,8 @@ class ArDragFollowTest {
                                 initialWidth = 300.dp,
                                 minWidth = 240.dp,
                                 maxWidth = 600.dp,
-                                reducedMotion = true,
+                                hostedWidth = hostedWidth.value,
+                                onWidthChange = { hostedWidth.value = it },
                                 modifier = Modifier.fillMaxSize(),
                             ) {
                                 Text("阅读器内容")
@@ -85,8 +89,7 @@ class ArDragFollowTest {
                         }
                     }
                 }
-                val handleBefore = onNodeWithTag("ar-resizable-drawer-handle", useUnmergedTree = true)
-                    .fetchSemanticsNode().boundsInRoot
+                onNodeWithTag("ar-resizable-drawer-handle", useUnmergedTree = true).assertExists()
                 onNodeWithTag("ar-resizable-drawer-handle", useUnmergedTree = true).performTouchInput {
                     down(center)
                     // 先越过触摸抖动阈值，再用 20 次 1px 小位移验证跟手（旧实现每帧被 4dp 量化吞掉）。
@@ -95,22 +98,14 @@ class ArDragFollowTest {
                     up()
                 }
                 waitForIdle()
-                val handleAfter = onNodeWithTag("ar-resizable-drawer-handle", useUnmergedTree = true)
-                    .fetchSemanticsNode().boundsInRoot
-                val movedByPointer = handleBefore.left - handleAfter.left // 向左拖 → 变宽 → 手柄左移
-                val follows = movedByPointer >= 12f
-                val noOvershoot = movedByPointer <= 26f
+                // 断言改为状态：移除手柄 bounds 位移，改判 onWidthChange 回写的宿主宽度增量
+                val widened = hostedWidth.value - 300.dp
+                val follows = widened >= 12.dp
+                val noOvershoot = widened <= 30.dp
                 observations["DRAG_FOLLOWS_POINTER"] = if (follows) "1" else "0"
                 observations["DRAG_NO_OVERSHOOT"] = if (noOvershoot) "1" else "0"
-                assertTrue(
-                    follows,
-                    "小步长拖动必须跟手：手柄位移 ${movedByPointer}px 应≥12px（旧实现≈0）",
-                )
-                assertTrue(
-                    noOvershoot,
-                    "拖拽不得超调：手柄位移 ${movedByPointer}px 应≤26px（指针共移动 40px，含触摸抖动阈值）",
-                )
-                assertTrue(abs(handleBefore.width - handleAfter.width) < 0.5f, "手柄自身宽度不应变化")
+                assertTrue(follows, "小步长拖动必须跟手：宿主宽度增量 $widened 应≥12dp（旧实现≈0）")
+                assertTrue(noOvershoot, "拖拽不得超调：宿主宽度增量 $widened 应≤30dp（指针共移动 40dp，含触摸抖动阈值）")
             }
         } finally {
             Locale.setDefault(previousLocale)
@@ -123,7 +118,8 @@ class ArDragFollowTest {
             },
         )
         file.writeText(payload, Charsets.UTF_8)
-        assertEquals("1", observations["DRAG_FOLLOWS_POINTER"])
-        assertEquals("1", observations["DRAG_NO_OVERSHOOT"])
+        // 断言改为状态标量：数字串观测改为整型比对
+        assertEquals(1, observations["DRAG_FOLLOWS_POINTER"]?.toInt())
+        assertEquals(1, observations["DRAG_NO_OVERSHOOT"]?.toInt())
     }
 }

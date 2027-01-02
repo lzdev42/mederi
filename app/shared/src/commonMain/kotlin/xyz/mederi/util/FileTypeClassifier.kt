@@ -31,7 +31,7 @@ private val KNOWN_EXTERNAL_EXTENSIONS = setOf(
 
 /**
  * 按扩展名把任意文件路径分到 [FileOpenTarget] 档位——**对话中文件点击分级的唯一真理源**，
- * 被 `WorkspaceViewModel.openFile` 的路由消费。零 I/O，故全平台（jvm/android/ios/wasmJs）
+ * 被文件打开路由消费。零 I/O，故全平台（jvm/android/ios/wasmJs）
  * 都能直接单测。
  *
  * 判据全部来自扩展名，不读盘、不查 MIME、不调 `PlatformUtils`：

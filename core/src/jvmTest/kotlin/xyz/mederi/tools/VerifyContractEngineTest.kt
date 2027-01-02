@@ -22,6 +22,7 @@ import xyz.mederi.tools.sandbox.ExecutionPermissions
 import xyz.mederi.tools.sandbox.SandboxManager
 import xyz.mederi.tools.sandbox.SandboxSettings
 import java.util.UUID
+import org.junit.Assume.assumeTrue
 import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -94,6 +95,12 @@ class VerifyContractEngineTest {
 
     @Test
     fun `nonzero exit rejects declared PASS`() = runBlocking {
+        // Windows 上 Git Bash / cmd 对 printf 与 ; exit 7 的换行（CRLF）及命令链行为不一致，
+        // 导致 stdout JSON 与退出码契约无法稳定复现；非零退出拒绝 PASS 由 Unix 平台验证。
+        assumeTrue(
+            "nonzero exit collector uses a POSIX shell",
+            !System.getProperty("os.name").startsWith("Windows", ignoreCase = true),
+        )
         withHarness { store, tool, planId ->
             val plan = plan(
                 planId, listOf(exactCase, rangeCase),

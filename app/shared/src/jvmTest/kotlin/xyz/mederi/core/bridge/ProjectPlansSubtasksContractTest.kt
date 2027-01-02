@@ -109,7 +109,7 @@ class ProjectPlansSubtasksContractTest {
             val root = createTempDirectory(scratch, "plans-subtasks-").toFile()
             val previousHome = System.getProperty("user.home")
             System.setProperty("user.home", File(root, "home").apply { mkdirs() }.absolutePath)
-            val core = MederiAiCore(File(root, "config").path)
+            val core = MederiAiCore(File(root, "config").path, disableStartupNetwork = true)
             try {
                 core.initialize().getOrThrow()
                 core.setWorkingDirectory(File(root, "working").apply { mkdirs() }.path).getOrThrow()

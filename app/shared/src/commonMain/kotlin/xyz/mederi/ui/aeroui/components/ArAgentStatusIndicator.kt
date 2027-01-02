@@ -23,36 +23,34 @@ import xyz.mederi.ui.aeroui.theme.LocalArColors
  * Agent 状态圆点。
  *
  * RUNNING：单色 alpha 呼吸（1200ms 反向，完整 2400ms 周期，与任务运行统一周期一致）；
- * [reducedMotion] = true 时退化为静态实心圆点；其余状态始终静态实心圆点。
+ * 其余状态始终静态实心圆点。
+ *
+ * [breathing] = false 时 RUNNING 也画静态实心圆点：宿主行已经整行扫光（运行态底色扫光），
+ * 同一行不能再叠加第二个循环（规范：文字和单行图标不叠加循环）。
  */
 @Composable
 fun ArAgentStatusIndicator(
     status: ArAgentStatus,
     modifier: Modifier = Modifier,
     size: Dp = 10.dp,
-    reducedMotion: Boolean = false,
+    breathing: Boolean = true,
 ) {
     val colors = LocalArColors.current
 
-    if (status == ArAgentStatus.RUNNING) {
-        val alpha = if (reducedMotion) {
-            1f
-        } else {
-            val transition = rememberInfiniteTransition(label = "ar-agent-running-breath")
-            val breath by transition.animateFloat(
-                initialValue = 0.35f,
-                targetValue = 1f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(
-                        durationMillis = AR_BORDER_BEAM_DURATION_MILLIS / 2,
-                        easing = FastOutSlowInEasing,
-                    ),
-                    repeatMode = RepeatMode.Reverse,
+    if (status == ArAgentStatus.RUNNING && breathing) {
+        val transition = rememberInfiniteTransition(label = "ar-agent-running-breath")
+        val alpha by transition.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(
+                    durationMillis = AR_BORDER_BEAM_DURATION_MILLIS / 2,
+                    easing = FastOutSlowInEasing,
                 ),
-                label = "ar-agent-running-breath-alpha",
-            )
-            breath
-        }
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "ar-agent-running-breath-alpha",
+        )
         Box(
             modifier = modifier
                 .size(size)

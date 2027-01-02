@@ -222,7 +222,7 @@ class RetryableLLMClient(
     /**
      * 重试提示用的错误摘要：优先取 errorBody 里解析出的供应商真实报错（如
      * "Insufficient Balance"/"Engine overloaded"），否则回退异常 message 首行。
-     * 直接决定 StatusBar 重试态第二行 + StreamTrace 留痕的文本质量。
+     * 直接决定重试状态条第二行 + StreamTrace 留痕的文本质量。
      */
     private fun firstLine(e: Throwable): String =
         ErrorCollector.extractServerMessage(e)

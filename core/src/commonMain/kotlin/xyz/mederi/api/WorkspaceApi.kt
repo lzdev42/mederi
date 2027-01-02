@@ -37,7 +37,7 @@ interface WorkspaceApi {
     suspend fun getWorkspaceOperation(id: String): WorkspaceOperation
     suspend fun cancelWorkspaceOperation(id: String): WorkspaceOperation
     suspend fun listWorkspaceOperations(projectId: String): List<WorkspaceOperation>
-    suspend fun setConversationArchived(sessionId: String, archived: Boolean, requestId: String): WorkspaceOperation
+    suspend fun setConversationArchived(sessionId: String, archived: Boolean, requestId: String): Unit
     suspend fun setConversationPinned(sessionId: String, pinned: Boolean): Session
     suspend fun listArchivedConversations(projectId: String): List<Session>
     suspend fun getWorktreeSettings(): WorktreeSettings

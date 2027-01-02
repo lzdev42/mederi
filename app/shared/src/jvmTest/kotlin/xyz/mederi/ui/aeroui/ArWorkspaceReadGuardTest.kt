@@ -173,11 +173,25 @@ private class GuardStubRepository : ArRepository {
     override fun observeSessionOverview(sessionId: String): Flow<ArSessionOverviewSnapshot> =
         flowOf(ArSessionOverviewSnapshot())
     override fun observeCompactionThresholdPercent(): Flow<Int> = flowOf(75)
-    override fun observeMcpServers(): Flow<List<ArMcpItem>> = flowOf(emptyList())
+    override fun observeMcpServers(projectId: String?): Flow<List<ArMcpItem>> = flowOf(emptyList())
+    override suspend fun installMcpServer(json: String) = unused<Unit>()
+    override suspend fun getMcpServerJson(name: String) = unused<String>()
+    override suspend fun updateMcpServer(name: String, json: String) = unused<Unit>()
+    override suspend fun deleteMcpServer(name: String) = unused<Unit>()
+    override suspend fun verifyMcpServer(name: String) = unused<Unit>()
+    override fun refreshMcpServers() {
+        error("unused in guard test")
+    }
     override fun observeSkills(): Flow<List<ArSkillItem>> = flowOf(emptyList())
 
     // 未使用成员：留显式失败，误调用立即暴露（而非静默伪造成功）。
-    override suspend fun resolveQuestion(conversationId: String, questionId: String, answers: List<List<String>>) = unused<Unit>()
+    override suspend fun resolveQuestion(
+        conversationId: String,
+        questionId: String,
+        answers: List<List<String>>,
+        declined: Boolean,
+        declineReason: String?,
+    ) = unused<Unit>()
     override suspend fun resolvePlanApproval(conversationId: String, planId: String, approved: Boolean) = unused<Unit>()
     override suspend fun resolveExecutionApproval(conversationId: String, requestId: String, approved: Boolean) = unused<Unit>()
     override suspend fun getPlanDocument(conversationId: String, planId: String, subtaskIndex: Int?) = unused<String>()
@@ -216,7 +230,6 @@ private class GuardStubRepository : ArRepository {
     override suspend fun setWorkingDirectory(path: String) = unused<Unit>()
     override suspend fun setTheme(theme: ArThemeMode) = unused<Unit>()
     override suspend fun setLanguage(language: String) = unused<Unit>()
-    override suspend fun setReducedMotion(enabled: Boolean) = unused<Unit>()
     override suspend fun createCustomProvider(input: CreateCustomProviderInput) = unused<ProviderConfig>()
     override suspend fun addBuiltinProvider(name: String, apiKey: String) = unused<ProviderConfig>()
     override suspend fun configureProvider(providerId: String, input: ProviderUpdateInput) = unused<Unit>()
@@ -267,7 +280,7 @@ private class GuardStubRepository : ArRepository {
 
     override suspend fun setCompactionThresholdPercent(percent: Int) = unused<Unit>()
     override suspend fun compressHistory(conversationId: String) = unused<ArCompactionOutcome>()
-    override suspend fun setMcpServerEnabled(name: String, enabled: Boolean) = unused<Unit>()
+    override suspend fun setMcpServerEnabled(projectId: String, name: String, enabled: Boolean) = unused<Unit>()
     override suspend fun uninstallSkill(name: String) = unused<Unit>()
     override suspend fun setSkillEnabled(name: String, enabled: Boolean) = unused<Unit>()
     override suspend fun installSkill(url: String) = unused<Unit>()

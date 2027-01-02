@@ -23,8 +23,6 @@ Mederi™는 Koog 실행 엔진 위에 구축된 Kotlin Multiplatform 기반 AI 
 ## 빌드 및 테스트
 
 ```bash
-./gradlew :inkcompose:jvmTest     # 주 테스트 안전망
-./gradlew :inkcompose:assemble    # 모든 타깃 빌드
 ./gradlew :app:shared:jvmTest     # shared 모듈 테스트
 ./gradlew :core:jvmTest           # core 테스트
 ```

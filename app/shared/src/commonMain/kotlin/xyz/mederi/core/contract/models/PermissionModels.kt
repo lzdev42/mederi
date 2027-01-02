@@ -14,6 +14,7 @@ data class QuestionRequest(
         val prompt: String = "",
         val options: List<String> = emptyList(),
         val multiSelect: Boolean = false,
+        val description: String = "",
     )
 }
 

@@ -9,6 +9,7 @@ import xyz.mederi.core.contract.models.ChatRole
 import xyz.mederi.core.contract.models.Conversation
 import xyz.mederi.core.contract.models.ConversationStatus
 import xyz.mederi.core.contract.models.PlanApprovalRequest
+import xyz.mederi.core.contract.models.PlanVoidRequest
 import xyz.mederi.core.contract.models.PlanSubtaskItem
 import xyz.mederi.core.contract.models.QuestionRequest
 import xyz.mederi.core.contract.models.SubagentBlock
@@ -38,12 +39,13 @@ import xyz.mederi.ui.aeroui.projectArConversationTimeline
 import xyz.mederi.ui.aeroui.components.ArConversationFeedback
 import xyz.mederi.ui.aeroui.interaction.ArConversationInteraction
 import xyz.mederi.ui.aeroui.interaction.ArConversationRun
+import xyz.mederi.ui.aeroui.interaction.ArPlanVoidOutcome
 import xyz.mederi.ui.aeroui.settings.toArPlanApproval
-import xyz.mederi.ui.ParsedEventMessage
-import xyz.mederi.ui.PLAN_CREATION_TOOL_NAMES
-import xyz.mederi.ui.parseEventMessage
-import xyz.mederi.ui.planCallIdentity
-import xyz.mederi.ui.toToolCallUi
+import xyz.mederi.ui.common.ParsedEventMessage
+import xyz.mederi.ui.common.PLAN_CREATION_TOOL_NAMES
+import xyz.mederi.ui.common.parseEventMessage
+import xyz.mederi.ui.common.planCallIdentity
+import xyz.mederi.ui.common.toToolCallUi
 import xyz.mederi.util.ArtifactParser
 import xyz.mederi.util.PromptComposer
 import xyz.mederi.util.TimeFormatter
@@ -55,7 +57,7 @@ import kotlin.time.Instant
  * 投影规则与 Fake 演示语义对齐，保证 View / ViewModel 零改动：
  * - [Conversation] → [ArSessionItem]：会话列表行（标题 / 状态 / 相对时间 / 输入框回填字段）；
  * - [ChatMessage] → [List]<[ArMessageItem]>：**一个消息按 blocks 拆成多个 Ar 条目**——
- *   正文/推理/工具调用各自成条（与旧 UI [xyz.mederi.ui.chat.ChatItemsBuilder] 的逐块展平策略一致），
+ *   正文/推理/工具调用各自成条，
  *   时间线分组由 [xyz.mederi.ui.aeroui.projectArConversationTimeline] 按块 id 处理；
  * - [ConversationSnapshot] → [ArConversationRun]：运行态 + 错误反馈；
  * - [SubagentState] → [ArAgentJob]：子代理卡片。
@@ -102,6 +104,15 @@ internal fun Conversation.toArSessionItem(
         // 未读接真：core sessions.last_read_at（DTO 默认 0 = 从未读过）与会话最后更新时间比较；
         // 运行中会话恒不算未读（在途轮次由活跃态表达，不依赖已读位）。
         hasUnread = status != ConversationStatus.Working && lastReadAt < updatedAt,
+        // 互斥状态（优先级由 ConversationStatus 单值天然保证：待决定 > 报错 > 进行中 > 未读 > 空闲）
+        sessionState = when (status) {
+            ConversationStatus.Working -> xyz.mederi.ui.aeroui.ArSessionState.Working
+            ConversationStatus.WaitingUser -> xyz.mederi.ui.aeroui.ArSessionState.WaitingUser
+            ConversationStatus.Error -> xyz.mederi.ui.aeroui.ArSessionState.Error
+            ConversationStatus.Idle ->
+                if (lastReadAt < updatedAt) xyz.mederi.ui.aeroui.ArSessionState.Unread
+                else xyz.mederi.ui.aeroui.ArSessionState.Idle
+        },
         tokenUsage = "0",
         maxTokens = "-",
         usedPercent = 0,
@@ -113,6 +124,8 @@ internal fun Conversation.toArSessionItem(
         thinkingLevel = thinkingLevel,
         apiKeyId = apiKeyId,
         draftText = draftText ?: "",
+        pinned = pinned,
+        archivedAt = archivedAt,
     )
 }
 
@@ -149,7 +162,7 @@ internal fun formatRelativeTime(epochMillis: Long, nowMillis: Long): String =
  * 快照消息列表 → ArUI 消息条目列表（顺序展平，不分组——分组是
  * [xyz.mederi.ui.aeroui.projectArConversationTimeline] 的职责）。
  *
- * 拆分规则（对齐旧 UI [xyz.mederi.ui.chat.ChatItemsBuilder]）：
+ * 拆分规则：
  * - 用户消息（含 File 附件文本）：正文一条（isUser=true）；
  * - 纯 `<event_message>` 用户消息（子代理唤醒事件）：解析为 [xyz.mederi.ui.aeroui.ArSubagentEvent]
  *   （Dispatched/Reported）挂到独立条目，不冒充人类用户消息；
@@ -226,6 +239,30 @@ internal fun projectArMessages(snapshot: ConversationSnapshot): List<ArMessageIt
                 ),
             )
         }
+    // 作废请求：待批与已解决都出卡（跨会话重开仍能看到「已作废 / 已保留 / 已失效」一行）；
+    // 结果态在此按快照一次算定，投影后各处只读 outcome，不重复推导。
+    val activeVoidPlanIds = snapshot.planApprovals
+        .asSequence()
+        .filter { it.status.trim().uppercase() !in TERMINAL_PLAN_STATUSES }
+        .map { it.id }
+        .toSet()
+    snapshot.planVoidRequests
+        .distinctBy { it.planId }
+        .forEach { request ->
+            add(
+                ArMessageItem(
+                    id = "plan_void_${request.planId}",
+                    isUser = false,
+                    authorName = "Mederi",
+                    content = "",
+                    timestamp = "",
+                    interaction = ArConversationInteraction.PlanVoid(
+                        request = request,
+                        outcome = resolvePlanVoidOutcome(request, activeVoidPlanIds),
+                    ),
+                ),
+            )
+        }
     }
 
     // 交互卡锚到触发它的工具调用之后；只在没有匹配工具时保留尾部兜底。
@@ -241,6 +278,10 @@ internal fun projectArMessages(snapshot: ConversationSnapshot): List<ArMessageIt
             is ArConversationInteraction.Execution -> projected.indexOfLast {
                 it.toolCall?.name == interaction.request.toolName && it.toolCall.isPendingLike()
             }
+            is ArConversationInteraction.PlanVoid -> projected.indexOfLast {
+                it.toolCall?.name == VOID_PLAN_TOOL &&
+                    it.toolCall.state.inputOrEmpty()["planId"] == interaction.request.planId
+            }
             else -> -1
         }
         if (anchor >= 0) result.add(result.indexOf(projected[anchor]) + 1, card) else result.add(card)
@@ -249,9 +290,85 @@ internal fun projectArMessages(snapshot: ConversationSnapshot): List<ArMessageIt
 }
 
 private const val ASK_USER_TOOL = "ask_user"
+private const val VOID_PLAN_TOOL = "void_plan"
+private val TERMINAL_PLAN_STATUSES = setOf("COMPLETED", "VOIDED")
+
+/** 作废请求最终态（唯一判定处）：PENDING 且计划仍在待批集合 → 待批；否则已失效；终态按 status 映射。 */
+private fun resolvePlanVoidOutcome(
+    request: PlanVoidRequest,
+    activePlanIds: Set<String>,
+): ArPlanVoidOutcome = when (request.status.trim().uppercase()) {
+    "PENDING" -> if (request.planId in activePlanIds) ArPlanVoidOutcome.PENDING else ArPlanVoidOutcome.EXPIRED
+    "APPROVED" -> ArPlanVoidOutcome.VOIDED
+    "REJECTED" -> ArPlanVoidOutcome.RETAINED
+    else -> ArPlanVoidOutcome.EXPIRED
+}
 
 /** ask_user 入参 questions 是 JSON 数组字符串；反解用 kotlinx.serialization，未知字段忽略。 */
 private val askArgsJson = Json { ignoreUnknownKeys = true }
+
+/** ask_user 拒绝回答时工具返回的固定原文（见 core AskUserTool）。 */
+private const val ASK_DECLINED_RESULT = "User declined to answer the questions."
+
+@Serializable
+private data class AskAnswerEntry(val questionId: String, val answers: List<String> = emptyList())
+
+@Serializable
+private data class AskResultPayload(
+    val answers: List<AskAnswerEntry> = emptyList(),
+    val declined: Boolean = false,
+    val declineReason: String? = null,
+)
+
+/**
+ * 已有结果的 ask_user 工具调用 → 只读问答卡条目（已回答 / 已拒绝）。
+ *
+ * - 题目：反解入参 `questions` JSON（与待答恢复同一套解析）；解析失败或空 → 不出卡（不造数据，工具行照旧）。
+ * - 拒绝：结果原文为旧拒绝句 [ASK_DECLINED_RESULT]，或结构化拒绝结果（`declined=true`，可带 `declineReason`）
+ *   → declined 卡（不展示选项内容，透传拒绝原因）。
+ * - 回答：结果 `{answers:[{questionId, answers:[…]}]}` 按 questionId 对齐题目顺序；解析失败 → 不出卡。
+ * - 卡 id 由工具条目标识派生：快照重投影稳定不变；紧跟在该工具条目之后（可见卡切开过程块）。
+ */
+private fun ChatBlock.ToolCall.toArAnsweredQuestionItem(message: ChatMessage): ArMessageItem? {
+    if (name != ASK_USER_TOOL) return null
+    val completed = state as? ToolCallState.Completed ?: return null
+    val questionsJson = completed.input["questions"]?.takeIf { it.isNotBlank() } ?: return null
+    val questions = runCatching {
+        askArgsJson.decodeFromString(ListSerializer(QuestionRequest.Question.serializer()), questionsJson)
+    }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return null
+    val output = completed.output.trim()
+    val legacyDeclined = output == ASK_DECLINED_RESULT
+    val payload = if (legacyDeclined) null else runCatching {
+        askArgsJson.decodeFromString(AskResultPayload.serializer(), output)
+    }.getOrNull()
+    if (!legacyDeclined && payload == null) return null
+    val declined = legacyDeclined || payload?.declined == true
+    val declineReason = if (declined) payload?.declineReason?.takeIf { it.isNotBlank() } else null
+    val answers: List<List<String>> = if (declined) {
+        emptyList()
+    } else {
+        val entries = payload?.answers ?: return null
+        questions.map { q -> entries.filter { it.questionId == q.id }.flatMap { it.answers } }
+    }
+    return ArMessageItem(
+        id = "question_answered_$id",
+        isUser = false,
+        authorName = "Mederi",
+        content = "",
+        timestamp = TimeFormatter.formatShortTime(message.createdAt),
+        messageId = message.id,
+        interaction = ArConversationInteraction.Question(
+            request = QuestionRequest(
+                id = "q_answered_$id",
+                conversationId = message.conversationId,
+                questions = questions,
+            ),
+            answers = answers,
+            declined = declined,
+            declineReason = declineReason,
+        ),
+    )
+}
 
 /**
  * 「没有结果」= 既未被回答也未被拒绝：Completed（有结果）/ Failed（执行失败）之外的展示态
@@ -303,7 +420,7 @@ private fun recoverPendingQuestion(snapshot: ConversationSnapshot): QuestionRequ
 private fun ToolCallUi.isPendingLike(): Boolean =
     state is ToolCallState.Running || state is ToolCallState.Pending
 
-/** 与旧 UI matchPlanCall 同口径：优先 planId，其次 title（失败调用无身份，不参与锚定）。 */
+/** 优先 planId，其次 title（失败调用无身份，不参与锚定）。 */
 private fun matchesPlanTool(tool: ToolCallUi, plan: PlanApprovalRequest): Boolean {
     if (tool.name !in PLAN_CREATION_TOOL_NAMES) return false
     val (id, title) = planCallIdentity(tool.state)
@@ -459,7 +576,7 @@ private fun projectAssistantMessage(
             }
 
             is ChatBlock.Reasoning -> if (block.text.isNotBlank()) {
-                // 无推理阶段自身起终点，不伪造耗时；活跃态对齐旧 ChatItemsBuilder：
+                // 无推理阶段自身起终点，不伪造耗时；活跃态：
                 // 流式中且推理块是最后一个内容块（Reasoning/Text/ToolCall）才活跃，
                 // 被正文/工具接续后转「已思考」。
                 val isReasoningActive = message.isStreaming && blockIndex == message.blocks.indexOfLast {
@@ -500,9 +617,11 @@ private fun projectAssistantMessage(
                         messageId = message.id,
                     ),
                 )
-                // 派发卡与老 UI SubagentCallsBlock 同源：只认已完成的 SPAWN 调用；
+                // 派发卡只认已完成的 SPAWN 调用；
                 // 紧跟对应工具条目就地出卡（不做跨消息聚合）。
                 block.toArDispatchItem(message)?.let { add(it) }
+                // 已答/已拒的 ask_user 就地补一张只读问答卡（未答的挂起卡另在 projectArMessages 里挂）。
+                block.toArAnsweredQuestionItem(message)?.let { add(it) }
             }
 
             is ChatBlock.Document -> {
@@ -592,7 +711,7 @@ internal fun projectArConversationRun(
  * [SubagentState] → [ArAgentJob]。
  *
  * - status：RUNNING→RUNNING；COMPLETED→SUCCESS；ERROR→FAILED；STOPPED/其他→CANCELLED；
- * - name：无独立名称，用 role + 短 id（旧 UI 子代理卡片标题语义）；
+ * - name：无独立名称，用 role + 短 id；
  * - durationText：startedAt/completedAt（ISO）解析差值秒；解析失败空串（卡片自会隐藏）；
  * - resultSummary：COMPLETED 用任务摘要（outputText 首行截断）；FAILED/STOPPED 用 errorMessage；
  * - tokensUsed：core 无子代理独立 token 计数，空串（卡片 reportMetricOrNull 隐藏）。
@@ -691,11 +810,20 @@ private fun PlanSubtaskItem.toArSubtaskOverview() = ArSubtaskOverview(
     hasSpec = hasSpec,
 )
 
-/** core TodoItem → [ArTodoItem]（status 小写化对齐 Fake 口径）。 */
+/** core TodoStatus → 线值字符串（与 shared TodoStatus 的 @SerialName 一致，概览按此判断圆点颜色）。 */
+private fun xyz.mederi.core.contract.models.TodoStatus.wireValue(): String = when (this) {
+    xyz.mederi.core.contract.models.TodoStatus.Pending -> "pending"
+    xyz.mederi.core.contract.models.TodoStatus.InProgress -> "in_progress"
+    xyz.mederi.core.contract.models.TodoStatus.Completed -> "completed"
+    xyz.mederi.core.contract.models.TodoStatus.Cancelled -> "cancelled"
+    xyz.mederi.core.contract.models.TodoStatus.Failed -> "failed"
+}
+
+/** core TodoItem → [ArTodoItem]（status 取线值（pending / in_progress / completed / cancelled / failed），与概览圆点判定同源）。 */
 private fun xyz.mederi.core.contract.models.TodoItem.toArTodoItem() = ArTodoItem(
     id = id,
     content = content,
-    status = status.name.lowercase(),
+    status = status.wireValue(),
 )
 
 /** [RawMessageDto] → [ArRawMessageItem]（原始 JSON 审计行；时间 ISO → "M/d HH:mm"）。 */
@@ -769,7 +897,7 @@ private val DISPATCH_ACTIONS = setOf("SPAWN", "SPAWN_RESEARCHER")
 /**
  * 已完成且成功的 subagent SPAWN 工具调用 → 派发卡条目。
  *
- * 与老 UI `SubagentCallsBlock` 同口径：工具名 subagent、状态 Completed（Failed 不算）、
+ * 工具名 subagent、状态 Completed（Failed 不算）、
  * input.action ∈ {SPAWN, SPAWN_RESEARCHER}，并从工具输出 JSON 解析出非空 agentId。
  * core 不产出 DISPATCHED 型 event_message，这是 ArUI 派发卡唯一可靠数据源。
  * 输出解析失败（含 "Error: ..." 纯文本）或 agentId 为空即不出卡，绝不伪造 id。
@@ -807,8 +935,7 @@ private fun ChatBlock.ToolCall.toArDispatchItem(message: ChatMessage): ArMessage
 // ─── 子代理面板投影 ───
 
 /**
- * [SubagentState] → 合成 [ChatMessage]（镜像旧 `ui/chat/SubagentChatItems.build` 的构造，
- * 但只产出契约消息、不经旧 UI 的 ChatListItem——投影一律复用本文件的
+ * [SubagentState] → 合成 [ChatMessage]（只产出契约消息——投影一律复用本文件的
  * [projectUserMessage] / [projectAssistantMessage] 与时间线分组，保证主对话与
  * 子代理面板改一处同步生效）。
  *
@@ -886,7 +1013,7 @@ private fun SubagentBlock.toChatBlock(index: Int): ChatBlock = when (this) {
  * [SubagentState] → ArUI 时间线（子代理详情面板数据源）。
  *
  * 合成消息后逐条复用主对话同一投影（[projectUserMessage] / [projectAssistantMessage]，
- * snapshot 传 null——旧 UI computeChatItems 同口径）再过 [projectArConversationTimeline]
+ * snapshot 传 null）再过 [projectArConversationTimeline]
  * 分组；不新建平行投影实现。System/Summary 消息合成层不会产生，防御性跳过。
  */
 internal fun projectArSubagentTimeline(subagent: SubagentState): List<ArTimelineItem> {

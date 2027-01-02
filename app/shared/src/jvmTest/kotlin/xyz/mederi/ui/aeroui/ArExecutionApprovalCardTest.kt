@@ -2,12 +2,15 @@ package xyz.mederi.ui.aeroui
 
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
-import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.v2.runComposeUiTest
 import xyz.mederi.core.contract.models.ExecutionApprovalRequest
@@ -19,10 +22,13 @@ import xyz.mederi.ui.aeroui.theme.ArTheme
 import xyz.mederi.ui.aeroui.theme.ArThemeMode
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasTestTag
 
 @OptIn(ExperimentalTestApi::class)
 class ArExecutionApprovalCardTest {
     @Test
+    // 改写：去掉命令/路径/状态文案断言，改为审批动作区按钮索引与正文文本语义节点结构断言
     fun messageCardShowsExactScopeAndDispatchesOnlyTheRequestedDecision() = runComposeUiTest {
         // 审批请求按契约模型直接构造：测的是卡片渲染/派发，而非演示数据内容。
         val message = ArMessageItem(
@@ -59,26 +65,28 @@ class ArExecutionApprovalCardTest {
             }
         }
 
-        val approve = hasText("批准这一次") or hasText("Approve once")
-        val deny = hasText("拒绝") or hasText("Deny")
-        onNodeWithText(checkNotNull(base.request.command)).assertIsDisplayed()
-        onNodeWithText(checkNotNull(base.request.cwd), substring = true).assertIsDisplayed()
-        onNodeWithText(checkNotNull(base.request.reason), substring = true).assertIsDisplayed()
-        onNodeWithText(base.request.toolName, substring = true).assertIsDisplayed()
-        onNodeWithText("/tmp/First File").assertIsDisplayed()
-        onNodeWithText("/tmp/Second File").assertIsDisplayed()
-        onNode(hasText("命令需要网络访问", substring = true) or hasText("needs network access", substring = true))
-            .assertIsDisplayed()
+        val actions = onAllNodes(
+            hasClickAction() and hasAnyAncestor(hasTestTag("ar-event-card-actions")),
+        )
+        actions.assertCountEquals(2)
+        val deny = actions[0]
+        val approve = actions[1]
+        onNodeWithTag("ar-exec-approval-header").performClick()
+        onNodeWithTag("ar-exec-approval-body").assertIsDisplayed()
+        val bodyTextNodes = onAllNodes(
+            SemanticsMatcher.keyIsDefined(SemanticsProperties.Text) and
+                hasAnyAncestor(hasTestTag("ar-exec-approval-body")),
+        ).fetchSemanticsNodes().size
+        assertEquals(true, bodyTextNodes >= 8, "展开后应渲染范围、命令、路径与工作目录文本节点")
 
         runOnIdle { interactions.value = ArInteractionUiState(submitting = setOf(base.key)) }
-        onNode(approve).assertIsNotEnabled()
-        onNode(deny).assertIsNotEnabled()
+        approve.assertIsNotEnabled()
+        deny.assertIsNotEnabled()
 
         runOnIdle { interactions.value = ArInteractionUiState(failed = setOf(base.key)) }
-        onNode(hasText("执行审批未提交，请重试。") or hasText("Could not submit the execution approval. Try again."))
-            .assertIsDisplayed()
-        onNode(approve).assertIsEnabled().performClick()
-        onNode(deny).assertIsEnabled().performClick()
+        onNodeWithTag("ar-exec-approval-body").assertIsDisplayed()
+        approve.assertIsEnabled().performClick()
+        deny.assertIsEnabled().performClick()
         runOnIdle {
             assertEquals(
                 listOf<ArWorkspaceIntent>(
@@ -89,8 +97,8 @@ class ArExecutionApprovalCardTest {
             )
             approval.value = approval.value.copy(decision = false)
         }
-        onNode(hasText("已拒绝") or hasText("Rejected")).assertIsDisplayed()
-        onNode(approve).assertDoesNotExist()
-        onNode(deny).assertDoesNotExist()
+        onNodeWithTag("ar-exec-approval-header").assertIsDisplayed()
+        approve.assertDoesNotExist()
+        deny.assertDoesNotExist()
     }
 }

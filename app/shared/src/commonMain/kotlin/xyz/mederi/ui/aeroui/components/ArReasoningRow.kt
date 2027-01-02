@@ -20,9 +20,10 @@ import mederi.app.shared.generated.resources.reasoning_thinking
 import mederi.app.shared.generated.resources.reasoning_thought
 import org.jetbrains.compose.resources.stringResource
 import xyz.mederi.ui.aeroui.ArMessageItem
+import xyz.mederi.ui.aeroui.theme.ArType
 import xyz.mederi.ui.aeroui.theme.LocalArColors
-import xyz.mederi.ui.chat.reasoningPreview
-import xyz.mederi.ui.components.BrainIcon
+import xyz.mederi.ui.common.reasoningPreview
+import xyz.mederi.ui.common.BrainIcon
 
 /**
  * 深度思考（Reasoning）折叠行。
@@ -31,7 +32,7 @@ import xyz.mederi.ui.components.BrainIcon
  * 展开体用 [ArMarkdown] 渲染完整推理文本，限高视口内滚动（对齐旧 ReasoningBlock 200dp 上限，
  * 不做二级「解除限高」按钮）。
  *
- * - 标题：[ArMessageItem.isReasoningActive] 时「深度思考中...」，否则「已深度思考」；
+ * - 标题：[ArMessageItem.isReasoningActive] 时「深度思考中...」并扫光，否则「已深度思考」静止；
  * - 脑图标 tint：活跃 [colors.accentStrong] / 静默 [colors.textMuted]。
  */
 @Composable
@@ -54,6 +55,10 @@ internal fun ArReasoningRow(
         headPadding = 4.dp,
         bodyPadding = 6.dp,
         borderless = true,
+        titleFontSize = ArType.Body,
+        // 思考还在进行 → 标题扫光（与工具行同规则）；出结果即静止、折叠态静音灰。
+        titleSweep = msg.isReasoningActive,
+        titleColor = if (expanded) null else colors.textMuted,
         leadingContent = {
             Icon(
                 imageVector = BrainIcon,
@@ -67,7 +72,7 @@ internal fun ArReasoningRow(
             if (preview.isNotEmpty()) {
                 ArOneLineDesc(
                     text = preview,
-                    fontSize = 11.sp,
+                    fontSize = ArType.Footnote,
                     color = colors.textMuted,
                 )
             }

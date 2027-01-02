@@ -23,8 +23,6 @@ Release 版本以獨立產物分別發布：
 ## 建置與測試
 
 ```bash
-./gradlew :inkcompose:jvmTest     # 主測試安全網
-./gradlew :inkcompose:assemble    # 建置全部目標
 ./gradlew :app:shared:jvmTest     # shared 模組測試
 ./gradlew :core:jvmTest           # core 測試
 ```

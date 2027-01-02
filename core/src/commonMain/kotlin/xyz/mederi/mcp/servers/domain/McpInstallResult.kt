@@ -39,7 +39,9 @@ data class McpServerInfo(
     /** 最近一次检查的失败原因。 */
     val lastError: String? = null,
     /** 最近一次检查时间（ISO-8601）。 */
-    val lastCheckedAt: String? = null
+    val lastCheckedAt: String? = null,
+    /** 服务自身不可用（调用连接失败自动停用，全局生效，仅手动重新检测成功清除）。 */
+    val unavailable: Boolean = false
 )
 
 /** MCP server 可用性状态（运行时缓存，非配置）。 */

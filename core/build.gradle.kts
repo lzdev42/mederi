@@ -58,6 +58,9 @@ tasks.named<Test>("jvmTest") {
     outputs.file(layout.buildDirectory.file("project-plans-observations.json"))
     outputs.file(layout.buildDirectory.file("plan-suffix-observations.json"))
     outputs.file(layout.buildDirectory.file("tool-descriptions-observations.json"))
+    outputs.file(layout.buildDirectory.file("mcp-project-observations.json"))
+    outputs.file(layout.buildDirectory.file("mcp-event-observations.json"))
+    outputs.file(layout.buildDirectory.file("mcp-autodisable-observations.json"))
 }
 
 sqldelight {

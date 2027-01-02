@@ -10,6 +10,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -33,6 +34,7 @@ fun ArSelectableRow(
     selectedBorderColor: Color? = null,
     unselectedBorderColor: Color? = null,
     borderWidth: Dp = 1.dp,
+    contentAlignment: Alignment = Alignment.TopStart,
     content: @Composable () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -60,7 +62,8 @@ fun ArSelectableRow(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick
-            )
+            ),
+        contentAlignment = contentAlignment,
     ) {
         content()
     }

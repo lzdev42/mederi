@@ -8,7 +8,7 @@ import androidx.compose.ui.unit.sp
 /**
  * 对话工作台已迁移组件的共享表现规格。
  * 覆盖消息、输入、概览、过程/交互卡、文件/阅读器控件及辅助面板；不全局改写设置页或 InkCompose 内容语义。
- * 规格真理源：docs/design/standard/01-tokens.md §5；交付范围见 workspace-*-delivery.md。颜色仍读取 MederiColors。
+ * 规格真理源：docs/design/standard/01-tokens.md §5；颜色仍读取 MederiColors。
  */
 object WorkspaceStyle {
     val PageTitle = TextStyle(fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium)

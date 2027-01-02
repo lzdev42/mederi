@@ -4,6 +4,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -36,7 +37,11 @@ fun ArColors.toCodeTheme(backgroundOverride: Color? = null): CodeTheme {
         override fun colorFor(type: TokenType): Color = when (type) {
             TokenType.PLAIN, TokenType.IDENTIFIER, TokenType.PUNCTUATION -> this@toCodeTheme.textPrimary
             TokenType.COMMENT -> this@toCodeTheme.textMuted
-            else -> palette.colorFor(type)
+            else -> {
+                val token = palette.colorFor(type)
+                val dim = this@toCodeTheme.codeTokenDim
+                if (dim > 0f) lerp(token, resolvedBackground, dim) else token
+            }
         }
 
         override val highlightedLineBackground: Color = this@toCodeTheme.accentTint.copy(alpha = 0.55f)
@@ -92,7 +97,7 @@ fun rememberArMarkdownColors(): MarkdownColors {
  * 根据 Aero 原型视觉规范定制的排版版式 [RenderStyle]。
  *
  * 核心特征：
- * - 字体排版：正文 13.5sp / 行高 21sp，阶梯平缓细腻；
+ * - 字体排版：对话流正文 15sp / 行高 24sp（ArType，取自 Claude 的 prose 档与中文行高规则）；
  * - 空间感：紧凑但呼吸感舒适，段落间距 8dp；
  * - 盒模型：代码块 10dp 圆角、行内代码 4dp 胶囊、关闭实线硬分割线；
  * - 引用块：3dp 鼠尾草墨绿侧边实线。
@@ -174,29 +179,29 @@ fun rememberArRenderStyle(
                 codeBlockShape = RoundedCornerShape(ArDimens.RadiusMd)
             )
         } else {
-            // 对话流消息气泡主版式
+            // 对话流消息气泡主版式：字阶取 ArType（Claude 的 12 / 13 / 14 / 15），正文 15 / 行高 24
             style.copy(
                 bodyStyle = TextStyle(
-                    fontSize = 13.5.sp,
-                    lineHeight = 21.sp,
+                    fontSize = ArType.Prose,
+                    lineHeight = ArType.ProseLineHeight,
                     fontWeight = FontWeight.Normal
                 ),
                 headingStyles = listOf(
-                    TextStyle(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, lineHeight = 23.sp),
-                    TextStyle(fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, lineHeight = 21.sp),
-                    TextStyle(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, lineHeight = 20.sp),
-                    TextStyle(fontSize = 13.5.sp, fontWeight = FontWeight.Medium, lineHeight = 19.sp),
-                    TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Medium, lineHeight = 18.sp),
-                    TextStyle(fontSize = 12.5.sp, fontWeight = FontWeight.Medium, lineHeight = 17.sp),
+                    TextStyle(fontSize = 18.sp, fontWeight = FontWeight.SemiBold, lineHeight = 25.sp),
+                    TextStyle(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, lineHeight = 24.sp),
+                    TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, lineHeight = 23.sp),
+                    TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Medium, lineHeight = 22.sp),
+                    TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium, lineHeight = 21.sp),
+                    TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Medium, lineHeight = 20.sp),
                 ),
                 inlineCodeStyle = SpanStyle(
                     fontFamily = FontFamily.Monospace,
-                    fontSize = 12.sp
+                    fontSize = ArType.Code
                 ),
                 codeBlockStyle = TextStyle(
                     fontFamily = FontFamily.Monospace,
-                    fontSize = 12.sp,
-                    lineHeight = 17.5.sp
+                    fontSize = ArType.Code,
+                    lineHeight = 19.sp
                 ),
                 blockSpacing = 8.dp,
                 listIndent = 16.dp,

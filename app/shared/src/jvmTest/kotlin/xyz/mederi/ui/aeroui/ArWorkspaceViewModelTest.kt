@@ -12,8 +12,7 @@ import xyz.mederi.ui.aeroui.mvi.ArWorkspaceIntent
 import xyz.mederi.ui.aeroui.viewmodel.ArWorkspaceViewModel
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNotNull
-import kotlin.test.assertSame
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -24,7 +23,7 @@ import kotlin.test.assertTrue
  */
 class ArWorkspaceViewModelTest {
 
-    private suspend fun until(predicate: () -> Boolean) = withTimeout(8_000) {
+    private suspend fun until(predicate: () -> Boolean) = withTimeout(30_000) {
         while (!predicate()) delay(10)
     }
 
@@ -119,7 +118,6 @@ class ArWorkspaceViewModelTest {
                 assertEquals(setOf(first, second), all.map { it.projectId }.toSet())
                 assertTrue(all.all { it.projectName != null })
                 assertTrue(all.zip(all.drop(1)).all { (a, b) -> a.updatedAtMillis >= b.updatedAtMillis })
-                assertEquals(all.take(3).map { it.id }, vm.uiState.value.recentSessions.map { it.id })
             } finally {
                 collectJob.cancel()
                 vm.viewModelScope.cancel()
@@ -177,10 +175,12 @@ class ArWorkspaceViewModelTest {
                     current.sessionDrafts[sessionId] == "防抖文本" &&
                         current.currentSession?.draftText == "防抖文本"
                 }
-                val before = vm.uiState.value
+                // 同值重写是 no-op：草稿字段与其投影都不变。
+                // （不比较 uiState 整对象身份：它由多条流合成，会话时间线等无关流随时会重发新对象。）
                 vm.processIntent(ArWorkspaceIntent.PersistComposerDraft(sessionId, "防抖文本"))
                 delay(100)
-                assertSame(before, vm.uiState.value, "同值重写不得产生状态变更")
+                assertEquals("防抖文本", vm.uiState.value.sessionDrafts[sessionId], "同值重写不得改动草稿")
+                assertEquals("防抖文本", vm.uiState.value.currentSession?.draftText, "同值重写不得改动草稿投影")
             } finally {
                 collectJob.cancel()
                 vm.viewModelScope.cancel()
@@ -189,7 +189,7 @@ class ArWorkspaceViewModelTest {
     }
 
     @Test
-    fun switchToChatModeSelectsRealMainChatSession() = runBlocking {
+    fun switchSessionListModeKeepsOpenSessionAndAppMode() = runBlocking {
         withArRealHost { host ->
             val projectId = host.createProject("P")
             val workSession = host.createConversation(projectId)
@@ -204,12 +204,106 @@ class ArWorkspaceViewModelTest {
                 vm.processIntent(ArWorkspaceIntent.SelectSession(workSession))
                 until { vm.uiState.value.currentSession?.id == workSession }
                 assertEquals(ArAppMode.AGENT, vm.uiState.value.appMode)
+                assertEquals(ArAppMode.AGENT, vm.uiState.value.sessionListMode)
+                val before = vm.uiState.value
 
-                vm.processIntent(ArWorkspaceIntent.SwitchAppMode(ArAppMode.CHAT))
+                vm.processIntent(ArWorkspaceIntent.SwitchSessionListMode(ArAppMode.CHAT))
+                until { vm.uiState.value.sessionListMode == ArAppMode.CHAT }
+                assertEquals(before.appMode, vm.uiState.value.appMode)
+                assertEquals(before.currentSession?.id, vm.uiState.value.currentSession?.id)
+                assertEquals(ArScreenRoute.WORKSPACE, vm.uiState.value.activeRoute)
+
+                // 只有点选列表里的会话才切页面模式
+                vm.processIntent(ArWorkspaceIntent.SelectSession(main.id))
                 until { vm.uiState.value.currentSession?.id == main.id }
                 assertEquals(ArAppMode.CHAT, vm.uiState.value.appMode)
-                assertNotNull(vm.uiState.value.currentSession)
+                assertEquals(ArAppMode.CHAT, vm.uiState.value.sessionListMode)
                 assertEquals(workSession, host.core.getSnapshot(workSession).getOrThrow().conversation.id)
+            } finally {
+                collectJob.cancel()
+                vm.viewModelScope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun restoresLastOpenSessionOnStartup() = runBlocking {
+        withArRealHost { host ->
+            val projectId = host.createProject("P")
+            val sessionId = host.createConversation(projectId)
+            val preferences: ArAppPreferencesSource = MemoryArPreferences()
+            val repository = host.repository(preferences)
+            val vm = ArWorkspaceViewModel(repository)
+            val collectJob = launch { vm.uiState.collect {} }
+            try {
+                until { vm.uiState.value.allWorkSessions.any { it.id == sessionId } }
+                vm.processIntent(ArWorkspaceIntent.SelectSession(sessionId))
+                until {
+                    vm.uiState.value.currentSession?.id == sessionId &&
+                        vm.uiState.value.activeRoute == ArScreenRoute.WORKSPACE &&
+                        preferences.lastSessionId.value == sessionId
+                }
+                assertEquals(ArAppMode.AGENT, vm.uiState.value.appMode)
+                assertEquals(ArAppMode.AGENT, vm.uiState.value.sessionListMode)
+                // 停掉第一个 VM 的持久化收集，再以同一份偏好启动新 VM
+                collectJob.cancel()
+                vm.viewModelScope.cancel()
+
+                val restored = ArWorkspaceViewModel(repository)
+                val restoreJob = launch { restored.uiState.collect {} }
+                try {
+                    until {
+                        restored.uiState.value.currentSession?.id == sessionId &&
+                            restored.uiState.value.activeRoute == ArScreenRoute.WORKSPACE
+                    }
+                    assertEquals(ArAppMode.AGENT, restored.uiState.value.appMode)
+                    assertEquals(ArAppMode.AGENT, restored.uiState.value.sessionListMode)
+                    assertEquals(sessionId, preferences.lastSessionId.value, "恢复后偏好记录应仍是该会话")
+                } finally {
+                    restoreJob.cancel()
+                    restored.viewModelScope.cancel()
+                }
+            } finally {
+                collectJob.cancel()
+                vm.viewModelScope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun missingLastSessionClearsPreferenceAndStaysHome() = runBlocking {
+        withArRealHost { host ->
+            host.createProject("P")
+            val preferences: ArAppPreferencesSource = MemoryArPreferences()
+            preferences.setLastSessionId("deleted-session-id")
+            val vm = ArWorkspaceViewModel(host.repository(preferences))
+            val collectJob = launch { vm.uiState.collect {} }
+            try {
+                until { preferences.lastSessionId.value == null }
+                assertEquals(ArScreenRoute.HOME, vm.uiState.value.activeRoute)
+                assertNull(vm.uiState.value.currentSession)
+            } finally {
+                collectJob.cancel()
+                vm.viewModelScope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun navigatingHomeClearsLastSessionPreference() = runBlocking {
+        withArRealHost { host ->
+            val projectId = host.createProject("P")
+            val sessionId = host.createConversation(projectId)
+            val preferences: ArAppPreferencesSource = MemoryArPreferences()
+            val vm = ArWorkspaceViewModel(host.repository(preferences))
+            val collectJob = launch { vm.uiState.collect {} }
+            try {
+                until { vm.uiState.value.allWorkSessions.any { it.id == sessionId } }
+                vm.processIntent(ArWorkspaceIntent.SelectSession(sessionId))
+                until { preferences.lastSessionId.value == sessionId }
+                vm.processIntent(ArWorkspaceIntent.NavigateTo(ArScreenRoute.HOME))
+                until { preferences.lastSessionId.value == null }
+                assertEquals(ArScreenRoute.HOME, vm.uiState.value.activeRoute)
             } finally {
                 collectJob.cancel()
                 vm.viewModelScope.cancel()

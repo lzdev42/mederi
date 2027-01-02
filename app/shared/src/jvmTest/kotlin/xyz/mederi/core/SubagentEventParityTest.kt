@@ -5,8 +5,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import xyz.mederi.core.contract.SubagentTracker
 import xyz.mederi.core.contract.models.*
-import xyz.mederi.ui.ChatListItem
-import xyz.mederi.ui.SubagentChatItems
 import kotlin.test.Test
 import kotlin.test.assertNull
 import kotlin.test.assertEquals

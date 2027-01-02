@@ -1,8 +1,6 @@
 package xyz.mederi.ui.aeroui.tools
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.snap
@@ -55,7 +53,7 @@ enum class ArDrawerSide { START, END }
  * - 宿主托管：[hostedWidth] 非空时以宿主宽度为准（忽略内部状态），拖拽结果经 [onWidthChange] 回写。
  * 两种形态的实际宽度都经 quantizeDockWidth 量化并钳制到 [minWidth]..min([maxWidth], 屏幕宽)。
  *
- * 拖动态：内部 [resizing] 与宿主 [dragging] 或运算，拖拽中/减动效时宽度动画走 snap。
+ * 拖动态：内部 [resizing] 与宿主 [dragging] 或运算，拖拽中宽度动画走 snap。
  */
 @Composable
 fun ArResizableDrawer(
@@ -70,7 +68,6 @@ fun ArResizableDrawer(
     onWidthChange: ((Dp) -> Unit)? = null,
     dragging: Boolean = false,
     onDraggingChange: ((Boolean) -> Unit)? = null,
-    reducedMotion: Boolean = false,
     scrim: Boolean = true,
     contentPadding: Dp = ArDimens.SpacingXl,
     modifier: Modifier = Modifier,
@@ -99,7 +96,7 @@ fun ArResizableDrawer(
         val currentWidth = dragWidth ?: committedWidth
         val animatedWidth by animateDpAsState(
             targetValue = currentWidth,
-            animationSpec = if (effectiveDragging || reducedMotion) snap() else spring(
+            animationSpec = if (effectiveDragging) snap() else spring(
                 stiffness = Spring.StiffnessMediumLow,
                 dampingRatio = Spring.DampingRatioNoBouncy,
             ),
@@ -146,8 +143,8 @@ fun ArResizableDrawer(
             AnimatedVisibility(
                 visible = visible,
                 modifier = Modifier.fillMaxSize(),
-                enter = if (reducedMotion) EnterTransition.None else fadeIn(tween(180)),
-                exit = if (reducedMotion) ExitTransition.None else fadeOut(tween(150)),
+                enter = fadeIn(tween(180)),
+                exit = fadeOut(tween(150)),
             ) {
                 Box(
                     Modifier.fillMaxSize()
@@ -160,18 +157,10 @@ fun ArResizableDrawer(
         AnimatedVisibility(
             visible = visible,
             modifier = Modifier.align(if (side == ArDrawerSide.END) Alignment.CenterEnd else Alignment.CenterStart),
-            enter = if (reducedMotion) {
-                EnterTransition.None
-            } else {
-                slideInHorizontally(tween(220)) { offset -> if (side == ArDrawerSide.END) offset else -offset } +
-                    fadeIn(tween(180))
-            },
-            exit = if (reducedMotion) {
-                ExitTransition.None
-            } else {
-                slideOutHorizontally(tween(190)) { offset -> if (side == ArDrawerSide.END) offset else -offset } +
-                    fadeOut(tween(150))
-            },
+            enter = slideInHorizontally(tween(220)) { offset -> if (side == ArDrawerSide.END) offset else -offset } +
+                fadeIn(tween(180)),
+            exit = slideOutHorizontally(tween(190)) { offset -> if (side == ArDrawerSide.END) offset else -offset } +
+                fadeOut(tween(150)),
         ) {
             val shape = if (side == ArDrawerSide.END) {
                 RoundedCornerShape(topStart = ArDimens.RadiusLg, bottomStart = ArDimens.RadiusLg)

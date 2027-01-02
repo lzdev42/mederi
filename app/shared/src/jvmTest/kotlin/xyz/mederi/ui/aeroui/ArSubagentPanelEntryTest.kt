@@ -3,7 +3,9 @@ package xyz.mederi.ui.aeroui
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ExperimentalTestApi
-import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.compose.ui.unit.dp
@@ -15,11 +17,14 @@ import xyz.mederi.ui.aeroui.components.ArSubagentReportCard
 import xyz.mederi.ui.aeroui.theme.ArTheme
 import xyz.mederi.ui.aeroui.theme.ArThemeMode
 import xyz.mederi.ui.aeroui.workspace.ArSessionOverviewPane
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasTestTag
 
 @OptIn(ExperimentalTestApi::class)
 class ArSubagentPanelEntryTest {
 
     @Test
+    // 改写：去掉概览行名称文案定位，改为子代理任务行 testTag 点击与打开回调断言
     fun overview_row_click_opens_panel() {
         val job = ArAgentJob(
             id = "job-x",
@@ -62,13 +67,14 @@ class ArSubagentPanelEntryTest {
                     )
                 }
             }
-            onNodeWithText("任务X").performClick()
+            onNodeWithTag("ar-overview-subagent-job-job-x").performClick()
         }
         assertEquals(listOf("job-x"), opened)
         assertTrue(cancelled.isEmpty(), "停止按钮不应被概览行点击误触：$cancelled")
     }
 
     @Test
+    // 改写：去掉派发条目名称文案定位，改为派发正文内可点击行序号结构定位与打开回调断言
     fun dispatch_card_item_click_opens_panel() {
         val opened = mutableListOf<String>()
         runComposeUiTest {
@@ -83,8 +89,12 @@ class ArSubagentPanelEntryTest {
                     )
                 }
             }
-            onNodeWithText("任务甲").performClick()
-            onNodeWithText("任务乙").performClick()
+            onNodeWithTag("ar-dispatch-header").performClick()
+            val rows = onAllNodes(
+                hasClickAction() and hasAnyAncestor(hasTestTag("ar-dispatch-body")),
+            )
+            rows.assertCountEquals(2)[0].performClick()
+            rows[1].performClick()
         }
         assertEquals(listOf("a1", "a2"), opened)
     }
@@ -107,7 +117,7 @@ class ArSubagentPanelEntryTest {
                     )
                 }
             }
-            onNodeWithText("报告任务").performClick()
+            onNodeWithTag("ar-subagent-report-open").performClick()
         }
         assertEquals(listOf("r1"), opened)
     }

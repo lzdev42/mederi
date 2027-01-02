@@ -76,7 +76,7 @@ internal fun ArDockFilePreview(file: ArDockFile, showChanges: Boolean, modifier:
                     color = colors.textSecondary,
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
-                    maxLines = 2,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
             }

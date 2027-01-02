@@ -14,8 +14,6 @@ actual val isMacPlatform: Boolean = System.getProperty("os.name")?.contains("Mac
 
 actual val isWindowsPlatform: Boolean = System.getProperty("os.name")?.contains("Windows", ignoreCase = true) == true
 
-actual val isDomTextInput: Boolean = false
-
 internal actual fun mermaidCacheDirUnder(workingDir: String): String =
     File(File(workingDir, "cache"), "mermaid").absolutePath
 

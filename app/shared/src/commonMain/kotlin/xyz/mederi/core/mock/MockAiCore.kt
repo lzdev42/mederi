@@ -411,7 +411,13 @@ class MockAiCore(
         }
     }
 
-    override suspend fun resolveQuestion(conversationId: String, questionId: String, answers: List<List<String>>): Result<Unit> = runCatching {
+    override suspend fun resolveQuestion(
+        conversationId: String,
+        questionId: String,
+        answers: List<List<String>>,
+        declined: Boolean,
+        declineReason: String?
+    ): Result<Unit> = runCatching {
         val sf = conversations[conversationId] ?: return@runCatching
         sf.value = sf.value.copy(
             conversation = sf.value.conversation.copy(status = ConversationStatus.Working),
@@ -547,7 +553,7 @@ class MockAiCore(
     override suspend fun getFileDiffs(conversationId: String, messageId: String?): Result<List<FileDiff>> = runCatching {
         val sf = conversations[conversationId] ?: throw Exception("Not found")
         listOf(FileDiff(
-            filePath = "ui/src/commonMain/kotlin/xyz/mederi/ui/WorkspaceViewModel.kt",
+            filePath = "app/shared/src/commonMain/kotlin/xyz/mederi/ui/aeroui/viewmodel/ArWorkspaceViewModel.kt",
             before = "// old code", after = "// new code", additions = 10, deletions = 3
         ))
     }
@@ -670,7 +676,7 @@ class MockAiCore(
             projectRelativePath = "",
             state = if (input.workspaceSelection.kind == WorkspaceKind.LOCAL) WorkspaceState.READY else WorkspaceState.REQUESTED,
             generation = 1L,
-            associatedSessionId = baseConv.id,
+            associatedSessionId = null,
             pendingSelection = PendingWorkspaceSelection(
                 selection = input.workspaceSelection,
                 resolvedBaseOid = "oid_base",
@@ -868,44 +874,28 @@ class MockAiCore(
         mockOperations.values.filter { it.projectId == projectId }
     }
 
-    override suspend fun setConversationArchived(sessionId: String, archived: Boolean, requestId: String): Result<WorkspaceOperation> = runCatching {
+    override suspend fun setConversationArchived(sessionId: String, archived: Boolean, requestId: String): Result<Unit> = runCatching {
         val snap = conversations[sessionId]?.value ?: throw NoSuchElementException("Session not found: $sessionId")
         val now = if (archived) "2026-11-02T00:00:00Z" else null
         val updated = snap.conversation.copy(archivedAt = now, pinned = if (archived) false else snap.conversation.pinned)
         conversations[sessionId]?.value = snap.copy(conversation = updated)
-        val op = WorkspaceOperation(
-            id = "op_archive_$sessionId",
-            projectId = updated.projectId ?: "p1",
-            sessionId = sessionId,
-            workspaceId = updated.workspaceId ?: "ws_$sessionId",
-            kind = WorkspaceOperationKind.ARCHIVE,
-            state = WorkspaceOperationState.SUCCEEDED,
-            phase = WorkspacePhase.COMPLETE,
-            idempotencyKey = "ARCHIVE:$requestId",
-            requestHash = "hash_$requestId",
-            createdAt = "2026-11-02T00:00:00Z",
-            updatedAt = "2026-11-02T00:00:00Z",
-            operationPlan = WorkspaceOperationPlan.ArchivePlan(
-                requestHash = "hash_$requestId",
-                workspaceId = updated.workspaceId ?: "ws_$sessionId",
-                checkoutPath = "/mock"
-            )
-        )
-        mockOperations[op.id] = op
-        op
+        _projects.value = _projects.value.map { p ->
+            p.copy(conversations = p.conversations.map { c ->
+                if (c.id == sessionId) c.copy(archivedAt = now, pinned = if (archived) false else c.pinned) else c
+            })
+        }
     }
 
     override suspend fun setConversationPinned(sessionId: String, pinned: Boolean): Result<Conversation> = runCatching {
         val snap = conversations[sessionId]?.value ?: throw NoSuchElementException("Session not found: $sessionId")
         val updated = snap.conversation.copy(pinned = pinned)
         conversations[sessionId]?.value = snap.copy(conversation = updated)
+        _projects.value = _projects.value.map { p ->
+            p.copy(conversations = p.conversations.map { c ->
+                if (c.id == sessionId) c.copy(pinned = pinned) else c
+            })
+        }
         updated
-    }
-
-    override suspend fun listArchivedConversations(projectId: String): Result<List<Conversation>> = runCatching {
-        conversations.values
-            .map { it.value.conversation }
-            .filter { it.projectId == projectId && it.archivedAt != null }
     }
 
     override suspend fun getWorktreeSettings(): Result<WorktreeSettings> = runCatching {

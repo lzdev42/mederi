@@ -105,7 +105,7 @@ import org.jetbrains.compose.resources.stringResource
 import xyz.kbrowser.webview.LoadingState
 import xyz.mederi.theme.MederiColors
 import xyz.mederi.theme.MederiRadius
-import xyz.mederi.ui.browser.BrowserAutomationUiState
+import xyz.mederi.ui.common.BrowserAutomationUiState
 import xyz.mederi.ui.components.atoms.ConfirmDialog
 import xyz.mederi.ui.components.atoms.MederiDialog
 import xyz.mederi.ui.components.atoms.MederiGhostButton

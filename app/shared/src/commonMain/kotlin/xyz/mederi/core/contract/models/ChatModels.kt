@@ -243,6 +243,8 @@ enum class CoreEventType {
     QUESTION_RESOLVED,
     PLAN_APPROVAL_REQUESTED,
     PLAN_APPROVAL_RESOLVED,
+    /** 与 core EventType.PLAN_VOID_REQUESTED 同名对齐（EnumMirrorContractTest 锁死）。 */
+    PLAN_VOID_REQUESTED,
     PLAN_PROGRESS,
 
     /**
@@ -327,7 +329,9 @@ enum class CoreEventType {
     CONVERSATION_PIN_CHANGED,
     // D06：需求看板变更（core 侧 EventType.REQUIREMENTS_CHANGED 镜像，枚举名须一致——MederiModelMapper
     // 按 valueOf(event.type.name) 映射；payload = { projectId }，sessionId = 发起会话或空串）
-    REQUIREMENTS_CHANGED
+    REQUIREMENTS_CHANGED,
+    /** MCP 域变更（core 侧 EventType.MCP_CHANGED 镜像，payload = serverName / change）。 */
+    MCP_CHANGED
 }
 
 /**

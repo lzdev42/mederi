@@ -44,6 +44,7 @@ import mederi.app.shared.generated.resources.ar_task_drawer_detail_hint_requirem
 import org.jetbrains.compose.resources.stringResource
 import xyz.mederi.ui.aeroui.ArRequirementStatus
 import xyz.mederi.ui.aeroui.ArRequirementType
+import xyz.mederi.ui.aeroui.theme.ArControlSize
 import xyz.mederi.ui.aeroui.theme.ArDimens
 import xyz.mederi.ui.aeroui.theme.LocalArColors
 
@@ -103,8 +104,7 @@ fun ArAddTaskModal(
                         icon = FeatherIcons.X,
                         onClick = onClose,
                         contentDescription = stringResource(Res.string.ar_common_close),
-                        size = 26.dp
-                    )
+                        size = ArControlSize.M)
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
@@ -155,31 +155,23 @@ fun ArAddTaskModal(
                 Spacer(modifier = Modifier.height(12.dp))
 
                 // 标题（必填；确认按钮在空白时禁用）
-                OutlinedTextField(
+                ArTextField(
                     value = title,
                     onValueChange = { title = it },
-                    placeholder = { Text(stringResource(Res.string.ar_popup_requirement_title_hint), fontSize = 12.sp) },
-                    singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = colors.accent,
-                        unfocusedBorderColor = colors.borderSubtle
-                    )
+                    placeholder = stringResource(Res.string.ar_popup_requirement_title_hint),
+                    size = ArControlSize.L,
                 )
 
                 Spacer(modifier = Modifier.height(10.dp))
 
                 // 一句话摘要（可选）
-                OutlinedTextField(
+                ArTextField(
                     value = summary,
                     onValueChange = { summary = it },
-                    placeholder = { Text(stringResource(Res.string.ar_popup_requirement_summary_hint), fontSize = 12.sp) },
-                    singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = colors.accent,
-                        unfocusedBorderColor = colors.borderSubtle
-                    )
+                    placeholder = stringResource(Res.string.ar_popup_requirement_summary_hint),
+                    size = ArControlSize.L,
                 )
 
                 Spacer(modifier = Modifier.height(10.dp))

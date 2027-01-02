@@ -270,12 +270,15 @@ class OpenBrowserTool(
                 if (!file.exists() || !file.isFile) return "Error: local file not found: $url"
                 file.canonicalFile.toURI().toString()
             }
-            SCHEME_PATTERN.containsMatchIn(trimmed) ->
-                return "Error: only http/https URLs and local file paths are allowed: $url"
             else -> {
                 val file = File(trimmed)
-                if (!file.exists() || !file.isFile) return "Error: local file not found: $url"
-                file.canonicalFile.toURI().toString()
+                if (file.exists() && file.isFile) {
+                    file.canonicalFile.toURI().toString()
+                } else if (SCHEME_PATTERN.containsMatchIn(trimmed) && !WINDOWS_DRIVE_PATH.containsMatchIn(trimmed)) {
+                    return "Error: only http/https URLs and local file paths are allowed: $url"
+                } else {
+                    return "Error: local file not found: $url"
+                }
             }
         }
         eventBus.emit(
@@ -294,6 +297,7 @@ class OpenBrowserTool(
 
     companion object {
         private val SCHEME_PATTERN = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:")
+        private val WINDOWS_DRIVE_PATH = Regex("^[a-zA-Z]:[\\\\/]")
     }
 }
 

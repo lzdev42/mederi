@@ -469,11 +469,13 @@ break"}""")) {
             } else {
                 val results = prompt.messages.flatMap { it.parts }.filterIsInstance<ai.koog.prompt.message.MessagePart.Tool.Result>()
                 val feedback = results.single { it.id == "ask-malformed" }.output
-                assertContains(feedback, "Invalid JSON arguments for tool 'ask_user'")
-                assertContains(feedback, "Location: line 1, column 61")
-                assertContains(feedback, "Cause:")
-                assertContains(feedback, "',' or '}'")
-                assertTrue(feedback.endsWith("retry the 'ask_user' call with valid RFC 8259 JSON."), feedback)
+                // 首次坏参数不再让模型重试：直接回喂 Harness 通知，要求改用文字向用户提问。
+                assertTrue(feedback.startsWith("[Harness notice — not a message from the user]"), feedback)
+                assertContains(feedback, "not a message from the user")
+                assertContains(feedback, "Your 'ask_user' call arguments were invalid JSON")
+                assertContains(feedback, "line 1, column 61")
+                assertContains(feedback, "Do not call 'ask_user' again in this turn.")
+                assertContains(feedback, "reply to the user with a normal text message")
                 assertTrue(!feedback.contains("^"), feedback)
                 assertTrue(results.any { it.id == "read-valid" && "hello" in it.output })
                 emit(StreamFrame.TextComplete("Fixed and completed"))
@@ -516,13 +518,50 @@ break"}""")) {
             assertContains(diagnostic, "[FATAL] SERIALIZATION / UNKNOWN")
             assertContains(diagnostic, "Problem: The response data could not be parsed.")
             assertContains(diagnostic, "Exception chain (innermost): xyz.mederi.infrastructure.koog.JsonRecordException")
+            // JSON 错误只补一行定位：错在哪 + 期望什么，不带字段全集/原文/栈。
+            assertContains(diagnostic, "JSON error (receive / tool arguments): ")
+            assertContains(diagnostic, "at line 1, column 61")
             listOf("secret-inbound-key", "secret-inbound-value", "ask-malformed").forEach { secret ->
                 assertTrue(failure.payload.values.none { secret in it })
             }
-            assertEquals(4, fixture.client.calls.get())
+            // 首轮回喂通知后模型仍发坏参数 → 直接失败：2 次模型调用即止。
+            assertEquals(2, fixture.client.calls.get())
             assertTrue(fixture.events.none {
                 it.type in setOf(EventType.QUESTION_REQUESTED, EventType.TOOL_CALLED, EventType.MESSAGE_COMPLETED)
             })
+        } finally { fixture.close() }
+    }
+
+    @Test
+    fun malformedOnlyCallAfterNoticeLetsModelAnswerInPlainText() = runBlocking {
+        val fixture = Fixture { prompt, call ->
+            if (call == 1) {
+                emit(StreamFrame.ToolCallComplete("ask-malformed", "ask_user",
+                    """{"questions":[}"""))
+                emit(StreamFrame.End("tool_calls", ResponseMetaInfo.create(KoogClock.System)))
+            } else {
+                val results = prompt.messages.flatMap { it.parts }
+                    .filterIsInstance<ai.koog.prompt.message.MessagePart.Tool.Result>()
+                assertTrue(results.single().output.startsWith("[Harness notice — not a message from the user]"))
+                emit(StreamFrame.TextComplete("I could not show a question card; please tell me your choice here."))
+                emit(StreamFrame.End("stop", ResponseMetaInfo.create(KoogClock.System)))
+            }
+        }
+        try {
+            fixture.initialize()
+            fixture.send("malformed-only", "analyze")
+            val completed = withTimeout(10_000) {
+                while (fixture.events.none { it.type == EventType.MESSAGE_COMPLETED || it.type == EventType.MESSAGE_ERROR }) delay(10)
+                fixture.events.single { it.type == EventType.MESSAGE_COMPLETED }
+            }
+            assertNotNull(completed.payload["finalMessageId"])
+            assertEquals(2, fixture.client.calls.get())
+            assertTrue(fixture.events.none { it.type in setOf(EventType.MESSAGE_ERROR, EventType.QUESTION_REQUESTED) })
+            val history = fixture.history.load("session")
+            assertEquals(
+                "I could not show a question card; please tell me your choice here.",
+                history.last { it.role == MessageRole.ASSISTANT }.parts.filterIsInstance<MessagePart.Text>().single().text
+            )
         } finally { fixture.close() }
     }
 
@@ -531,7 +570,7 @@ break"}""")) {
         val fixture = Fixture { _, call ->
             if (call == 1) {
                 val args = xyz.mederi.tools.AgentTools.AskUserArgs(listOf(
-                    xyz.mederi.tools.AgentTools.AskUserQuestionArg("question", "Which approach?")))
+                    xyz.mederi.tools.AgentTools.AskUserQuestionArg("question", "Which approach?", description = "")))
                 emit(StreamFrame.ToolCallComplete("ask", "ask_user", kotlinx.serialization.json.Json.encodeToString(args)))
                 emit(StreamFrame.End("tool_calls", ResponseMetaInfo.create(KoogClock.System)))
             } else answer("continued with the new instruction")
@@ -563,7 +602,7 @@ break"}""")) {
                 started.complete(Unit)
                 release.await()
                 val args = xyz.mederi.tools.AgentTools.AskUserArgs(listOf(
-                    xyz.mederi.tools.AgentTools.AskUserQuestionArg("question", "Which approach?")))
+                    xyz.mederi.tools.AgentTools.AskUserQuestionArg("question", "Which approach?", description = "")))
                 emit(StreamFrame.ToolCallComplete("ask", "ask_user", kotlinx.serialization.json.Json.encodeToString(args)))
                 emit(StreamFrame.End("tool_calls", ResponseMetaInfo.create(KoogClock.System)))
             } else answer("continued with the instruction already received")

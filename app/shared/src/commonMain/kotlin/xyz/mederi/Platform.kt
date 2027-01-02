@@ -23,11 +23,6 @@ expect val isMacPlatform: Boolean
 expect val isWindowsPlatform: Boolean
 
 /**
- * wasmJs 使用 DOM textarea 接管文本渲染，需要把 Compose TextField 文字设透明、placeholder 设 null。
- */
-expect val isDomTextInput: Boolean
-
-/**
  * 桌面端 Mermaid 磁盘缓存的最终目录：`<workingDir>/cache/mermaid`。
  * inkcompose 语义为「注入即落盘目录」，不再自拼子目录。
  * commonMain 不能用 java.io.File，故 expect/actual 拼路径。

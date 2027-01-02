@@ -32,8 +32,10 @@ mederi/                                  ← git 仓库根 = /Users/liuzhe/Proje
 │   │   │   ├── core/contract/           ← AiCore 接口 + models/ dto/ + SnapshotReducer + preferences/
 │   │   │   ├── core/bridge/             ← ServerAiCore（REST/SSE 遥控端实现）+ BuiltinAgents
 │   │   │   ├── core/mock/               ← MockAiCore（UI 开发/预览）
-│   │   │   ├── ui/                 ← AppState + 4 个 ViewModel（commonMain）
-│   │   │   ├── ui/                      ← Compose UI（MainScreen/Workspace/Sidebar/components/settings/workspace）
+│   │   │   ├── ui/aeroui/               ← 唯一现行 UI（ArUI，MVI 单向数据流）
+│   │   │   ├── ui/appstate/             ← AppState + McpStore + SkillStore
+│   │   │   ├── ui/common/               ← 跨 UI/宿主复用：纯逻辑助手、通用组件、UiBrowserHost/ProjectFileTreeProvider 宿主接口
+│   │   │   ├── ui/components/atoms/     ← 仅保留 Dialogs.kt + MederiButtons.kt；ui/DebugLog.kt
 │   │   │   ├── App.kt MederiApp.kt      ← 全平台唯一 App 入口组合链
 │   │   │   └── theme/ util/             ← 主题；平台工具 expect/actual
 │   │   ├── jvmMain/.../core/
@@ -48,16 +50,13 @@ mederi/                                  ← git 仓库根 = /Users/liuzhe/Proje
 │   └── iosApp/                          ← Xcode 工程（SwiftUI → ComposeUIViewController）
 ├── server/                              ← :server，headless 独立部署（JVM-only 薄壳）
 │   └── src/main/kotlin/xyz/mederi/Application.kt
-├── inkcompose/                          ← :inkcompose，富文本渲染库（单 KMP 模块，包 xyz.emuci）
-│   ├── common/{entry,image,markdown-parser,markdown-renderer,markdown-runtime,
-│   │          latex-parser,latex-renderer,syntax-parser,syntax-render,diagram,vtext}/kotlin/
-│   ├── {jvm,android,ios,wasmJs}/kotlin/ ← 平台 actual 平铺
-│   ├── common-test/ common-render-test/ jvm-test/  ← 单元与渲染测试
-│   └── common/composeResources/font/    ← KaTeX×20 + NotoSansMongolian
 ├── scripts/                             ← e2e 冒烟/审批/收敛测试脚本（正式测试资产）
 ├── docs/                                ← 设计文档（本目录 architecture/ 在其中）
 └── AGENTS.md                            ← 业务规则唯一权威
 ```
+
+富文本渲染库 inkcompose 不在本仓库：按 Maven 依赖引入（`libs.inkcompose` = `io.github.lzdev42:inkcompose`，
+包 `xyz.emuci.*`，与 KBrowser 同引用方式）；源码与设计文档在 `lzdev42/inkcompose` 仓库。
 
 ## 1.1 发布构建
 
@@ -95,7 +94,7 @@ flowchart TB
         koog["Koog 执行引擎<br/>TurnExecutor / Tools / Plan"]
     end
     serverM[":server<br/>Application.kt 薄壳"]
-    ink["app:shared 依赖 :inkcompose<br/>（MarkdownView 渲染 AI 回复）"]
+    ink["app:shared 依赖 io.github.lzdev42:inkcompose<br/>（MarkdownView 渲染 AI 回复）"]
     kooglib["Koog 框架（LLM 引擎）"]
     sqldelight["SQLDelight（双库 driver）"]
     ktor["Ktor（server + 遥控 + 遥控客户端）"]
@@ -133,11 +132,12 @@ flowchart TB
 | 浏览器自动化 BrowserControl | 可由宿主注册自定义后端 | 可由宿主注册自定义后端 | 经契约遥控 | 经契约遥控 | 经契约遥控 |
 | InkCompose Mermaid 渲染 | Desktop `main.kt` 初始化 JCEF 并注入 InkCompose，同时提供 Markdown PDF 导出 | 托管 Web UI 静态资源 | 系统 WebView | 系统 WKWebView | 浏览器 Canvas |
 | RemoteControlHooks | `DesktopRemoteControlHooks`（Server + cloudflared 隧道） | 本身即 server | — | — | — |
-| Mermaid 缓存目录 | `<workingRoot>/cache/mermaid/`（WorkspaceViewModel 注入 `mermaidCacheDirUnder(workDir)`；inkcompose 语义为「注入即最终目录」，不自拼子目录） | — | `cacheDir/mermaid`（MainActivity 注入） | NSCachesDirectory/inkcompose/mermaid | no-op（同文档 DOM 渲染） |
+| Mermaid 缓存目录 | `<workingRoot>/cache/mermaid/`（`mermaidCacheDirUnder(workDir)`） | — | `cacheDir/mermaid`（MainActivity 注入） | NSCachesDirectory/inkcompose/mermaid | no-op（同文档 DOM 渲染） |
 | RemoteGate 密码门 | 无 | 无 | 无 | 无 | **有**（包在 MederiApp 外层） |
 | `AppInfo.platformInfo()`（UA 平台信息） | `System.getProperty(os.name/version/arch)` | 同 desktop | `Build.VERSION.RELEASE` + `SUPPORTED_ABIS` | `UIDevice.systemVersion` + `kotlin.native.Platform.cpuArchitecture` | 解析 `navigator.userAgent` |
 | `Platform.isWindowsPlatform`（工作目录 C 盘警示） | `os.name.contains("Windows")` | 同 desktop | `false` | `false` | `false` |
-| UI 布局 | Row: Sidebar + Workspace（宽 ≥768dp）；窄屏抽屉 | — | 同 shared 逻辑 | 同 shared 逻辑 | 同 shared 逻辑 |
+| UI 布局 | `ArMainScreen`（ArUI MVI，见 `02-app-shared.md` §7.3） | — | 同 shared 逻辑 | 同 shared 逻辑 | 同 shared 逻辑 |
+| `ui.common` 宿主接口注入 | `AppState.uiBrowserHost = JcefBrowserHost`、`AppState.fileTreeProvider = ProjectFileTreeProviderJvm` | — | null（遥控渲染） | null（遥控渲染） | null（遥控渲染） |
 
 ## 4. 分层架构与依赖方向（core）
 

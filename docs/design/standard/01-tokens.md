@@ -1,6 +1,6 @@
 # 01 · 设计 Token 层
 
-> 本文件是 Mederi UI 的**取值真理源**。配色、排版、间距、圆角的精确值都在这里，组件层（`02-components.md`）与约定层（`03-conventions.md`）只允许引用本文件的语义别名，不得自创色值。
+> 本文件是 Mederi UI 的**取值真理源**。配色、排版、间距、圆角的精确值都在这里，组件层与约定层只允许引用本文件的语义别名，不得自创色值。
 >
 > 以下色值沿用 Radix Themes 色阶。
 
@@ -392,3 +392,21 @@ val BubbleRadius = 12.dp
 复制成功1500ms、Tooltip进入200ms/离开150ms、真实耗时/倒计时不属于动画速度，不改其语义。无弹簧、无正文闪动、无扩散波纹/多色扫光；任务文字/数量必须独立可读。旧WorkingAnimations duration/style参数保留调用兼容但不改变本策略，不鼓励新调用传旧参数。
 
 范围为本应用自有Compose工作台/共享控件；浏览器专属代码交另一AI删除不迁移，平台/Material/InkCompose内部动画不冒充已覆盖。AppState.reducedMotion是设备本地布尔偏好，key=`ui.motion.reduced`，当前为应用手动选择，不宣称自动跟随系统。
+
+
+## 7. ArUI 对话流字阶与列宽（2026-12-31）
+
+ArUI 对话流的字号与对话列宽不自行设计，直接照抄 Claude 网页版（claude.ai）的取值；取值集中在 `theme/ArType.kt`，对话流组件只允许引用 `ArType`，不得再写裸 sp 数字。
+
+| ArType 常量 | 值 | 对应 Claude 档位 | 用途 |
+|---|---|---|---|
+| `Caption` | 12sp | caption（12px） | 元信息：时间、字数、版本号、工具名 |
+| `Footnote` | 13sp | footnote（13px） | 工具行、推理行、说明与状态小字、等待/压缩标签 |
+| `Body` | 14sp | body（14px） | 卡片标题、过程块标题、选项条目 |
+| `Prose` | 15sp | prose（15px） | 正文：模型回复、用户消息、AI 写的长文本 |
+| `ProseLineHeight` | 24sp | 中文行高 = 字号 × 1.6 | 正文行高（Claude 对 zh/ja/ko 单独覆写行高为 1.6） |
+| `Code` | 13.5sp | 行内代码 0.9em | 代码块与行内代码 |
+
+对话列宽：`ArDimens.ChatMaxWidth = 808dp`（文字列 768dp + 两侧各 20dp 留白），文字列 768dp 对应 Claude 的 `--transcript-width: 48rem` 与 Codex 的 `--thread-content-max-width: 48rem`。窗口放下 808 且两侧留白仍够放左栏（≥370dp，即窗口 ≥1548dp）时取 808；1440–1548 之间对话列缩到刚好给左栏留 370dp 留白的宽度（1536 → 796、1440 → 700），左栏照常自动显示；更窄的窗口取最大宽（左栏本就按留白规则隐藏）。
+
+参考来源（2026-12-31 实读）：claude.ai 线上 CSS 变量 `--cds-font-size-caption/footnote/body/prose`、`--cds-leading-prose`、`--transcript-width`；ChatGPT.app 内 Codex 窗口 CSS `--codex-chat-font-size`、`--thread-content-max-width`（electron 窗口 48rem，宽块 56rem）。概览面板等非对话流区域仍走原有档位（`ArAccordionRow` 的 `titleFontSize` 默认为 12sp，只有对话流调用点传 `ArType.Body`）。

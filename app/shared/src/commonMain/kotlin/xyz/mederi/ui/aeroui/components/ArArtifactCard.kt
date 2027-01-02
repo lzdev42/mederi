@@ -26,6 +26,7 @@ import mederi.app.shared.generated.resources.attachment_lines
 import org.jetbrains.compose.resources.stringResource
 import xyz.mederi.ui.aeroui.ArArtifactItem
 import xyz.mederi.ui.aeroui.theme.ArDimens
+import xyz.mederi.ui.aeroui.theme.ArType
 import xyz.mederi.ui.aeroui.theme.LocalArColors
 
 /**
@@ -70,7 +71,7 @@ internal fun ArArtifactCard(
                 Text(
                     text = artifact.title,
                     color = colors.textPrimary,
-                    fontSize = 12.5.sp,
+                    fontSize = ArType.Body,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -78,7 +79,7 @@ internal fun ArArtifactCard(
                 Text(
                     text = artifactMeta(artifact),
                     color = colors.textSecondary,
-                    fontSize = 11.sp,
+                    fontSize = ArType.Footnote,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -111,7 +112,7 @@ private fun artifactMeta(artifact: ArArtifactItem): String {
     ).joinToString(" · ")
 }
 
-/** 字符数简写（与旧 UI DocumentArtifactCard 的 formatCharCount 同口径：≥1000 → "1.2k"）。 */
+/** 字符数简写（≥1000 → "1.2k"）。 */
 private fun formatArtifactCharCount(count: Int, unit: String): String =
     if (count >= 1000) {
         val k = count / 1000

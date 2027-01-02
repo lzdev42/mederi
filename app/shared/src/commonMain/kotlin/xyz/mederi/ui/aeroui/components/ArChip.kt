@@ -1,8 +1,9 @@
 package xyz.mederi.ui.aeroui.components
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -12,6 +13,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -26,7 +29,7 @@ import xyz.mederi.ui.aeroui.theme.ArDimens
 import xyz.mederi.ui.aeroui.theme.LocalArColors
 
 /**
- * Aero 统一药丸按钮
+ * Aero 统一胶囊按钮（安静画布：默认透明无边框，hover 才亮淡底；强调/活跃态用淡底 + 文字色区分）
  */
 @Composable
 fun ArChip(
@@ -40,16 +43,24 @@ fun ArChip(
     tintColor: Color? = null
 ) {
     val colors = LocalArColors.current
-    val effectiveColor = tintColor ?: if (isAccent) colors.accent else if (isActive) colors.textPrimary else colors.textSecondary
-    val bgColor = if (isAccent) colors.accentTint else if (isActive) colors.bgHover else colors.bgSubtle
-    val borderColor = if (isAccent) colors.accent.copy(alpha = 0.3f) else colors.borderSubtle
+    val interactionSource = remember { MutableInteractionSource() }
+    val hovered by interactionSource.collectIsHoveredAsState()
+    val effectiveColor = tintColor ?: when {
+        isAccent -> colors.accent
+        isActive || hovered -> colors.textPrimary
+        else -> colors.textSecondary
+    }
+    val bgColor = when {
+        isAccent -> colors.accentTint
+        isActive || hovered -> colors.bgHover
+        else -> Color.Transparent
+    }
 
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(999.dp))
+            .clip(RoundedCornerShape(8.dp))
             .background(bgColor)
-            .border(ArDimens.BorderThin, borderColor, RoundedCornerShape(999.dp))
-            .clickable(onClick = onClick)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .padding(horizontal = 9.dp, vertical = 4.5.dp)
     ) {
         Row(

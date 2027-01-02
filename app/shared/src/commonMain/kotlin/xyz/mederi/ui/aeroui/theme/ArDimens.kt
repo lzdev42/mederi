@@ -20,8 +20,12 @@ object ArDimens {
     /** 首页居中内容区（输入框/卡片区）最大宽度（人体工学黄金跨度，避免宽屏无限拉伸） */
     val ContentMaxWidth: Dp = 780.dp
 
-    /** 工作台中间对话流（消息气泡与底部输入框）最大宽度（对齐最佳阅读行宽） */
-    val ChatMaxWidth: Dp = 780.dp
+    /**
+     * 工作台中间对话流（消息气泡与底部输入框）最大宽度。
+     * 文字列 768dp（Claude 对话列 `--transcript-width` 48rem = 768px，Codex 线程列同为 48rem）
+     * + 两侧各 20dp 留白（[SpacingXl]）= 808dp。
+     */
+    val ChatMaxWidth: Dp = 808.dp
 
     /** 需求看板大屏内容区最大宽度 */
     val BoardMaxWidth: Dp = 1440.dp
@@ -38,11 +42,11 @@ object ArDimens {
     /** 全局顶栏高度 */
     val TopBarHeight: Dp = 56.dp
 
-    /** 左侧项目导航面板宽度 (Project Pane) */
-    val ProjectPaneWidth: Dp = 400.dp
+    /** 左侧项目导航面板宽度 (Project Pane)；360dp：会话标题 + 时间能放下且有余量（288 太窄，标题被截） */
+    val ProjectPaneWidth: Dp = 360.dp
 
     /** 右侧会话概览手风琴面板宽度 (Session Overview) */
-    val SessionOverviewWidth: Dp = 400.dp
+    val SessionOverviewWidth: Dp = 336.dp
 
     /** 文档详情抽屉宽度 (Doc Drawer) */
     val DocDrawerWidth: Dp = 460.dp
@@ -95,13 +99,13 @@ object ArDimens {
     val RadiusSm: Dp = 8.dp
 
     /** 中圆角（常规按钮、列表项、输入微槽等） */
-    val RadiusMd: Dp = 10.dp
+    val RadiusMd: Dp = 9.dp
 
     /** 大圆角（卡片 Card、下拉菜单 Dropdown 等） */
     val RadiusLg: Dp = 14.dp
 
     /** 超大圆角（Composer 输入框、大面板等） */
-    val RadiusXl: Dp = 20.dp
+    val RadiusXl: Dp = 16.dp
 
     /** 弹窗圆角（模态弹窗 Modal、浮层等） */
     val RadiusModal: Dp = 22.dp

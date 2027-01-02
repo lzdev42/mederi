@@ -92,7 +92,7 @@ class UsageStatisticsBridgeTest {
             configDir = configRoot.absolutePath
             workingDirectory = File(configRoot, "work").absolutePath
         }
-        val core = MederiAiCore(configRoot.absolutePath)
+        val core = MederiAiCore(configRoot.absolutePath, disableStartupNetwork = true)
         try {
             core.initialize().getOrThrow()
             val stats = core.getUsageStatistics().getOrThrow()

@@ -328,7 +328,7 @@ internal class ArCoreSessionRepository(
     fun observeBrowserOpenRequests(sessionId: String): Flow<CoreEvent> =
         aiCore.events().filter { it.sessionId == sessionId && it.type == CoreEventType.BROWSER_OPENED }
 
-    /** 拉取会话（可选按 messageId 限定 turn）真实文件 diff：契约模型直用不映射（老 UI InfoPanels 同款）。 */
+    /** 拉取会话（可选按 messageId 限定 turn）真实文件 diff：契约模型直用不映射。 */
     suspend fun loadTurnDiffs(sessionId: String, messageId: String?): Result<List<FileDiff>> =
         aiCore.getFileDiffs(sessionId, messageId)
 
@@ -398,8 +398,14 @@ internal class ArCoreSessionRepository(
         return aiCore.sendMessage(conversationId, input)
     }
 
-    suspend fun resolveQuestion(conversationId: String, questionId: String, answers: List<List<String>>): Result<Unit> =
-        aiCore.resolveQuestion(conversationId, questionId, answers)
+    suspend fun resolveQuestion(
+        conversationId: String,
+        questionId: String,
+        answers: List<List<String>>,
+        declined: Boolean = false,
+        declineReason: String? = null,
+    ): Result<Unit> =
+        aiCore.resolveQuestion(conversationId, questionId, answers, declined, declineReason)
 
     /**
      * core 内存真相：经一次快照读取当前挂起提问；无挂起返回 null。
@@ -410,6 +416,9 @@ internal class ArCoreSessionRepository(
 
     suspend fun resolvePlanApproval(conversationId: String, planId: String, approved: Boolean): Result<Unit> =
         aiCore.resolvePlanApproval(conversationId, planId, approved)
+
+    suspend fun resolvePlanVoidRequest(conversationId: String, planId: String, approved: Boolean): Result<Unit> =
+        aiCore.resolvePlanVoidRequest(conversationId, planId, approved)
 
     suspend fun resolveExecutionApproval(conversationId: String, requestId: String, approved: Boolean): Result<Unit> =
         aiCore.resolveExecutionApproval(conversationId, requestId, approved)

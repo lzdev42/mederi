@@ -28,12 +28,15 @@ import java.util.concurrent.ConcurrentHashMap
  * - install / update 都是 all-or-nothing：任何一条格式错误，全部不入库
  * - update 不允许改名（条目键必须与 name 一致），改名 = 删除 + 重装
  * - update 保留原 enabled 状态
- * - install / update / setEnabled(true) 后自动做一次可用性检查，结果进内存缓存；
+ * - install / update / 项目级 enable 后自动做一次可用性检查，结果进内存缓存；
  *   [list] 把缓存状态合并进 [McpServerInfo]，UI 直接读
+ * - 项目开关存 mcp_project_disabled（行存在=关，无行=开）；unavailable 是全局的持久化停用标记
  */
 class McpServerManagerImpl(
     private val store: McpServersStore,
-    private val connector: McpConnector = McpConnector(store)
+    private val connector: McpConnector = McpConnector(store),
+    /** 域变更通知：由装配处统一接 sessionEvents；默认空实现保持既有测试构造不变。 */
+    private val onEvent: suspend (serverName: String, change: String) -> Unit = { _, _ -> },
 ) : McpServerManager {
 
     private val prettyJson = Json { prettyPrint = true }
@@ -56,11 +59,14 @@ class McpServerManagerImpl(
         }
 
         val configs = parsed.entries.map { entry ->
+            val existing = store.get(entry.name)
             McpServerConfig(
                 name = entry.name,
                 enabled = true,
                 raw = entry.raw,
-                connection = entry.connection
+                connection = entry.connection,
+                // install 覆盖保存时保留服务自身的 unavailable 状态
+                unavailable = existing?.unavailable ?: false
             )
         }
         store.saveAll(configs)
@@ -68,6 +74,7 @@ class McpServerManagerImpl(
         DebugLog.event("McpServerMgr", "install 完成: $installed")
         // 新装/覆盖后立即探测，用户马上能看到能不能连
         refreshStatus(configs)
+        onEvent(installed.joinToString(","), "install")
         return McpInstallResult(installed = installed, errors = emptyList())
     }
 
@@ -82,7 +89,8 @@ class McpServerManagerImpl(
                 status = cached?.status ?: McpServerStatus.UNCHECKED,
                 toolCount = cached?.toolCount,
                 lastError = cached?.lastError,
-                lastCheckedAt = cached?.lastCheckedAt
+                lastCheckedAt = cached?.lastCheckedAt,
+                unavailable = config.unavailable
             )
         }
 
@@ -120,32 +128,62 @@ class McpServerManagerImpl(
         val updated = existing.copy(
             raw = entry.raw,
             connection = entry.connection
-            // enabled 保留原值：编辑连接方式不应改变启停状态
+            // enabled 保留原值；unavailable 由 copy 自动保留：编辑连接方式不应改变启停/停用状态
         )
         store.save(updated)
         DebugLog.event("McpServerMgr", "update 完成: $name")
         // 连接方式变了，立即重新探测
         refreshStatus(listOf(updated))
+        onEvent(name, "update")
         return McpInstallResult(installed = listOf(name), errors = emptyList())
     }
 
-    override suspend fun setEnabled(name: String, enabled: Boolean) {
+    /** 项目级开关：写/删该项目的关闭名单行。不存在抛 [NoSuchElementException]。 */
+    override suspend fun setProjectEnabled(projectId: String, name: String, enabled: Boolean) {
+        requireConfig(name)
+        store.setProjectEnabled(projectId, name, enabled)
+        onEvent(name, "toggle")
+        DebugLog.event("McpServerMgr", "setProjectEnabled: $projectId/$name -> $enabled")
+    }
+
+    /** 项目关闭名单：该项目关掉的服务名集合。 */
+    override suspend fun disabledFor(projectId: String): Set<String> = store.listProjectDisabled(projectId)
+
+    /** 给定项目下真正可见的服务：排除全局 unavailable 与该项目关闭的服务。 */
+    suspend fun visibleFor(projectId: String): List<McpServerInfo> {
+        val disabled = disabledFor(projectId)
+        return list().filter { !it.unavailable && it.name !in disabled }
+    }
+
+    /** 服务自身不可用（连接失败自动停用，全局生效）。不发事件（由上层负责）。 */
+    suspend fun markUnavailable(name: String) {
         val config = requireConfig(name)
-        store.save(config.copy(enabled = enabled))
-        DebugLog.event("McpServerMgr", "setEnabled: $name -> $enabled")
-        if (enabled) {
-            refreshStatus(listOf(config.copy(enabled = true)))
-        } else {
-            // 禁用即停止关心可用性：清掉缓存，避免列表还挂着旧的 FAILED
-            statusCache.remove(name)
-        }
+        store.save(config.copy(unavailable = true))
+        statusCache[name] = CachedStatus(
+            status = McpServerStatus.FAILED,
+            toolCount = null,
+            lastError = "调用失败自动停用",
+            lastCheckedAt = Instant.now().toString()
+        )
+        DebugLog.event("McpServerMgr", "markUnavailable: $name")
+        onEvent(name, "unavailable")
+    }
+
+    /** 清除全局 unavailable 标记（仅手动重新检测成功时调用）。 */
+    suspend fun clearUnavailable(name: String) {
+        val config = requireConfig(name)
+        store.save(config.copy(unavailable = false))
+        DebugLog.event("McpServerMgr", "clearUnavailable: $name")
+        onEvent(name, "restored")
     }
 
     override suspend fun delete(name: String) {
         requireConfig(name)
         store.delete(name)
+        store.deleteProjectDisabledFor(name)
         statusCache.remove(name)
         DebugLog.event("McpServerMgr", "delete: $name")
+        onEvent(name, "delete")
     }
 
     override suspend fun discover(name: String): McpDiscoveryResult {
@@ -157,12 +195,13 @@ class McpServerManagerImpl(
         val config = requireConfig(name)
         val result = connector.verify(config.connection)
         cache(config.name, result)
+        if (result.ok) clearUnavailable(name)
         DebugLog.event("McpServerMgr", "verify $name: ok=${result.ok} (${result.latencyMs}ms, ${result.toolCount ?: "?"} tools)")
         return result
     }
 
     override suspend fun verifyAll(): Map<String, McpVerifyResult> {
-        val configs = store.list().filter { it.enabled }
+        val configs = store.list()
         if (configs.isEmpty()) return emptyMap()
 
         val results = coroutineScope {

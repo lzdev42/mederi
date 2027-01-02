@@ -1,42 +1,26 @@
 package xyz.mederi.ui.aeroui.components
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.key
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.FileText
-import compose.icons.feathericons.X
 import mederi.app.shared.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
-import xyz.emuci.inkcompose.RenderStyle
-import xyz.emuci.inkcompose.SelectionMenuAction
 import xyz.mederi.core.contract.models.PlanApprovalRequest
-import xyz.mederi.ui.aeroui.theme.ArDimens
+import xyz.mederi.ui.aeroui.theme.ArType
 import xyz.mederi.ui.aeroui.theme.LocalArColors
-import xyz.mederi.ui.components.atoms.WorkspaceLoadingIndicator
+import xyz.mederi.ui.common.WorkspaceLoadingIndicator
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ArPlanApprovalCard(
     request: PlanApprovalRequest,
@@ -71,60 +55,53 @@ internal fun ArPlanApprovalCard(
         modifier = modifier.fillMaxWidth(),
         color = colors.bgSurfaceStrong,
     ) {
-        Column(
-            Modifier.fillMaxWidth().padding(ArDimens.SpacingLg),
-            verticalArrangement = Arrangement.spacedBy(ArDimens.SpacingSm),
-        ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(ArDimens.SpacingSm),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+        ArEventCard(
+            headerTag = "ar-plan-approval-header",
+            bodyTag = "ar-plan-approval-body",
+            leading = {
                 Icon(
                     imageVector = FeatherIcons.FileText,
                     contentDescription = null,
                     tint = colors.accentStrong,
-                    modifier = Modifier.size(ArDimens.SpacingLg),
+                    modifier = Modifier.size(14.dp),
                 )
-                Text(title, style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
-            }
-            Text(
-                text = if (pending && request.version > 1) {
-                    stringResource(Res.string.plan_version_reapproval, request.version)
-                } else stringResource(Res.string.plan_version_label, request.version),
-                style = MaterialTheme.typography.labelMedium,
-                color = if (pending && request.version > 1) colors.accentStrong else colors.textSecondary,
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(ArDimens.SpacingSm),
-                verticalArrangement = Arrangement.spacedBy(ArDimens.SpacingXs),
-                itemVerticalAlignment = Alignment.CenterVertically,
-            ) {
+            },
+            title = {
+                Text(
+                    text = title,
+                    fontSize = ArType.Body,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = if (pending && request.version > 1) {
+                        stringResource(Res.string.plan_version_reapproval, request.version)
+                    } else {
+                        stringResource(Res.string.plan_version_label, request.version)
+                    },
+                    fontSize = ArType.Caption,
+                    color = if (pending && request.version > 1) colors.accentStrong else colors.textMuted,
+                    maxLines = 1,
+                )
+                Spacer(Modifier.width(6.dp))
                 ArBadge(
                     text = statusLabel,
                     color = if (pending) colors.accentTint else colors.bgSubtle,
                     textColor = if (pending) colors.accentStrong else colors.textSecondary,
                 )
+                Spacer(Modifier.width(6.dp))
                 Text(
                     stringResource(Res.string.ar_plan_subtask_count, subtaskCount),
-                    style = MaterialTheme.typography.labelMedium,
+                    fontSize = ArType.Caption,
                     color = colors.textSecondary,
+                    maxLines = 1,
                 )
-            }
-            if (request.summary.isNotBlank()) {
-                Text(request.summary, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-            }
-            if (pending && failed) {
-                Text(
-                    stringResource(Res.string.ar_plan_decision_failed),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.red,
-                )
-            }
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(ArDimens.SpacingSm),
-                verticalArrangement = Arrangement.spacedBy(ArDimens.SpacingXs),
-                itemVerticalAlignment = Alignment.CenterVertically,
-            ) {
+            },
+            actions = {
                 ArButton(onView, variant = ArButtonVariant.OUTLINE, text = stringResource(Res.string.plan_read_full))
                 if (pending) {
                     ArButton(
@@ -140,7 +117,19 @@ internal fun ArPlanApprovalCard(
                     )
                     WorkspaceLoadingIndicator(color = colors.accentStrong, running = submitting)
                 }
-            }
-        }
+            },
+            body = {
+                if (request.summary.isNotBlank()) {
+                    Text(request.summary, fontSize = ArType.Footnote, color = colors.textSecondary)
+                }
+                if (pending && failed) {
+                    Text(
+                        stringResource(Res.string.ar_plan_decision_failed),
+                        fontSize = ArType.Footnote,
+                        color = colors.red,
+                    )
+                }
+            },
+        )
     }
 }

@@ -123,7 +123,11 @@ data class SetProviderRetryInput(
 
 /** resolveQuestion：POST /v1/sessions/{id}/questions/{questionId} */
 @Serializable
-data class ResolveQuestionInput(val answers: List<List<String>>)
+data class ResolveQuestionInput(
+    val answers: List<List<String>>,
+    val declined: Boolean = false,
+    val declineReason: String? = null
+)
 
 /**
  * resolvePlanApproval：POST /v1/sessions/{id}/plans/{planId}/approve

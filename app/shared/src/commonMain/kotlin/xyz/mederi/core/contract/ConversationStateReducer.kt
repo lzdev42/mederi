@@ -4,11 +4,6 @@ import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import xyz.mederi.core.contract.dto.ConversationState
 import xyz.mederi.core.contract.dto.MessagesPage
 import xyz.mederi.core.contract.models.ChatBlock
@@ -22,16 +17,12 @@ import xyz.mederi.core.contract.models.ExecutionApprovalRequest
 import xyz.mederi.core.contract.models.LastRequestUsage
 import xyz.mederi.core.contract.models.QuestionRequest
 import xyz.mederi.core.contract.models.PlanApprovalRequest
+import xyz.mederi.core.contract.models.PlanVoidRequest
 import xyz.mederi.core.contract.models.PlanSubtaskItem
 import xyz.mederi.core.contract.models.TodoItem
 import xyz.mederi.core.contract.models.TodoWireItem
 import xyz.mederi.core.contract.models.ToolCallState
 import xyz.mederi.currentTimeMillis
-import xyz.mederi.ui.RightDockPanel
-import xyz.mederi.ui.browser.BrowserActionKind
-import xyz.mederi.ui.browser.BrowserAutomationUiState
-import xyz.mederi.ui.browser.BrowserFlowStep
-import xyz.mederi.ui.browser.BrowserStepStatus
 
 /**
  * 把契约层 [CoreEvent] 应用到 [ConversationState] 上的纯逻辑状态机（跨平台）。
@@ -48,7 +39,7 @@ import xyz.mederi.ui.browser.BrowserStepStatus
  * - APPROVAL / QUESTION / PLAN_APPROVAL 系列事件维护 pending 状态与全生命周期投影
  * - 请求发起和用量完成均回查已持久化的请求记录；旧端完成事件保留兼容处理
  * - [CoreEventType.SUBAGENT_*] 事件由 [SubagentTracker] 原子更新 [ConversationState.subagents]
- * - [CoreEventType.BROWSER_TASK_*] 事件更新 [ConversationState.browserAutomation] 与 [ConversationState.activeDockPanel]
+ * - [CoreEventType.BROWSER_TASK_*] 事件保留归约分支，但不投影 UI 状态
  */
 object ConversationStateReducer {
 
@@ -276,7 +267,6 @@ object ConversationStateReducer {
         CoreEventType.STATUS -> when {
             // 环境态状态事件：过程状态提示，不碰会话状态机。
             // provider 分支维持既有语义；compaction 分支只写两个标志，不写 statusHint，
-            // 旧 UI 的裸事件旁路不受影响。
             event.payload["scope"] == "provider" && event.payload["code"] == "RETRYING" -> {
                 val attempt = event.payload["attempt"] ?: "?"
                 val max = event.payload["maxAttempts"] ?: "?"
@@ -414,6 +404,26 @@ object ConversationStateReducer {
             if (todos != null) snapshot.copy(todos = todos) else snapshot
         }
 
+        // APPROVAL 下 void_plan 的待批作废请求：写入独立列表，不复用草案审批卡。
+        CoreEventType.PLAN_VOID_REQUESTED -> {
+            val planId = event.payload["planId"]
+            if (planId.isNullOrBlank()) snapshot
+            else {
+                val existing = snapshot.planVoidRequests.find { it.planId == planId }
+                val request = PlanVoidRequest(
+                    planId = planId,
+                    conversationId = snapshot.conversation.id,
+                    title = event.payload["title"] ?: existing?.title.orEmpty(),
+                    reason = event.payload["reason"] ?: existing?.reason.orEmpty(),
+                    status = "PENDING",
+                    version = event.payload["version"]?.toIntOrNull() ?: existing?.version ?: 0,
+                )
+                snapshot.copy(
+                    planVoidRequests = snapshot.planVoidRequests.filterNot { it.planId == planId } + request
+                )
+            }
+        }
+
         CoreEventType.PLAN_PROGRESS -> {
             val planId = event.payload["planId"]
             val action = event.payload["action"]
@@ -457,43 +467,63 @@ object ConversationStateReducer {
             } else snapshot.planApprovals
 
             val voidedPending = action == "voided" && planId != null && snapshot.pendingPlanApproval?.id == planId
+            val updatedVoidRequests = if (action == "voided" && !planId.isNullOrBlank()) {
+                snapshot.planVoidRequests.map { request ->
+                    if (request.planId == planId) request.copy(
+                        status = "APPROVED",
+                        reason = event.payload["reason"]?.takeIf { it.isNotBlank() } ?: request.reason,
+                    ) else request
+                }
+            } else snapshot.planVoidRequests
             if (voidedPending) {
                 snapshot.copy(
                     conversation = snapshot.conversation.copy(status = ConversationStatus.Working),
                     planApprovals = updatedApprovals,
+                    planVoidRequests = updatedVoidRequests,
                     pendingPlanApproval = null,
                 )
-            } else snapshot.copy(planApprovals = updatedApprovals)
+            } else snapshot.copy(planApprovals = updatedApprovals, planVoidRequests = updatedVoidRequests)
         }
 
         CoreEventType.PLAN_APPROVAL_RESOLVED -> {
             val planId = event.payload["planId"]
             val approved = event.payload["approved"]?.toBooleanStrictOrNull() ?: true
-            val updatedList = snapshot.planApprovals.map {
-                if (it.id == planId && it.status != "VOIDED") {
-                    it.copy(
+            // 作废请求拒绝/批准走独立列表，短路草案审批语义（不改计划状态、不拉流式消息）。
+            if (event.payload["requestKind"] == "void") {
+                val updatedVoidRequests = snapshot.planVoidRequests.map { request ->
+                    if (request.planId == planId) request.copy(
                         status = if (approved) "APPROVED" else "REJECTED",
-                        version = event.payload["version"]?.toIntOrNull() ?: it.version,
-                    )
-                } else it
-            }
-            val anotherPlanIsPending = snapshot.pendingPlanApproval?.let { it.id != planId } == true
-            val resolvedPlanWasVoided = snapshot.planApprovals.any { it.id == planId && it.status == "VOIDED" }
-            if (anotherPlanIsPending || resolvedPlanWasVoided) {
-                snapshot.copy(planApprovals = updatedList)
-            } else {
-                val lastMsg = snapshot.messages.lastOrNull()
-                val updatedMessages = if (approved && lastMsg != null && lastMsg.role == ChatRole.Assistant && !lastMsg.isStreaming) {
-                    snapshot.messages.dropLast(1) + lastMsg.copy(isStreaming = true)
-                } else {
-                    snapshot.messages
+                        version = event.payload["version"]?.toIntOrNull() ?: request.version,
+                    ) else request
                 }
-                snapshot.copy(
-                    conversation = snapshot.conversation.copy(status = ConversationStatus.Working),
-                    messages = updatedMessages,
-                    pendingPlanApproval = null,
-                    planApprovals = updatedList,
-                )
+                snapshot.copy(planVoidRequests = updatedVoidRequests)
+            } else {
+                val updatedList = snapshot.planApprovals.map {
+                    if (it.id == planId && it.status != "VOIDED") {
+                        it.copy(
+                            status = if (approved) "APPROVED" else "REJECTED",
+                            version = event.payload["version"]?.toIntOrNull() ?: it.version,
+                        )
+                    } else it
+                }
+                val anotherPlanIsPending = snapshot.pendingPlanApproval?.let { it.id != planId } == true
+                val resolvedPlanWasVoided = snapshot.planApprovals.any { it.id == planId && it.status == "VOIDED" }
+                if (anotherPlanIsPending || resolvedPlanWasVoided) {
+                    snapshot.copy(planApprovals = updatedList)
+                } else {
+                    val lastMsg = snapshot.messages.lastOrNull()
+                    val updatedMessages = if (approved && lastMsg != null && lastMsg.role == ChatRole.Assistant && !lastMsg.isStreaming) {
+                        snapshot.messages.dropLast(1) + lastMsg.copy(isStreaming = true)
+                    } else {
+                        snapshot.messages
+                    }
+                    snapshot.copy(
+                        conversation = snapshot.conversation.copy(status = ConversationStatus.Working),
+                        messages = updatedMessages,
+                        pendingPlanApproval = null,
+                        planApprovals = updatedList,
+                    )
+                }
             }
         }
 
@@ -502,84 +532,15 @@ object ConversationStateReducer {
         CoreEventType.BROWSER_OPENED -> snapshot
 
         // 浏览器任务生命周期与步骤事件（收敛入状态机）
-        CoreEventType.BROWSER_TASK_STARTED -> {
-            val browser = event.payload["browser"]
-            val current = snapshot.browserAutomation ?: BrowserAutomationUiState()
-            val updated = current.copy(
-                isAutomating = true,
-                isPanelOpen = true,
-                startedAtMillis = currentTimeMillis(),
-                completedAtMillis = null,
-                taskSummary = event.payload["thought"] ?: event.payload["message"],
-                taskId = event.payload["taskId"],
-                steps = emptyList(),
-                liveReasoning = "",
-                liveText = ""
-            )
-            snapshot.copy(
-                browserAutomation = updated,
-                activeDockPanel = if (browser == "jcef") RightDockPanel.BROWSER else snapshot.activeDockPanel
-            )
-        }
-
-        CoreEventType.BROWSER_TASK_STEP -> {
-            val current = snapshot.browserAutomation ?: BrowserAutomationUiState(isAutomating = true, isPanelOpen = true)
-            val updatedSteps = parseBrowserStep(event, current.steps)
-            snapshot.copy(browserAutomation = current.copy(steps = updatedSteps, liveReasoning = "", liveText = ""))
-        }
-
-        // 浏览器任务 LLM 流式增量（decide 阶段 reasoning/text 逐 token 推送）：瞬态流式事件，
-        // 累加进 browserAutomation 的 liveReasoning/liveText（不入 steps 时间线），
-        // UI 浮动条推理框从这两个字段流式渲染；新步（BROWSER_TASK_STEP）与终态复位为空
-        CoreEventType.BROWSER_TASK_REASONING_DELTA -> {
-            val current = snapshot.browserAutomation ?: BrowserAutomationUiState()
-            val kind = event.payload["kind"]
-            val content = event.payload["content"].orEmpty()
-            val updated = when (kind) {
-                "reasoning" -> current.copy(liveReasoning = current.liveReasoning + content)
-                "text" -> current.copy(liveText = current.liveText + content)
-                else -> current
-            }
-            snapshot.copy(browserAutomation = updated)
-        }
-
+        CoreEventType.BROWSER_TASK_STARTED,
+        CoreEventType.BROWSER_TASK_STEP,
+        // 浏览器任务 LLM 流式增量（decide 阶段 reasoning/text 逐 token 推送）：瞬态流式事件
+        CoreEventType.BROWSER_TASK_REASONING_DELTA,
         CoreEventType.BROWSER_TASK_COMPLETED,
         CoreEventType.BROWSER_TASK_ERROR,
         CoreEventType.BROWSER_TASK_STOPPED -> {
-            // 终态一律收起浏览器 Dock 并清空 taskId（避免停止按钮用旧 taskId），不再区分测试任务
-            val current = snapshot.browserAutomation
-            val updatedDockPanel = if (snapshot.activeDockPanel == RightDockPanel.BROWSER) {
-                null
-            } else {
-                snapshot.activeDockPanel
-            }
-            if (current != null) {
-                val updatedSteps = current.steps.map { step ->
-                    if (step is BrowserFlowStep.Action && step.status == BrowserStepStatus.RUNNING) {
-                        step.copy(
-                            status = if (event.type == CoreEventType.BROWSER_TASK_COMPLETED) {
-                                BrowserStepStatus.COMPLETED
-                            } else {
-                                BrowserStepStatus.FAILED
-                            }
-                        )
-                    } else step
-                }
-                snapshot.copy(
-                    browserAutomation = current.copy(
-                        isAutomating = false,
-                        isPanelOpen = false,
-                        completedAtMillis = currentTimeMillis(),
-                        taskId = null,
-                        steps = updatedSteps,
-                        liveReasoning = "",
-                        liveText = ""
-                    ),
-                    activeDockPanel = updatedDockPanel
-                )
-            } else {
-                snapshot.copy(activeDockPanel = updatedDockPanel)
-            }
+            // 浏览器任务状态由 UI 层独立维护，core 契约不再投影 UI 字段
+            snapshot
         }
 
         // 子代理生命周期事件（收敛入状态机，彻底消除 ViewModel 旁路 Map）
@@ -701,7 +662,9 @@ object ConversationStateReducer {
         }
 
         // D06：看板变更不影响会话状态（独立观察流消费）
-        CoreEventType.REQUIREMENTS_CHANGED -> snapshot
+        CoreEventType.REQUIREMENTS_CHANGED,
+        // MCP 域变更不影响会话状态（由 MCP 管理流消费）
+        CoreEventType.MCP_CHANGED -> snapshot
     }
 
     // ------------------------------------------------------------------
@@ -721,106 +684,6 @@ object ConversationStateReducer {
         todoWireJson.decodeFromString(todoWireSerializer, raw)
             .mapIndexed { i, w -> TodoItem(id = "t$i", content = w.content, status = w.status) }
     }.getOrNull()
-
-    // ------------------------------------------------------------------
-    // 私有：浏览器步骤解析（将 BROWSER_TASK_STEP 映射为时间线节点）
-    // ------------------------------------------------------------------
-
-    private fun parseBrowserStep(event: CoreEvent, existingSteps: List<BrowserFlowStep>): List<BrowserFlowStep> {
-        val taskId = event.payload["taskId"] ?: return existingSteps
-        val stepNum = event.payload["step"]?.toIntOrNull() ?: 0
-        val thought = event.payload["thought"]
-        val memory = event.payload["memory"]
-        val resultsJson = event.payload["resultsJson"]
-        val message = event.payload["message"]
-        val now = currentTimeMillis()
-
-        val newSteps = mutableListOf<BrowserFlowStep>()
-
-        // 1. AI 旁白
-        if (!thought.isNullOrBlank()) {
-            newSteps.add(
-                BrowserFlowStep.Narration(
-                    id = "${taskId}_s${stepNum}_narr",
-                    text = thought,
-                    timestampMillis = now,
-                )
-            )
-        }
-
-        // 1.5 AI 记忆
-        if (!memory.isNullOrBlank()) {
-            newSteps.add(
-                BrowserFlowStep.Memory(
-                    id = "${taskId}_s${stepNum}_mem",
-                    text = memory,
-                    timestampMillis = now,
-                )
-            )
-        }
-
-        // 2. 动作结果卡片
-        if (!resultsJson.isNullOrBlank()) {
-            runCatching {
-                val arr = Json.parseToJsonElement(resultsJson).jsonArray
-                arr.forEachIndexed { i, el ->
-                    val obj = el.jsonObject
-                    val action = obj["action"]?.jsonPrimitive?.contentOrNull ?: "unknown"
-                    val success = obj["success"]?.jsonPrimitive?.booleanOrNull ?: false
-                    val detail = obj["detail"]?.jsonPrimitive?.contentOrNull ?: ""
-                    newSteps.add(
-                        BrowserFlowStep.Action(
-                            id = "${taskId}_s${stepNum}_a${i}",
-                            kind = mapBrowserActionKind(action),
-                            title = mapBrowserActionLabel(action),
-                            target = detail.takeIf { it.isNotBlank() },
-                            status = if (success) BrowserStepStatus.COMPLETED else BrowserStepStatus.FAILED,
-                            timestampMillis = now,
-                        )
-                    )
-                }
-            }
-        } else if (thought.isNullOrBlank() && !message.isNullOrBlank()) {
-            newSteps.add(
-                BrowserFlowStep.Narration(
-                    id = "${taskId}_s${stepNum}_narr",
-                    text = message,
-                    timestampMillis = now,
-                )
-            )
-        }
-
-        return existingSteps + newSteps
-    }
-
-    private fun mapBrowserActionKind(action: String): BrowserActionKind = when (action) {
-        "navigate" -> BrowserActionKind.NAVIGATE
-        "click" -> BrowserActionKind.CLICK
-        "type" -> BrowserActionKind.INPUT
-        "scroll" -> BrowserActionKind.SCROLL
-        "screenshot" -> BrowserActionKind.SNAPSHOT
-        "wait_for" -> BrowserActionKind.WAIT
-        else -> BrowserActionKind.OTHER
-    }
-
-    private fun mapBrowserActionLabel(action: String): String = when (action) {
-        "navigate" -> "导航"
-        "click" -> "点击"
-        "type" -> "输入"
-        "scroll" -> "滚动"
-        "screenshot" -> "截图"
-        "wait_for" -> "等待"
-        "judge" -> "判定"
-        "drill" -> "脚本执行"
-        "done" -> "完成"
-        "sleep" -> "休眠"
-        "close" -> "关闭"
-        "back" -> "后退"
-        "tabs" -> "标签操作"
-        "noop" -> "无操作"
-        "llm" -> "决策"
-        else -> action
-    }
 
     // ------------------------------------------------------------------
     // 私有：消息/block 状态机

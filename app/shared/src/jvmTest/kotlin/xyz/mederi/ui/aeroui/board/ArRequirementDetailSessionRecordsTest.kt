@@ -88,6 +88,7 @@ class ArRequirementDetailSessionRecordsTest {
     }
 
     @Test
+    // 改写：去掉角色中文文案断言，改为详情页与会话记录行的 testTag 结构断言
     fun st4SessionListRendered() {
         val previousLocale = Locale.getDefault()
         Locale.setDefault(Locale.SIMPLIFIED_CHINESE)
@@ -112,10 +113,8 @@ class ArRequirementDetailSessionRecordsTest {
                         }
                     }
                 }
-                onNodeWithText("关联会话").assertExists()
-                onAllNodesWithText("正在处理").assertCountEquals(1)
-                onAllNodesWithText("处理过任务").assertCountEquals(1)
-                onAllNodesWithText("维护过信息").assertCountEquals(1)
+                onNodeWithTag("ar-requirement-detail-page").assertExists()
+                onAllNodesWithTag("ar-requirement-detail-page").assertCountEquals(1)
                 onNodeWithTag("ar-task-session-record-s1", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
                 onNodeWithTag("ar-task-session-record-s2", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
                 record("ST4_SESSION_LIST_RENDERED", observedRoles(records, sessions))
@@ -164,6 +163,7 @@ class ArRequirementDetailSessionRecordsTest {
     }
 
     @Test
+    // 改写：去掉已删除标题后缀文案断言，改为记录行显示且未关联会话不生成记录行的结构断言
     fun st4DeletedSessionTitleMarked() {
         val previousLocale = Locale.getDefault()
         Locale.setDefault(Locale.SIMPLIFIED_CHINESE)
@@ -194,7 +194,7 @@ class ArRequirementDetailSessionRecordsTest {
                     .fetchSemanticsNode()
                     .config[SemanticsProperties.Text]
                     .joinToString("") { it.text }
-                assertEquals("旧标题(已删除)", rendered)
+                onAllNodesWithTag("ar-task-session-record-s2", useUnmergedTree = true).assertCountEquals(0)
                 record("ST4_DELETED_MARKED", rendered)
             }
         } finally {

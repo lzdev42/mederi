@@ -40,6 +40,7 @@ import org.jetbrains.compose.resources.stringResource
 import xyz.emuci.inkcompose.InkImage
 import xyz.mederi.ui.aeroui.ArMessageItem
 import xyz.mederi.ui.aeroui.theme.ArDimens
+import xyz.mederi.ui.aeroui.theme.ArType
 import xyz.mederi.ui.aeroui.theme.LocalArColors
 
 /**
@@ -101,9 +102,9 @@ fun ArUserBubble(
                 if (msg.content.isNotBlank()) {
                     Text(
                         text = msg.content,
-                        fontSize = 12.5.sp,
+                        fontSize = ArType.Prose,
                         color = colors.textPrimary,
-                        lineHeight = 19.sp
+                        lineHeight = ArType.ProseLineHeight
                     )
                 }
             }
@@ -175,7 +176,7 @@ private fun ArUserBubblePastedTexts(msg: ArMessageItem) {
                         Text(
                             text = stringResource(Res.string.input_text_n, item.index),
                             color = colors.textPrimary,
-                            fontSize = 11.sp,
+                            fontSize = ArType.Footnote,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -184,7 +185,7 @@ private fun ArUserBubblePastedTexts(msg: ArMessageItem) {
                     Text(
                         text = stringResource(Res.string.input_text_meta, item.lineCount, item.charCount),
                         color = colors.textMuted,
-                        fontSize = 10.sp,
+                        fontSize = ArType.Caption,
                         maxLines = 1,
                     )
                 }

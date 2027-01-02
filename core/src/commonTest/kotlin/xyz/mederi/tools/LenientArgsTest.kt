@@ -22,7 +22,7 @@ class LenientArgsTest {
     @Test
     fun `ask_user - proper array passes through`() {
         val args = json.decodeFromString<AgentTools.AskUserArgs>(
-            """{"questions":[{"id":"q1","prompt":"p","options":["a","b"],"multiSelect":true},{"id":"q2","prompt":"p2"}]}"""
+            """{"questions":[{"id":"q1","prompt":"p","description":"","options":["a","b"],"multiSelect":true},{"id":"q2","prompt":"p2","description":""}]}"""
         )
         assertEquals(2, args.questions.size)
         assertEquals(listOf("a", "b"), args.questions[0].options)

@@ -117,11 +117,11 @@ class McpConnector(
     }
 
     /**
-     * 打开一个长连接会话：连接全部已启用的 server，收集它们的工具。
+     * 打开一个长连接会话：连接 [projectId] 可见的全部 server，收集它们的工具。
      * 单个 server 失败记录诊断并跳过；返回的 [McpSession] 由调用方负责 [McpSession.close]。
      */
-    suspend fun openSession(): McpSession {
-        val configs = store.list().filter { it.enabled }
+    suspend fun openSession(projectId: String? = null): McpSession {
+        val configs = visibleConfigs(projectId)
         if (configs.isEmpty()) return McpSession(emptyList(), emptyList())
 
         val results = coroutineScope {
@@ -153,9 +153,10 @@ class McpConnector(
 
     /**
      * 已配置服务目录（状态段数据源）：只读 store，不连接、不列工具、不含连接参数与密钥。
-     * 一行一个启用中的服务：服务名 + 配置里的说明（raw.description，缺失时退回 command/URL）。
+     * 一行一个可见服务：服务名 + 配置里的说明（raw.description，缺失时退回 command/URL）。
+     * [projectId] 为空时只排除全局 unavailable；非空时再排除该项目的关闭名单。
      */
-    suspend fun catalog(): List<McpCatalogServer> = store.list().filter { it.enabled }.map { config ->
+    suspend fun catalog(projectId: String? = null): List<McpCatalogServer> = visibleConfigs(projectId).map { config ->
         McpCatalogServer(config.name, config.catalogDescription())
     }
 
@@ -166,6 +167,9 @@ class McpConnector(
     suspend fun connectForLazyUse(serverName: String): McpLazyConnection {
         val config = store.get(serverName)
             ?: throw McpRuntimeUnavailableException("MCP server '$serverName' is not configured. Use mcp_catalog with a server listed under # MCP Servers.")
+        if (config.unavailable) {
+            throw McpRuntimeUnavailableException("MCP server '$serverName' is currently unavailable and has been disabled. Re-verify it in MCP settings to restore.")
+        }
         val transport = createTransport(config.connection)
         val client = Client(clientInfo = Implementation(clientName, clientVersion))
         try {
@@ -265,6 +269,12 @@ class McpConnector(
     // ==================== 内部 ====================
 
     private fun describe(config: McpServerConfig, e: Exception): String = describe(config.connection, e)
+
+    /** 可见配置：排除全局 unavailable，并按项目关闭名单过滤（projectId == null 不做项目过滤）。 */
+    private suspend fun visibleConfigs(projectId: String?): List<McpServerConfig> {
+        val disabled = projectId?.let { store.listProjectDisabled(it) }.orEmpty()
+        return store.list().filter { !it.unavailable && it.name !in disabled }
+    }
 
     private fun describe(connection: McpConnection, e: Exception): String {
         val target = when (connection) {

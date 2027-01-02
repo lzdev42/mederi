@@ -10,21 +10,37 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.stateIn
 import xyz.mederi.core.contract.AiCore
 import xyz.mederi.core.contract.SandboxStatusInfo
 import xyz.mederi.core.contract.dto.CreateCustomProviderInput
+import xyz.mederi.core.contract.models.ArchiveWorkspaceInput
 import xyz.mederi.core.contract.models.FileDiff
 import xyz.mederi.core.contract.dto.ProviderUpdateInput
 import xyz.mederi.core.contract.models.ApiKeyOption
 import xyz.mederi.core.contract.models.ChatGptAuthState
+import xyz.mederi.core.contract.models.CoreEventType
+import xyz.mederi.core.contract.models.ConversationWorkspaceInfo
+import xyz.mederi.core.contract.models.CreateWorkspaceBranchInput
+import xyz.mederi.core.contract.models.HandoffInput
+import xyz.mederi.core.contract.models.HandoffPreview
+import xyz.mederi.core.contract.models.HandoffPreviewInput
+import xyz.mederi.core.contract.models.LogChunk
 import xyz.mederi.core.contract.models.ProviderConfig
 import xyz.mederi.core.contract.models.ProjectPlanItem
 import xyz.mederi.core.contract.models.ProjectDocCenterDoc
 import xyz.mederi.core.contract.models.ProjectDocCenterItem
+import xyz.mederi.core.contract.models.ProjectEnvironment
 import xyz.mederi.core.contract.models.QuestionRequest
+import xyz.mederi.core.contract.models.RecoveryPreview
+import xyz.mederi.core.contract.models.RecoveryStrategy
+import xyz.mederi.core.contract.models.RepositoryInfo
+import xyz.mederi.core.contract.models.RestoreWorkspaceInput
 import xyz.mederi.core.contract.models.SandboxSettings
 import xyz.mederi.core.contract.models.SubagentConfigItem
 import xyz.mederi.core.contract.models.SubagentGlobalSettings
@@ -32,13 +48,20 @@ import xyz.mederi.core.contract.models.UpdateSubagentConfigInput
 import xyz.mederi.core.contract.models.UpdateSubagentGlobalSettingsInput
 import xyz.mederi.core.contract.models.UsageStatistics
 import xyz.mederi.core.contract.models.SubagentState
+import xyz.mederi.core.contract.models.WorkspaceActionInput
+import xyz.mederi.core.contract.models.WorkspaceInfo
+import xyz.mederi.core.contract.models.WorkspaceOperation
+import xyz.mederi.core.contract.models.WorkspaceRecoveryInput
+import xyz.mederi.core.contract.models.WorktreeSettings
 import xyz.mederi.theme.AppLanguage
 import xyz.mederi.theme.AppThemeMode
 import xyz.mederi.core.contract.models.AddRequirementInput
+import xyz.mederi.core.contract.models.McpServerStatus
 import xyz.mederi.core.contract.models.RequirementItemDto
 import xyz.mederi.core.contract.models.RequirementSummaryDto
 import xyz.mederi.core.contract.models.UpdateRequirementInput
 import xyz.mederi.ui.aeroui.ArAgentJob
+import xyz.mederi.ui.aeroui.ArMcpStatus
 import xyz.mederi.ui.aeroui.ArMcpItem
 import xyz.mederi.ui.aeroui.ArMessageItem
 import xyz.mederi.ui.aeroui.ArRequirementItem
@@ -105,6 +128,10 @@ internal class ArCoreRepository(
     private val sessionRepository = ArCoreSessionRepository(aiCore)
     /** 技能无 core 变更流；写成功后自增，触发 observeSkills 的 map 重拉一次。 */
     private val skillsRevision = MutableStateFlow(0)
+    /** 技能域私有 scope：refresh 的同步请求不占用调用方上下文。 */
+    private val skillsRepositoryScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    /** MCP 写成功后自增，与 core MCP_CHANGED 事件合并触发 observeMcpServers 重拉。 */
+    private val mcpRevision = MutableStateFlow(0)
 
     // ───── ArSettingsRepository 域：真实现（透传 [settingsRepository]） ─────
 
@@ -121,7 +148,10 @@ internal class ArCoreRepository(
 
     override suspend fun setLanguage(language: String): Result<Unit> = settingsRepository.setLanguage(language)
 
-    override suspend fun setReducedMotion(enabled: Boolean): Result<Unit> = settingsRepository.setReducedMotion(enabled)
+    override fun observeSidebarCollapsed(): Flow<ArSidebarCollapsed> = settingsRepository.observeSidebarCollapsed()
+
+    override suspend fun setSidebarCollapsed(collapsed: ArSidebarCollapsed): Result<Unit> =
+        settingsRepository.setSidebarCollapsed(collapsed)
 
     /** 上次打开项目：透传 [settingsRepository]（AppState 设备级偏好同源，恢复上次工作区用）。 */
     override fun observeLastProjectId(): Flow<String?> = settingsRepository.observeLastProjectId()
@@ -131,6 +161,14 @@ internal class ArCoreRepository(
      */
     override suspend fun setLastProjectId(projectId: String?) {
         settingsRepository.setLastProjectId(projectId)
+    }
+
+    /** 上次打开会话：透传 [settingsRepository]（AppState 设备级偏好同源，恢复上次会话用）。 */
+    override fun observeLastSessionId(): Flow<String?> = settingsRepository.observeLastSessionId()
+
+    /** 记录上次打开会话：透传 [settingsRepository]；偏好写失败不阻断会话切换。 */
+    override suspend fun setLastSessionId(sessionId: String?) {
+        settingsRepository.setLastSessionId(sessionId)
     }
 
     override suspend fun createCustomProvider(input: CreateCustomProviderInput): Result<ProviderConfig> =
@@ -257,14 +295,23 @@ internal class ArCoreRepository(
     override suspend fun abort(conversationId: String): Result<Unit> =
         sessionRepository.abort(conversationId)
 
-    override suspend fun resolveQuestion(conversationId: String, questionId: String, answers: List<List<String>>): Result<Unit> =
-        sessionRepository.resolveQuestion(conversationId, questionId, answers)
+    override suspend fun resolveQuestion(
+        conversationId: String,
+        questionId: String,
+        answers: List<List<String>>,
+        declined: Boolean,
+        declineReason: String?,
+    ): Result<Unit> =
+        sessionRepository.resolveQuestion(conversationId, questionId, answers, declined, declineReason)
 
     override suspend fun getPendingQuestion(conversationId: String): QuestionRequest? =
         sessionRepository.getPendingQuestion(conversationId)
 
     override suspend fun resolvePlanApproval(conversationId: String, planId: String, approved: Boolean): Result<Unit> =
         sessionRepository.resolvePlanApproval(conversationId, planId, approved)
+
+    override suspend fun resolvePlanVoidRequest(conversationId: String, planId: String, approved: Boolean): Result<Unit> =
+        sessionRepository.resolvePlanVoidRequest(conversationId, planId, approved)
 
     override suspend fun resolveExecutionApproval(conversationId: String, requestId: String, approved: Boolean): Result<Unit> =
         sessionRepository.resolveExecutionApproval(conversationId, requestId, approved)
@@ -578,7 +625,7 @@ internal class ArCoreRepository(
     private fun String.toArRequirementStatus(): ArRequirementStatus =
         ArRequirementStatus.values().firstOrNull { it.name == this } ?: ArRequirementStatus.BACKLOG
 
-    // ───── 概览域（部分）：真实现（直通 [aiCore]；冷流首版一次性拉取） ─────
+    // ───── 概览域（部分）：真实现（直通 [aiCore]；MCP 由 revision + MCP_CHANGED 事件触发重拉，Skill 由 revision 触发） ─────
 
     override fun observeCompactionThresholdPercent(): Flow<Int> =
         sessionRepository.observeCompactionThresholdPercent()
@@ -587,23 +634,61 @@ internal class ArCoreRepository(
         sessionRepository.setCompactionThresholdPercent(percent)
 
     /**
-     * MCP 服务列表：core [AiCore.listMcpServers] 为 suspend 一次性拉取、无变更推送流，
-     * 首版实现为冷流——每次订阅拉取一次并映射为 [ArMcpItem]；拉取失败按空列表降级。
-     * 后续 core 提供状态流后升级为响应式。
+     * MCP 服务列表：按当前项目投影 enabled；重拉由本地写操作 [mcpRevision] 与 core MCP_CHANGED 事件共同驱动，
+     * 拉取失败按空列表降级，事件订阅失败只记日志不抛出。
      */
-    override fun observeMcpServers(): Flow<List<ArMcpItem>> = flow {
-        emit(aiCore.listMcpServers().getOrDefault(emptyList()).map { item ->
-            ArMcpItem(
-                name = item.name,
-                enabled = item.enabled,
-                toolsCount = item.toolCount ?: 0,
-                summary = item.summary,
-            )
-        })
+    override fun observeMcpServers(projectId: String?): Flow<List<ArMcpItem>> =
+        merge(mcpRevision.map { Unit }, mcpChangedEvents()).map {
+            aiCore.listMcpServers(projectId).getOrDefault(emptyList()).map { item ->
+                ArMcpItem(
+                    name = item.name,
+                    enabled = item.enabled,
+                    toolsCount = item.toolCount,
+                    summary = item.summary,
+                    status = item.status.toArMcpStatus(),
+                    lastError = item.lastError,
+                    unavailable = item.unavailable,
+                )
+            }
+        }
+
+    /** core MCP_CHANGED 事件驱动的重拉信号；订阅失败只记日志，不向 UI 上浮异常。 */
+    private fun mcpChangedEvents(): Flow<Unit> = flow {
+        aiCore.events()
+            .filter { it.type == CoreEventType.MCP_CHANGED }
+            .catch { error ->
+                xyz.mederi.ui.DebugLog.error("ArCoreRepository", "订阅 MCP_CHANGED 失败：${error.message}")
+            }
+            .collect { emit(Unit) }
     }
 
-    override suspend fun setMcpServerEnabled(name: String, enabled: Boolean): Result<Unit> =
-        aiCore.setMcpServerEnabled(name, enabled)
+    override fun refreshMcpServers() {
+        mcpRevision.value++
+    }
+
+    private fun McpServerStatus.toArMcpStatus(): ArMcpStatus = when (this) {
+        McpServerStatus.OK -> ArMcpStatus.OK
+        McpServerStatus.FAILED -> ArMcpStatus.FAILED
+        McpServerStatus.UNCHECKED -> ArMcpStatus.UNCHECKED
+    }
+
+    override suspend fun setMcpServerEnabled(projectId: String, name: String, enabled: Boolean): Result<Unit> =
+        aiCore.setMcpServerEnabledForProject(projectId, name, enabled).also { if (it.isSuccess) refreshMcpServers() }
+
+    override suspend fun installMcpServer(json: String): Result<Unit> =
+        aiCore.installMcpServer(json).also { if (it.isSuccess) refreshMcpServers() }
+
+    override suspend fun getMcpServerJson(name: String): Result<String> =
+        aiCore.getMcpServerJson(name)
+
+    override suspend fun updateMcpServer(name: String, json: String): Result<Unit> =
+        aiCore.updateMcpServer(name, json).also { if (it.isSuccess) refreshMcpServers() }
+
+    override suspend fun deleteMcpServer(name: String): Result<Unit> =
+        aiCore.deleteMcpServer(name).also { if (it.isSuccess) refreshMcpServers() }
+
+    override suspend fun verifyMcpServer(name: String): Result<Unit> =
+        aiCore.verifyMcpServer(name).also { if (it.isSuccess) refreshMcpServers() }
 
     /** Skill 列表：读侧每次由 [skillsRevision] 触发拉取，失败按空列表降级（写操作后显式 refresh）。 */
     override fun observeSkills(): Flow<List<ArSkillItem>> = skillsRevision.map {
@@ -618,7 +703,13 @@ internal class ArCoreRepository(
     }
 
     override fun refreshSkills() {
-        skillsRevision.value++
+        skillsRepositoryScope.launch {
+            // 刷新 = 先官方同步（拉新）再读本地；同步失败降级为仅列本地，读侧已有空列表降级。
+            aiCore.syncSkills().onFailure {
+                xyz.mederi.ui.DebugLog.error("ArCoreRepository", "Sync skills failed: ${it.message}", it)
+            }
+            skillsRevision.value++
+        }
     }
 
     override suspend fun uninstallSkill(name: String): Result<Unit> =
@@ -642,19 +733,90 @@ internal class ArCoreRepository(
     /** 项目级用量：与全局 [getUsageStatistics] 共用聚合管线，只把账本限定在本项目会话。 */
     override suspend fun getProjectUsageStatistics(projectId: String): Result<UsageStatistics> =
         aiCore.getProjectUsageStatistics(projectId)
+
+    // ───── Worktree 工作区管理域（D05，直通 [aiCore]，不吞错误、不兜底） ─────
+
+    override suspend fun getRepositoryInfo(projectId: String): Result<RepositoryInfo> =
+        aiCore.getRepositoryInfo(projectId)
+
+    override suspend fun listWorkspaces(projectId: String): Result<List<WorkspaceInfo>> =
+        aiCore.listWorkspaces(projectId)
+
+    override suspend fun getConversationWorkspace(sessionId: String): Result<ConversationWorkspaceInfo> =
+        aiCore.getConversationWorkspace(sessionId)
+
+    override suspend fun getWorkspaceOperation(operationId: String): Result<WorkspaceOperation> =
+        aiCore.getWorkspaceOperation(operationId)
+
+    override suspend fun listWorkspaceOperations(projectId: String): Result<List<WorkspaceOperation>> =
+        aiCore.listWorkspaceOperations(projectId)
+
+    override suspend fun getWorkspaceOperationLog(operationId: String, afterOffset: Long, maxBytes: Int): Result<LogChunk> =
+        aiCore.getWorkspaceOperationLog(operationId, afterOffset, maxBytes)
+
+    override suspend fun previewWorkspaceHandoff(sessionId: String, input: HandoffPreviewInput): Result<HandoffPreview> =
+        aiCore.previewWorkspaceHandoff(sessionId, input)
+
+    override suspend fun handoffWorkspace(sessionId: String, input: HandoffInput): Result<WorkspaceOperation> =
+        aiCore.handoffWorkspace(sessionId, input)
+
+    override suspend fun restoreWorkspace(workspaceId: String, input: RestoreWorkspaceInput): Result<WorkspaceOperation> =
+        aiCore.restoreWorkspace(workspaceId, input)
+
+    override suspend fun archiveWorkspace(workspaceId: String, input: ArchiveWorkspaceInput): Result<WorkspaceOperation> =
+        aiCore.archiveWorkspace(workspaceId, input)
+
+    override suspend fun createWorkspaceBranch(workspaceId: String, input: CreateWorkspaceBranchInput): Result<WorkspaceInfo> =
+        aiCore.createWorkspaceBranch(workspaceId, input)
+
+    override suspend fun cancelWorkspaceOperation(operationId: String): Result<WorkspaceOperation> =
+        aiCore.cancelWorkspaceOperation(operationId)
+
+    override suspend fun retryWorkspacePreparation(sessionId: String, failedOperationId: String, requestId: String): Result<WorkspaceOperation> =
+        aiCore.retryWorkspacePreparation(sessionId, failedOperationId, requestId)
+
+    override suspend fun retryWorkspaceSetup(workspaceId: String, failedOperationId: String, expectedEnvironmentHash: String, requestId: String): Result<WorkspaceOperation> =
+        aiCore.retryWorkspaceSetup(workspaceId, failedOperationId, expectedEnvironmentHash, requestId)
+
+    override suspend fun previewWorkspaceRecovery(operationId: String, strategy: RecoveryStrategy, snapshotId: String?, keepWorkspaceId: String?): Result<RecoveryPreview> =
+        aiCore.previewWorkspaceRecovery(operationId, strategy, snapshotId, keepWorkspaceId)
+
+    override suspend fun recoverWorkspaceOperation(operationId: String, input: WorkspaceRecoveryInput): Result<WorkspaceOperation> =
+        aiCore.recoverWorkspaceOperation(operationId, input)
+
+    override suspend fun getWorktreeSettings(): Result<WorktreeSettings> =
+        aiCore.getWorktreeSettings()
+
+    override suspend fun updateWorktreeSettings(settings: WorktreeSettings): Result<WorktreeSettings> =
+        aiCore.updateWorktreeSettings(settings)
+
+    override suspend fun listProjectEnvironments(projectId: String, workspaceId: String?): Result<List<ProjectEnvironment>> =
+        aiCore.listProjectEnvironments(projectId, workspaceId)
+
+    override suspend fun saveProjectEnvironment(projectId: String, environment: ProjectEnvironment, expectedVersion: Long, workspaceId: String?): Result<ProjectEnvironment> =
+        aiCore.saveProjectEnvironment(projectId, environment, expectedVersion, workspaceId)
+
+    override suspend fun runWorkspaceAction(workspaceId: String, input: WorkspaceActionInput): Result<WorkspaceOperation> =
+        aiCore.runWorkspaceAction(workspaceId, input)
+
+    override suspend fun setConversationPinned(sessionId: String, pinned: Boolean): Result<Unit> =
+        aiCore.setConversationPinned(sessionId, pinned).map { }
+
+    override suspend fun setConversationArchived(sessionId: String, archived: Boolean, requestId: String): Result<Unit> =
+        aiCore.setConversationArchived(sessionId, archived, requestId).map { }
 }
 
 /**
- * 基于 [AppState] 的 [ArAppPreferencesSource]：设备级偏好（主题 / 语言 / 减弱动效）
+ * 基于 [AppState] 的 [ArAppPreferencesSource]：设备级偏好（主题 / 语言）
  * 唯一真理源在 AppState（AGENTS.md §5.7），本类只做类型映射与转发。
  *
- * - theme：AppThemeMode ↔ ArThemeMode 双向映射。**AppThemeMode 仅有 DARK / LIGHT（无 BLACK）**：
- *   写入时 BLACK 降级为 DARK；读出时无法还原 BLACK（首版已知限制，KDoc 留痕）；
+ * - theme：AppThemeMode ↔ ArThemeMode 一一对应（DARK / LIGHT / BLACK 三档都落库、都能读回）；
  * - language：读 [AppLanguage.tag]（空串 = 跟随系统，与 ArGeneralSettings 的 `tag.orEmpty()` 约定一致），
  *   写经 [AppLanguage.fromString]（name/tag 均匹配，未匹配回落 SYSTEM）；
- * - reducedMotion：直读直写；
  * - lastProjectId：直读 [AppState.selectedProjectId]（恢复上次工作区），
  *   写经 [AppState.selectProject]（写状态 + 持久化 workspace.lastProjectId）。
+ * - lastSessionId：直读 [AppState.selectedConversationId]（恢复上次会话），
+ *   写经 [AppState.selectConversation]（写状态 + 持久化 workspace.lastConversationId）。
  */
 internal class AppStateArPreferencesSource(
     private val appState: AppState,
@@ -671,10 +833,15 @@ internal class AppStateArPreferencesSource(
         appState.language.map { it.tag.orEmpty() }
             .stateIn(scope, SharingStarted.Eagerly, appState.language.value.tag.orEmpty())
 
-    override val reducedMotion: StateFlow<Boolean> = appState.reducedMotion
-
     /** 上次打开项目：与 [AppState.selectedProjectId] 同源（设备级偏好，恢复上次工作区用）。 */
     override val lastProjectId: StateFlow<String?> = appState.selectedProjectId
+
+    /** 上次打开会话：与 [AppState.selectedConversationId] 同源（设备级偏好，恢复上次会话用）。 */
+    override val lastSessionId: StateFlow<String?> = appState.selectedConversationId
+
+    override val leftSidebarCollapsed: StateFlow<Boolean> = appState.arLeftSidebarCollapsed
+
+    override val rightSidebarCollapsed: StateFlow<Boolean> = appState.arRightSidebarCollapsed
 
     override suspend fun setTheme(theme: ArThemeMode) {
         appState.setTheme(theme.toAppThemeMode())
@@ -684,23 +851,32 @@ internal class AppStateArPreferencesSource(
         appState.setLanguage(AppLanguage.fromString(language))
     }
 
-    override suspend fun setReducedMotion(enabled: Boolean) {
-        appState.setReducedMotion(enabled)
+    override suspend fun setLeftSidebarCollapsed(collapsed: Boolean) {
+        appState.setArLeftSidebarCollapsed(collapsed)
+    }
+
+    override suspend fun setRightSidebarCollapsed(collapsed: Boolean) {
+        appState.setArRightSidebarCollapsed(collapsed)
     }
 
     override suspend fun setLastProjectId(projectId: String?) {
         appState.selectProject(projectId)
     }
 
+    override suspend fun setLastSessionId(sessionId: String?) {
+        appState.selectConversation(sessionId)
+    }
+
     private fun AppThemeMode.toArThemeMode(): ArThemeMode = when (this) {
         AppThemeMode.LIGHT -> ArThemeMode.LIGHT
         AppThemeMode.DARK -> ArThemeMode.DARK
+        AppThemeMode.BLACK -> ArThemeMode.BLACK
     }
 
     private fun ArThemeMode.toAppThemeMode(): AppThemeMode = when (this) {
         ArThemeMode.LIGHT -> AppThemeMode.LIGHT
-        // AppThemeMode 无 BLACK 档：BLACK 降级为 DARK（首版限制）
-        ArThemeMode.DARK, ArThemeMode.BLACK -> AppThemeMode.DARK
+        ArThemeMode.DARK -> AppThemeMode.DARK
+        ArThemeMode.BLACK -> AppThemeMode.BLACK
     }
 }
 
@@ -708,7 +884,7 @@ internal class AppStateArPreferencesSource(
  * 基于 [AppState] 的 [ArRemoteControlSource]：远程遥控真值唯一在 AppState（宿主 hooks 启停 server/隧道），
  * 本类只做 StateFlow 类型映射与转发，不在 ArUI 数据层复制状态机。
  *
- * - serverState / tunnelState：老 UI 状态 → ArUI 自有映射类型（UiMessage 失败原因原样透传）；
+ * - serverState / tunnelState：宿主状态 → ArUI 自有映射类型（UiMessage 失败原因原样透传）；
  * - localAddress / isCloudflaredInstalled 是 hooks 上的普通属性（非 StateFlow），随服务状态/宿主注入变化粗粒度刷新；
  * - supported 直接读 [AppState.remoteControlSupported]（宿主未注入 hooks 时为 false）。
  */

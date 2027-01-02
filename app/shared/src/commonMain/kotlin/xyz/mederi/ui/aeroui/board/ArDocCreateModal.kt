@@ -45,6 +45,8 @@ import xyz.mederi.ui.aeroui.ArDocCategory
 import xyz.mederi.ui.aeroui.components.ArButton
 import xyz.mederi.ui.aeroui.components.ArButtonVariant
 import xyz.mederi.ui.aeroui.components.ArIconButton
+import xyz.mederi.ui.aeroui.components.ArTextField
+import xyz.mederi.ui.aeroui.theme.ArControlSize
 import xyz.mederi.ui.aeroui.theme.ArDimens
 import xyz.mederi.ui.aeroui.theme.LocalArColors
 
@@ -106,8 +108,7 @@ fun ArDocCreateModal(
                         icon = FeatherIcons.X,
                         onClick = onClose,
                         contentDescription = stringResource(Res.string.ar_common_close),
-                        size = 26.dp
-                    )
+                        size = ArControlSize.M)
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
@@ -121,16 +122,12 @@ fun ArDocCreateModal(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                OutlinedTextField(
+                ArTextField(
                     value = title,
                     onValueChange = { title = it },
-                    placeholder = { Text(stringResource(Res.string.ar_doc_create_title_hint), fontSize = 12.sp) },
-                    singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = colors.accent,
-                        unfocusedBorderColor = colors.borderSubtle
-                    )
+                    placeholder = stringResource(Res.string.ar_doc_create_title_hint),
+                    size = ArControlSize.L,
                 )
 
                 Spacer(modifier = Modifier.height(10.dp))
@@ -161,16 +158,12 @@ fun ArDocCreateModal(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                OutlinedTextField(
+                ArTextField(
                     value = description,
                     onValueChange = { description = it },
-                    placeholder = { Text(stringResource(Res.string.ar_doc_create_desc_hint), fontSize = 12.sp) },
-                    singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = colors.accent,
-                        unfocusedBorderColor = colors.borderSubtle
-                    )
+                    placeholder = stringResource(Res.string.ar_doc_create_desc_hint),
+                    size = ArControlSize.L,
                 )
 
                 Spacer(modifier = Modifier.height(10.dp))

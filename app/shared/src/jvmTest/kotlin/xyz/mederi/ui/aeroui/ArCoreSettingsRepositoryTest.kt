@@ -50,7 +50,7 @@ class ArCoreSettingsRepositoryTest {
             override val providers: StateFlow<List<ProviderConfig>> = providersFlow.asStateFlow()
             override val builtinPresets: List<String> = listOf("OpenAI", "DeepSeek")
         }
-        val prefs = FakePreferences(theme = ArThemeMode.BLACK, language = "en", reducedMotion = true)
+        val prefs = FakePreferences(theme = ArThemeMode.BLACK, language = "en")
         val repository = ArCoreSettingsRepository(core, prefs)
 
         val snapshot = repository.observeSettings().first()
@@ -59,7 +59,6 @@ class ArCoreSettingsRepositoryTest {
         assertEquals(listOf("OpenAI", "DeepSeek"), snapshot.builtinPresets)
         assertEquals(ArThemeMode.BLACK, snapshot.theme)
         assertEquals("en", snapshot.language)
-        assertTrue(snapshot.reducedMotion)
     }
 
     @Test
@@ -218,11 +217,9 @@ class ArCoreSettingsRepositoryTest {
         val prefs = object : ArAppPreferencesSource {
             override val theme: StateFlow<ArThemeMode> = MutableStateFlow(ArThemeMode.DARK).asStateFlow()
             override val language: StateFlow<String> = MutableStateFlow("").asStateFlow()
-            override val reducedMotion: StateFlow<Boolean> = MutableStateFlow(false).asStateFlow()
             override val lastProjectId: StateFlow<String?> = MutableStateFlow<String?>(null).asStateFlow()
             override suspend fun setTheme(theme: ArThemeMode) = throw IllegalStateException("preferences unavailable")
             override suspend fun setLanguage(language: String) {}
-            override suspend fun setReducedMotion(enabled: Boolean) {}
             override suspend fun setLastProjectId(projectId: String?) {}
         }
         val repository = ArCoreSettingsRepository(MockAiCore(UnconfinedTestDispatcher(testScheduler)), prefs)
@@ -458,21 +455,17 @@ class ArCoreSettingsRepositoryTest {
     private class FakePreferences(
         theme: ArThemeMode = ArThemeMode.DARK,
         language: String = "zh",
-        reducedMotion: Boolean = false,
         lastProjectId: String? = null,
     ) : ArAppPreferencesSource {
         private val _theme = MutableStateFlow(theme)
         override val theme: StateFlow<ArThemeMode> = _theme.asStateFlow()
         private val _language = MutableStateFlow(language)
         override val language: StateFlow<String> = _language.asStateFlow()
-        private val _reducedMotion = MutableStateFlow(reducedMotion)
-        override val reducedMotion: StateFlow<Boolean> = _reducedMotion.asStateFlow()
         private val _lastProjectId = MutableStateFlow(lastProjectId)
         override val lastProjectId: StateFlow<String?> = _lastProjectId.asStateFlow()
 
         override suspend fun setTheme(theme: ArThemeMode) { _theme.value = theme }
         override suspend fun setLanguage(language: String) { _language.value = language }
-        override suspend fun setReducedMotion(enabled: Boolean) { _reducedMotion.value = enabled }
         override suspend fun setLastProjectId(projectId: String?) { _lastProjectId.value = projectId }
     }
 }

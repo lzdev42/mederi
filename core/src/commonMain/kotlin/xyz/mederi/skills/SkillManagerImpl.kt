@@ -41,6 +41,17 @@ class SkillManagerImpl(
     /** name → (SKILL.md 全文, 文件 mtime)；mtime 变化即失效重读。 */
     private val fullTextCache = ConcurrentHashMap<String, Pair<String, Long>>()
 
+    /** 官方来源技能名单（builtin 的唯一判定来源），按当前根目录磁盘现读。 */
+    private suspend fun officialSkillNames(): Set<String> {
+        val root = File(rootDirectory())
+        val file = File(root, OFFICIAL_STATE_FILE)
+        if (!file.isFile) return emptySet()
+        return runCatching {
+            json.decodeFromString(OfficialStateFile.serializer(), file.readText())
+                .repos.values.flatMap { it.skills }.toSet()
+        }.getOrDefault(emptySet())
+    }
+
     private companion object {
         const val SKILL_MD_FILE = "SKILL.md"
         const val DISABLED_KEY = "skills.disabled"
@@ -66,12 +77,12 @@ class SkillManagerImpl(
         val byName = linkedMapOf<String, SkillInfo>()
         koogDiscovered.forEach { byName.putIfAbsent(it.name, it) }
         mederiDiscovered.forEach { byName[it.name] = it }
-        val builtinNames = builtinSkillNames(root)
         val disabled = disabledSkillNames()
+        val official = officialSkillNames()
         return byName.values.map { info ->
             info.copy(
                 enabled = info.name !in disabled,
-                builtin = info.name in builtinNames,
+                builtin = info.name in official,
             )
         }.filter { !onlyEnabled || it.enabled }
     }
@@ -111,7 +122,7 @@ class SkillManagerImpl(
             if (discovered.isEmpty()) {
                 throw MederiValidationException("压缩包内未找到有效的 SKILL.md（缺少 name/description frontmatter）")
             }
-            val conflicts = discovered.map { it.name }.filter { it in builtinSkillNames(root) }
+            val conflicts = discovered.map { it.name }.filter { it in officialSkillNames() }
             if (conflicts.isNotEmpty()) {
                 throw MederiValidationException("与内置 skill 同名，无法手动安装: ${conflicts.joinToString(", ")}")
             }
@@ -154,7 +165,7 @@ class SkillManagerImpl(
         if (!dir.exists()) {
             throw MederiNotFoundException("skill '$trimmed' 不存在")
         }
-        if (trimmed in builtinSkillNames(root)) {
+        if (trimmed in officialSkillNames()) {
             throw MederiValidationException("内置 skill 不能卸载，可以禁用: $trimmed")
         }
         dir.deleteRecursively()
@@ -177,16 +188,6 @@ class SkillManagerImpl(
     }
 
     // ==================== 内部 ====================
-
-    /** 官方已装记录按 skills 目录保存；读失败（缺失/坏 JSON）视为没有内置 skill。 */
-    private fun builtinSkillNames(root: String): Set<String> {
-        val stateFile = File(root, OFFICIAL_STATE_FILE)
-        if (!stateFile.isFile) return emptySet()
-        return runCatching {
-            json.decodeFromString(OfficialStateFile.serializer(), stateFile.readText())
-                .repos.values.flatMap { it.skills }.toSet()
-        }.getOrDefault(emptySet())
-    }
 
     /** 禁用集合是设备级 settings（JSON 字符串数组）；缺失/解析失败视为空集。 */
     private suspend fun disabledSkillNames(): Set<String> {

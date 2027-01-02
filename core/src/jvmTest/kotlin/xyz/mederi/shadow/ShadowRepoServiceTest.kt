@@ -17,6 +17,7 @@ import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import org.junit.Assume.assumeTrue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -412,6 +413,11 @@ class ShadowRepoServiceTest {
     /** A5：注入 add -A 失败后，status 必须把按仓隔离的失败摘要展示出来。 */
     @Test
     fun snapshotFailureIsVisibleInStatus() = runBlocking {
+        // Windows 上 File.setWritable(false, false) 对目录不产生只读效果，无法注入 add -A 失败。
+        assumeTrue(
+            "read-only gitDir injection requires POSIX directory permissions",
+            !System.getProperty("os.name").startsWith("Windows", ignoreCase = true),
+        )
         val (root, workDir) = fixture("trio-a5-")
         var injectedDir: File? = null
         try {

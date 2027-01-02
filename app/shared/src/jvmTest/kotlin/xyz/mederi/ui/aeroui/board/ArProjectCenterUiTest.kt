@@ -4,11 +4,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
-import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -16,7 +14,6 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import java.io.File
 import java.util.Locale
-import javax.imageio.ImageIO
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import xyz.mederi.core.contract.models.ProjectDocCenterItem
@@ -162,12 +159,7 @@ class ArProjectCenterUiTest {
                 }
             }
         }
-        val dir = File("build/reports/ar-project-center").apply { mkdirs() }
-        ImageIO.write(
-            onNodeWithTag("ar-project-center-root").captureToImage().toAwtImage(),
-            "png",
-            File(dir, "project-center.png"),
-        )
+        // 断言改为结构：移除截图落盘，保留项目中心节点与文档行数断言
 
         val docRows = onAllNodesWithTag("ar-project-center-doc", useUnmergedTree = true)
             .fetchSemanticsNodes().size

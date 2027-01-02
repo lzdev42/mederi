@@ -43,7 +43,7 @@ import xyz.mederi.theme.MederiSpacing
 import xyz.mederi.theme.MederiTypeScale
 
 /**
- * Mederi 按钮变体合集（docs/design/standard/02-components.md §1）。
+ * Mederi 按钮变体合集（docs/design/standard/01-tokens.md）。
  *
  * 结构（尺寸/圆角/字号）按标准走 [MederiSpacing] / [MederiRadius] / [MederiTypeScale]；
  * 颜色读 [LocalMederiColors] 现有字段保持当前视觉（本轮不迁 Radix 色阶）。
@@ -540,7 +540,7 @@ fun MederiSendRoundButton(
     )
     val tint = if (enabled) colors.onInverted else colors.textMuted
     val scale by animateFloatAsState(
-        targetValue = if (state.pressed && enabled && !LocalWorkspaceMotion.current.reducedMotion) 0.96f else 1f,
+        targetValue = if (state.pressed && enabled) 0.96f else 1f,
         animationSpec = LocalWorkspaceMotion.current.feedbackSpec(),
         label = "sendRoundScale",
     )

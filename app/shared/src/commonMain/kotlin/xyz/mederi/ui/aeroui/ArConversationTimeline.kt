@@ -1,7 +1,5 @@
 package xyz.mederi.ui.aeroui
 
-import xyz.mederi.ui.aeroui.interaction.ArConversationInteraction
-
 sealed interface ArTimelineItem {
     val key: String
 
@@ -23,62 +21,33 @@ sealed interface ArTimelineItem {
     }
 }
 
-/** Projects the snapshot in insertion order, folding completed work in place at each boundary. */
+/** 按插入顺序投影时间线：过程内容（推理/工具调用）按连续段封成 Process 块，其余条目一律可见并切断当前块。 */
 internal fun projectArConversationTimeline(rawMessages: List<ArMessageItem>): List<ArTimelineItem> {
     // 同一轮对话（两条用户消息之间）只展示最新一份 Diff 摘要：核心会为本轮每次交付累计全部文件改动，
     // 阶段交付上的旧摘要不应在时间线里重复成多张 Diff 卡。
     val messages = keepLatestTurnDiffPerUserTurn(rawMessages)
     val artifactsByTurn = collectTurnArtifacts(messages)
     val base = buildList {
-        val lastDeliveryByTurn = mutableMapOf<String, Int>()
-        messages.forEachIndexed { index, message ->
-            if (message.turnId != null && message.isConfirmedDelivery()) {
-                lastDeliveryByTurn[message.turnId] = index
-            }
-        }
-
         val pending = mutableListOf<ArMessageItem>()
-        val deliveredTurns = mutableSetOf<String>()
 
-        fun flushPending(boundaryIndex: Int) {
+        fun flushPending() {
             if (pending.isEmpty()) return
-            val items = groupAdjacentTools(pending)
-            val deliveryIndex = pending.first().turnId?.let(lastDeliveryByTurn::get)
-            if (deliveryIndex != null && deliveryIndex >= boundaryIndex) {
-                add(ArTimelineItem.Process(items))
-            } else {
-                addAll(items)
-            }
+            add(ArTimelineItem.Process(groupAdjacentTools(pending.toList())))
             pending.clear()
         }
 
-        for ((index, message) in messages.withIndex()) {
-            val turnId = message.turnId
-            val isLateReport = message.subagentEvent is ArSubagentEvent.Reported &&
-                turnId != null && turnId in deliveredTurns
-            val isPendingExecution = (message.interaction as? ArConversationInteraction.Execution)?.let {
-                it.decision == null
-            } == true
-            val isDelivery = message.isConfirmedDelivery()
-            // 带本轮 Diff 摘要的条目（含中止/无正式交付的轮次）必须独立可见，不能被折进默认折叠的工作过程。
-            val isDiffCarrier = message.turnDiffSummary != null
-            if (pending.firstOrNull()?.turnId != turnId || message.isUser || isLateReport || isDelivery ||
-                isPendingExecution || isDiffCarrier
-            ) {
-                flushPending(index)
+        for (message in messages) {
+            // 可见条目（或跨 turnId 的过程条目）先封掉当前过程块，保证块按时间顺序被切开
+            if (!message.isProcessContent() || pending.firstOrNull()?.turnId != message.turnId) {
+                flushPending()
             }
-
-            when {
-                isDelivery -> {
-                    add(ArTimelineItem.Message(message))
-                    if (turnId != null) deliveredTurns.add(turnId)
-                }
-                message.isUser || isLateReport || isPendingExecution || isDiffCarrier ->
-                    add(ArTimelineItem.Message(message))
-                else -> pending.add(message)
+            if (message.isProcessContent()) {
+                pending.add(message)
+            } else {
+                add(ArTimelineItem.Message(message))
             }
         }
-        flushPending(messages.size)
+        flushPending()
     }
     if (artifactsByTurn.isEmpty()) return base
 
@@ -162,6 +131,9 @@ private fun groupAdjacentTools(messages: List<ArMessageItem>): List<ArTimelineIt
 
 private fun ArMessageItem.isConfirmedDelivery(): Boolean =
     isFinalAnswer == true && !isStreaming && !isUser && interaction == null && subagentEvent == null && toolCall == null
+
+/** 过程内容：AI 推理与工具调用。只有这两类条目会被折进默认收起的「工作过程」块。 */
+private fun ArMessageItem.isProcessContent(): Boolean = isReasoning || toolCall != null
 
 private fun ArMessageItem.isToolOnly(): Boolean =
     toolCall != null && !isUser && interaction == null && subagentEvent == null && !isTimelineEvent &&

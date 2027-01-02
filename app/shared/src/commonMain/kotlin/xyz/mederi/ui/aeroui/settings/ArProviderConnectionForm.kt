@@ -30,7 +30,7 @@ import xyz.mederi.core.contract.models.ReasoningLevels
 import xyz.mederi.ui.aeroui.components.ArButton
 import xyz.mederi.ui.aeroui.components.ArButtonVariant
 import xyz.mederi.ui.aeroui.theme.LocalArColors
-import xyz.mederi.ui.components.formatReasoningLevelLabel
+import xyz.mederi.ui.common.formatReasoningLevelLabel
 
 @Composable
 internal fun ArProviderConnectionForm(

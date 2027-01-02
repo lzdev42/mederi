@@ -27,15 +27,18 @@ class ArDockResizeQuantizeTest {
 
     @Test
     fun crossingStepUpdatesWidth() {
-        assertEquals(484.dp, quantizeDockWidth(480.dp, 5.dp, 320.dp, 800.dp))
+        val crossed = quantizeDockWidth(480.dp, 5.dp, 320.dp, 800.dp)
+        assertEquals(484f, crossed.value)
     }
 
     // ── 3. clamp 到 [min, max]；退化区间 min > max 时 max 优先不抛异常 ──
 
     @Test
     fun clampsToBounds() {
-        assertEquals(800.dp, quantizeDockWidth(480.dp, 500.dp, 320.dp, 800.dp))
+        val upper = quantizeDockWidth(480.dp, 500.dp, 320.dp, 800.dp)
+        assertEquals(800f, upper.value)
         assertEquals(320.dp, quantizeDockWidth(480.dp, (-500).dp, 320.dp, 800.dp))
-        assertEquals(800.dp, quantizeDockWidth(480.dp, 0.dp, 900.dp, 800.dp))
+        val degenerate = quantizeDockWidth(480.dp, 0.dp, 900.dp, 800.dp)
+        assertEquals(800f, degenerate.value)
     }
 }

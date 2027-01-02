@@ -185,20 +185,16 @@ class ArSessionSubagentSettingsTest {
     private class FakePreferences(
         theme: ArThemeMode = ArThemeMode.DARK,
         language: String = "zh",
-        reducedMotion: Boolean = false,
         lastProjectId: String? = null,
     ) : ArAppPreferencesSource {
         private val _theme = MutableStateFlow(theme)
         private val _language = MutableStateFlow(language)
-        private val _reducedMotion = MutableStateFlow(reducedMotion)
         private val _lastProjectId = MutableStateFlow(lastProjectId)
         override val theme: StateFlow<ArThemeMode> = _theme.asStateFlow()
         override val language: StateFlow<String> = _language.asStateFlow()
-        override val reducedMotion: StateFlow<Boolean> = _reducedMotion.asStateFlow()
         override val lastProjectId: StateFlow<String?> = _lastProjectId.asStateFlow()
         override suspend fun setTheme(theme: ArThemeMode) { _theme.value = theme }
         override suspend fun setLanguage(language: String) { _language.value = language }
-        override suspend fun setReducedMotion(enabled: Boolean) { _reducedMotion.value = enabled }
         override suspend fun setLastProjectId(projectId: String?) { _lastProjectId.value = projectId }
     }
 }

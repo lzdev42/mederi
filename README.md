@@ -23,8 +23,6 @@ Release builds are published as separate artifacts:
 ## Build & Tests
 
 ```bash
-./gradlew :inkcompose:jvmTest     # main test safety net
-./gradlew :inkcompose:assemble    # build all targets
 ./gradlew :app:shared:jvmTest     # shared module tests
 ./gradlew :core:jvmTest           # core tests
 ```

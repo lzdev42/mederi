@@ -112,7 +112,7 @@ object MockScenarios {
                 todos = listOf(
                     TodoItem("t1", "列出当前 merge 逻辑的所有调用点", TodoStatus.Completed),
                     TodoItem("t2", "起草新 ConversationSnapshot 契约", TodoStatus.InProgress),
-                    TodoItem("t3", "重写 WorkspaceViewModel", TodoStatus.Pending),
+                    TodoItem("t3", "重写 ArWorkspaceViewModel", TodoStatus.Pending),
                 )
             )
         }

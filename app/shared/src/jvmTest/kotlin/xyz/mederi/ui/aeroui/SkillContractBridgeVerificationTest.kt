@@ -42,7 +42,7 @@ class SkillContractBridgeVerificationTest {
             System.setProperty("user.home", File(root, "home").apply { mkdirs() }.absolutePath)
             val core = MederiAiCore(
                 configDir = File(root, "config").path,
-                officialSkillSources = emptyList(),
+                disableStartupNetwork = true,
             )
             try {
                 core.initialize().getOrThrow()

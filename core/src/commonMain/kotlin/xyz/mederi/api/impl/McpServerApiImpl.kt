@@ -25,8 +25,12 @@ class McpServerApiImpl(private val manager: McpServerManager) : McpServerApi {
         manager.update(name, mcpServersJson)
     }
 
-    override suspend fun setEnabled(name: String, enabled: Boolean) {
-        mederiCall { manager.setEnabled(name, enabled) }
+    override suspend fun setProjectEnabled(projectId: String, name: String, enabled: Boolean) {
+        mederiCall { manager.setProjectEnabled(projectId, name, enabled) }
+    }
+
+    override suspend fun listProjectDisabled(projectId: String): Set<String> = mederiCall {
+        manager.disabledFor(projectId)
     }
 
     override suspend fun delete(name: String) {

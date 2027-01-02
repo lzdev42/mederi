@@ -47,6 +47,7 @@ import xyz.mederi.ui.aeroui.components.ArMessageStreamList
 import xyz.mederi.ui.aeroui.components.arSubagentRoleLabel
 import xyz.mederi.ui.aeroui.interaction.ArInteractionUiState
 import xyz.mederi.ui.aeroui.mvi.ArSubagentPanel
+import xyz.mederi.ui.aeroui.theme.ArControlSize
 import xyz.mederi.ui.aeroui.theme.ArDimens
 import xyz.mederi.ui.aeroui.theme.LocalArColors
 import xyz.mederi.ui.aeroui.tools.ArDrawerSide
@@ -68,7 +69,6 @@ fun ArSubagentPanel(
     panel: ArSubagentPanel?,
     onClose: () -> Unit,
     onStop: (String) -> Unit,
-    reducedMotion: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalArColors.current
@@ -109,7 +109,6 @@ fun ArSubagentPanel(
             side = ArDrawerSide.END,
             initialWidth = ArDimens.TaskDrawerWidth,
             widthKey = "ar-subagent-panel",
-            reducedMotion = reducedMotion,
             scrim = true,
             modifier = Modifier.fillMaxSize(),
         ) {
@@ -161,7 +160,7 @@ fun ArSubagentPanel(
                         icon = FeatherIcons.X,
                         onClick = onClose,
                         contentDescription = stringResource(Res.string.ar_common_close),
-                        size = 26.dp,
+                        size = ArControlSize.M,
                         modifier = Modifier.testTag("ar-subagent-panel-close")
                     )
                 }
@@ -212,7 +211,7 @@ fun ArSubagentPanel(
                     rollbackTargetId = null,
                     onBeginRollback = null,
                     isWorking = isRunning,
-                    reducedMotion = reducedMotion,
+                    sessionWorking = isRunning,
                     isTimelineLoaded = true,
                     modifier = Modifier.fillMaxWidth().weight(1f)
                 )

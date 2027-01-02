@@ -236,8 +236,7 @@ class WorkspaceApiTest {
         assertTrue(!unpinned.pinned)
 
         // 归档操作
-        val archiveOp = api.setConversationArchived(session.id, true, "req_arch")
-        assertEquals(WorkspaceOperationState.SUCCEEDED, archiveOp.state)
+        api.setConversationArchived(session.id, true, "req_arch")
 
         val archivedList = api.listArchivedConversations(proj.id)
         assertEquals(1, archivedList.size)

@@ -321,9 +321,21 @@ class VerifyTools(
                     else st
                 }
             )
-            if (verifyStatus == VerifyStatus.PASS && withResult.isAllCompleted)
-                withResult.copy(status = PlanStatus.COMPLETED)
-            else withResult
+            // ST2 联动：补救子任务 PASS 时把其覆盖的 FAILED 目标标 REMEDIATED，保留原失败留痕；
+            // 与 newStatus 同处一次 updatePlan 原子写入，只转 FAILED（幂等）。
+            val remediated = if (verifyStatus == VerifyStatus.PASS && current.remediates.isNotEmpty()) {
+                val targets = current.remediates.toSet()
+                withResult.copy(
+                    subtasks = withResult.subtasks.map { st ->
+                        if (st.index in targets && st.status == SubtaskStatus.FAILED)
+                            st.copy(status = SubtaskStatus.REMEDIATED)
+                        else st
+                    }
+                )
+            } else withResult
+            if (verifyStatus == VerifyStatus.PASS && remediated.isAllCompleted)
+                remediated.copy(status = PlanStatus.COMPLETED)
+            else remediated
         } ?: return "Error: The plan or its prerequisite evidence changed during the run. Reload the plan and retry."
         if (finalizedPlan.status == PlanStatus.COMPLETED) {
             // 先落 Walkthrough（结果总结，自动装配自 Plan 数据）再归档——归档只移整个计划目录

@@ -13,6 +13,7 @@ import kotlinx.serialization.Serializable
  * [sessionId] 取自计划自身，是会话强关联的真理源（会话被删的计划不再被枚举）。
  * [reportRead] 是完成汇报是否已被本机/本端读过的只读投影（读表投影，不写回 plan.json）；
  * 旧 wire 无此键时默认 false。
+ * [voidRequestPending] 来自 core `Plan.hasPendingVoidRequest`，标记该计划存在待批作废请求。
  */
 @Serializable
 data class ProjectPlanItem(
@@ -25,6 +26,7 @@ data class ProjectPlanItem(
     val subtasks: List<ProjectPlanSubtaskItem>,
     val sessionId: String,
     val reportRead: Boolean = false,
+    val voidRequestPending: Boolean = false,
 )
 
 /** 项目级计划列表里的子任务进度轻投影；不携带验收用例/Spec，避免与签认退役 wire 耦合。 */

@@ -94,12 +94,22 @@ class SessionApiImpl(private val sessionManager: SessionManager) : SessionApi {
         sessionManager.updateComposeState(sessionId, agentMode, aiModel, reasoningLevel, apiKeyId, draftText)
     }
 
-    override suspend fun resolveQuestion(sessionId: String, questionId: String, answers: List<List<String>>) = mederiCall {
-        sessionManager.resolveQuestion(sessionId, questionId, answers)
+    override suspend fun resolveQuestion(
+        sessionId: String,
+        questionId: String,
+        answers: List<List<String>>,
+        declined: Boolean,
+        declineReason: String?
+    ) = mederiCall {
+        sessionManager.resolveQuestion(sessionId, questionId, answers, declined, declineReason)
     }
 
     override suspend fun getPendingQuestion(sessionId: String): PendingQuestion? = mederiCall {
         sessionManager.getPendingQuestion(sessionId)
+    }
+
+    override suspend fun isWaitingOnUser(sessionId: String): Boolean = mederiCall {
+        sessionManager.isWaitingOnUser(sessionId)
     }
 
     override suspend fun getPlanAcceptanceReport(sessionId: String, planId: String): String =
@@ -111,6 +121,14 @@ class SessionApiImpl(private val sessionManager: SessionManager) : SessionApi {
         approved: Boolean
     ) = mederiCall {
         sessionManager.resolvePlanApproval(sessionId, planId, approved)
+    }
+
+    override suspend fun resolvePlanVoidRequest(
+        sessionId: String,
+        planId: String,
+        approved: Boolean
+    ) = mederiCall {
+        sessionManager.resolvePlanVoidRequest(sessionId, planId, approved)
     }
 
     override suspend fun compressHistory(sessionId: String) = mederiCall {

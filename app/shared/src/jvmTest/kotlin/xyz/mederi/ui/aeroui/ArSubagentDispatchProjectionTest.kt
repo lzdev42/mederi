@@ -16,7 +16,7 @@ import xyz.mederi.ui.aeroui.data.projectArMessages
 
 /**
  * ArUI 派发卡数据源：core 没有 DISPATCHED 型 event_message，
- * 必须从已完成的 subagent SPAWN 工具调用投影（与老 UI SubagentCallsBlock 同源）。
+ * 必须从已完成的 subagent SPAWN 工具调用投影。
  */
 class ArSubagentDispatchProjectionTest {
 

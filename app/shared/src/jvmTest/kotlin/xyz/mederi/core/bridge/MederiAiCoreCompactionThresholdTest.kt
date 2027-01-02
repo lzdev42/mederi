@@ -27,7 +27,7 @@ class MederiAiCoreCompactionThresholdTest {
     ) {
         runBlocking {
             val setup = Mederi.create { this.configDir = configDir.path }
-            val core = MederiAiCore(configDir.path)
+            val core = MederiAiCore(configDir.path, disableStartupNetwork = true)
             try {
                 core.initialize().getOrThrow()
                 block(core, setup)

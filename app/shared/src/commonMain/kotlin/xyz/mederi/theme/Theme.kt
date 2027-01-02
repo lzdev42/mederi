@@ -24,17 +24,19 @@ import xyz.emuci.syntax.theme.OneDarkProTheme
 
 /**
  * 应用主题模式枚举。
- * 遵循极简与系统化规范，全局仅支持高品质的深色模式与浅色模式。
+ * 遵循极简与系统化规范：浅色（开灯）、深色（开灯）、纯黑（关灯后低照度使用）。
  * 显示文案唯一映射点 = SettingsScreen 的主题卡（枚举不持有表现层文案，i18n 约定）。
  */
 enum class AppThemeMode(val isDark: Boolean) {
     DARK(isDark = true),
-    LIGHT(isDark = false);
+    LIGHT(isDark = false),
+    BLACK(isDark = true);
 
     companion object {
         fun fromString(value: String?): AppThemeMode {
             return when (value?.uppercase()) {
                 "LIGHT", "LINEAR_LIGHT", "CATPPUCCIN_LATTE", "GRUVBOX_LIGHT", "ROSE_PINE_DAWN" -> LIGHT
+                "BLACK" -> BLACK
                 else -> DARK
             }
         }
@@ -227,13 +229,14 @@ val LocalAppThemeMode = staticCompositionLocalOf { AppThemeMode.DARK }
 
 private val themeColorMap = mapOf(
     AppThemeMode.DARK to DarkColors,
-    AppThemeMode.LIGHT to LightColors
+    AppThemeMode.LIGHT to LightColors,
+    // 纯黑档沿用深色配色，仅保证偏好读写不丢档
+    AppThemeMode.BLACK to DarkColors
 )
 
 @Composable
 fun AppTheme(
     themeMode: AppThemeMode = AppThemeMode.DARK,
-    reducedMotion: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val customColors = themeColorMap[themeMode] ?: DarkColors
@@ -281,7 +284,7 @@ fun AppTheme(
     val codeTheme = if (customColors.isDark) OneDarkProTheme else GithubLightTheme
 
     CompositionLocalProvider(
-        LocalWorkspaceMotion provides WorkspaceMotionPolicy(reducedMotion),
+        LocalWorkspaceMotion provides WorkspaceMotionPolicy(),
         LocalMederiColors provides customColors,
         LocalAppThemeMode provides themeMode,
         LocalCodeTheme provides codeTheme,

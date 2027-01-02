@@ -5,9 +5,14 @@ import xyz.mederi.ui.aeroui.interaction.ArConversationRun
 import xyz.mederi.ui.aeroui.interaction.ArInteractionKey
 import xyz.mederi.ui.aeroui.interaction.ArRollbackDraft
 import xyz.mederi.ui.aeroui.mvi.ArWorkspaceIntent
+import xyz.mederi.ui.aeroui.mvi.ArWorktreeStatusView
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.material3.Text
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -36,9 +41,19 @@ import xyz.mederi.ui.aeroui.ArSkillItem
 import xyz.mederi.ui.aeroui.ArTimelineItem
 import xyz.mederi.ui.aeroui.ArSessionItem
 import xyz.mederi.ui.aeroui.ArWorkspaceItem
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.platform.testTag
+import mederi.app.shared.generated.resources.Res
+import mederi.app.shared.generated.resources.ar_worktree_restore_session
+import mederi.app.shared.generated.resources.ar_worktree_session_archived_banner
+import org.jetbrains.compose.resources.stringResource
 import xyz.mederi.ui.aeroui.components.ArMessageStreamList
 import xyz.mederi.ui.aeroui.components.ArConversationFeedbackBar
 import xyz.mederi.ui.aeroui.theme.ArDimens
+import xyz.mederi.ui.aeroui.theme.LocalArColors
 import xyz.mederi.util.ClipboardImage
 
 /**
@@ -62,7 +77,10 @@ fun ArConversationArea(
     currentReasoning: String,
     onSendMessage: (String) -> Unit,
     onWorkspaceChipClick: () -> Unit,
-    onSelectBranch: (String) -> Unit,
+    onBranchChipClick: () -> Unit,
+    /** 当前会话工作区状态（null = 尚无真值，不编造） */
+    worktreeStatus: ArWorktreeStatusView? = null,
+    worktreeStatusFailed: Boolean = false,
     onSelectSandbox: (String) -> Unit,
     /** 助理模式沙盒档（per-project "assistant"，与工作模式 currentSandbox 分离） */
     assistantSandbox: String = "controlled",
@@ -88,7 +106,6 @@ fun ArConversationArea(
     onAddAttachment: (FileAttachment) -> Unit = {},
     onRemoveAttachment: (Int) -> Unit = {},
     onInsertSkill: (String) -> Unit = {},
-    reducedMotion: Boolean = false,
     /** 当前会话仍处于运行中的子代理 id 集；派发卡据此决定是否显示轮廓转光。 */
     runningAgentIds: Set<String> = emptySet(),
     // ── 真实剪贴板粘贴 / 结构化附件（图片 + 粘贴大文本）──
@@ -103,6 +120,10 @@ fun ArConversationArea(
     onDismissImageStrippedNotice: () -> Unit = {},
     /** 可注入剪贴板读取器（默认真实系统剪贴板；测试注入固定值） */
     clipboard: ArComposerClipboard = DefaultArComposerClipboard,
+    /** 会话已归档（session.archivedAt 非空）：隐藏输入框，改为「已归档 · 只读」提示条（带恢复按钮） */
+    sessionArchived: Boolean = false,
+    /** 已归档会话「恢复会话」按钮回调（发 RestoreArchivedConversation） */
+    onRestoreArchived: () -> Unit = {},
 ) {
     val sessionId = session?.id
     val rollbackTarget = rollbackDraft?.targetMessageId
@@ -176,11 +197,19 @@ fun ArConversationArea(
     }
     // 按会话分键：切会话重建滚动状态，旧会话位置不串扰新会话首开（首开由列表内 effect 滚到底）
     val listState = remember(sessionId) { androidx.compose.foundation.lazy.LazyListState() }
-
-    Box(modifier = modifier.fillMaxHeight()) {
-        // 对话列锚定测量点：承载居中消息列与底部输入区的容器（中心 x = 对话列中心）
-        Column(modifier = Modifier.fillMaxSize().testTag("ar-conversation-anchor")) {
-        // 消息滚动列表 (chat-scroll)
+    Box(modifier = modifier.fillMaxSize()) {
+        // 对话列锚定测量点：700dp 宽、水平居中的参考列（不绘制不拦事件，中心 x = 对话列中心）
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxHeight()
+                .widthIn(max = ArDimens.ChatMaxWidth)
+                .fillMaxWidth()
+                .testTag("ar-conversation-anchor"),
+        )
+        Column(modifier = Modifier.fillMaxSize()) {
+        // 消息滚动列表 (chat-scroll)：占满内容容器全宽（滚轮热区 = 容器宽），
+        // 每条消息的内容列由 ArStreamColumn 收敛到 ChatMaxWidth 并水平居中
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -197,14 +226,14 @@ fun ArConversationArea(
                 sessionId = session?.id,
                 showTurnDiff = !isAssistantMode,
                 rollbackTargetId = rollbackDraft?.targetMessageId,
-                onBeginRollback = if (session != null && !run.isRunning && rollbackDraft == null) {
+                onBeginRollback = if (session != null && !run.isRunning && rollbackDraft == null && !sessionArchived) {
                     { messageId -> onInteraction(ArWorkspaceIntent.BeginRollback(ArInteractionKey(session.id, messageId))) }
                 } else null,
                 // 扫光 = 事件驱动两态标签：等待模型首个输出（或发送在途且会话尚未 Working）/ 上下文压缩。
                 isWorking = run.isAwaitingResponse || (run.isSending && !run.isRunning),
                 isCompacting = run.isCompacting,
-                reducedMotion = reducedMotion,
                 runningAgentIds = runningAgentIds,
+                sessionWorking = run.isRunning || run.isSending,
                 modifier = Modifier
                     .fillMaxHeight()
                     .fillMaxSize()
@@ -212,7 +241,7 @@ fun ArConversationArea(
             )
         }
 
-        // 底部固定输入区与上下文提示 (chat-bottom)
+        // 底部固定输入区与上下文提示 (chat-bottom)：不在滚动区内，按对话列宽居中
         Box(
             modifier = Modifier.fillMaxWidth(),
             contentAlignment = Alignment.Center
@@ -224,7 +253,19 @@ fun ArConversationArea(
                 verticalArrangement = Arrangement.spacedBy(ArDimens.SpacingXs),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                ArWorktreeStatusBar(
+                    status = worktreeStatus,
+                    failed = worktreeStatusFailed,
+                    onClick = { onInteraction(ArWorkspaceIntent.OpenWorktreeDrawer) },
+                )
                 ArConversationRunFeedback(session?.id, run, onInteraction)
+                if (sessionArchived && session != null) {
+                    // 已归档会话：隐藏输入框，只读回看；提供恢复入口回到正常会话
+                    ArArchivedSessionBanner(
+                        onRestore = onRestoreArchived,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
                 ArChatComposer(
                     workspace = workspace,
                     currentBranch = currentBranch,
@@ -248,7 +289,7 @@ fun ArConversationArea(
                         }
                     },
                     onWorkspaceChipClick = onWorkspaceChipClick,
-                    onSelectBranch = onSelectBranch,
+                    onBranchChipClick = onBranchChipClick,
                     onSelectSandbox = onSelectSandbox,
                     assistantSandbox = assistantSandbox,
                     onSelectAssistantSandbox = onSelectAssistantSandbox,
@@ -286,10 +327,55 @@ fun ArConversationArea(
                         val baseText = if (base.trimEnd().endsWith("/skill")) base.trimEnd().removeSuffix("/skill") else base
                         onInteraction(ArWorkspaceIntent.InsertSkillCommand(name, baseText = baseText))
                     },
-                    reducedMotion = reducedMotion,
                 )
+                }
             }
         }
+        }
+    }
+}
+
+/**
+ * 已归档会话提示条：替代输入框位置，「已归档 · 只读」+ 恢复按钮。
+ * 隐藏发送/草稿等一切输入通道，历史记录仍可正常滚动查看。
+ */
+@Composable
+private fun ArArchivedSessionBanner(
+    onRestore: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalArColors.current
+    val bannerText = stringResource(Res.string.ar_worktree_session_archived_banner)
+    val restoreText = stringResource(Res.string.ar_worktree_restore_session)
+    Box(
+        modifier = modifier
+            .padding(horizontal = 12.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(colors.bgSurfaceStrong)
+            .border(ArDimens.BorderThin, colors.borderSubtle, RoundedCornerShape(10.dp)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = bannerText,
+                fontSize = 12.sp,
+                color = colors.textMuted,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = restoreText,
+                fontSize = 12.sp,
+                color = colors.accentStrong,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onRestore)
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .testTag("ar-archived-restore-btn"),
+            )
         }
     }
 }

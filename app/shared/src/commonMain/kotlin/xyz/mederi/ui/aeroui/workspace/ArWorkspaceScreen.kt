@@ -6,15 +6,14 @@ import xyz.mederi.ui.aeroui.interaction.ArConversationRun
 import xyz.mederi.ui.aeroui.interaction.ArRollbackDraft
 import xyz.mederi.ui.aeroui.mvi.ArAssistantPanelTab
 import xyz.mederi.ui.aeroui.mvi.ArWorkspaceIntent
+import xyz.mederi.ui.aeroui.mvi.ArWorktreeStatusView
 import xyz.mederi.ui.aeroui.mvi.ArSubagentPanel
 import xyz.mederi.ui.aeroui.mvi.ArSessionAgentDialogState
 import xyz.mederi.ui.aeroui.settings.ArSessionAgentSettingsDialog
-import androidx.compose.animation.Crossfade
+import xyz.mederi.ui.aeroui.settings.ArSettingsSystem
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,7 +23,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -36,6 +34,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -45,16 +44,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -62,17 +58,15 @@ import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.ChevronLeft
-import compose.icons.feathericons.ChevronRight
 import compose.icons.feathericons.X
 import mederi.app.shared.generated.resources.Res
 import mederi.app.shared.generated.resources.ar_dock_close_tool
 import mederi.app.shared.generated.resources.ar_dock_files
+import mederi.app.shared.generated.resources.ar_session_new
 import mederi.app.shared.generated.resources.ar_session_new_side_chat
-import mederi.app.shared.generated.resources.ar_workspace_collapse_left
 import mederi.app.shared.generated.resources.ar_workspace_collapse_right
 import mederi.app.shared.generated.resources.ar_workspace_directory_missing
 import mederi.app.shared.generated.resources.ar_workspace_directory_rebind
-import mederi.app.shared.generated.resources.ar_workspace_expand_left
 import mederi.app.shared.generated.resources.ar_workspace_expand_right
 import org.jetbrains.compose.resources.stringResource
 import xyz.mederi.core.contract.dto.FileAttachment
@@ -81,12 +75,15 @@ import xyz.mederi.core.contract.models.ImageAttachment
 import xyz.mederi.core.contract.models.ModelOption
 import xyz.mederi.core.contract.models.PastedTextAttachment
 import xyz.mederi.ui.aeroui.components.ArIconButton
+import xyz.mederi.ui.aeroui.components.ArSessionArchiveConfirmModal
+import xyz.mederi.ui.aeroui.components.ArSessionDeleteConfirmModal
 import xyz.mederi.ui.aeroui.ArAgentJob
 import xyz.mederi.ui.aeroui.ArAgentStatus
 import xyz.mederi.ui.aeroui.ArBgTaskItem
 import xyz.mederi.ui.aeroui.ArAppMode
 import xyz.mederi.ui.aeroui.ArDocCategory
 import xyz.mederi.ui.aeroui.ArDocumentItem
+import xyz.mederi.ui.aeroui.ArMcpEditDraft
 import xyz.mederi.ui.aeroui.ArMcpItem
 import xyz.mederi.ui.aeroui.ArTimelineItem
 import xyz.mederi.ui.aeroui.ArPlanOverviewItem
@@ -104,7 +101,8 @@ import xyz.mederi.ui.aeroui.data.ArAssistantPersona
 import xyz.mederi.ui.aeroui.data.ArAssistantTask
 import xyz.mederi.ui.aeroui.data.ArCredentialItem
 import xyz.mederi.ui.aeroui.data.ArCredentialSite
-import xyz.mederi.ui.aeroui.home.ArSessionListPane
+import xyz.mederi.ui.aeroui.home.ArLeftPaneExpandTab
+import xyz.mederi.ui.aeroui.home.ArLeftSessionRail
 import xyz.mederi.ui.aeroui.theme.ArDimens
 import xyz.mederi.ui.aeroui.theme.advanceDragWidth
 import xyz.mederi.ui.aeroui.theme.quantizeDockWidth
@@ -129,12 +127,15 @@ fun ArWorkspaceScreen(
     requirements: List<ArRequirementItem>,
     documents: List<ArDocumentItem>,
     sessions: List<ArSessionItem>,
+    /** 跨全部项目的工作会话（按 updatedAtMillis 倒序）；为空时退回当前项目 [sessions] */
+    allWorkSessions: List<ArSessionItem> = emptyList(),
     timeline: List<ArTimelineItem>,
     /** 当前会话历史是否已到达（骨架屏信号）；默认 true 保持既有调用点/测试宿主零影响。 */
     isTimelineLoaded: Boolean = true,
     dock: ArDockUiState,
-    reducedMotion: Boolean,
     interactions: ArInteractionUiState,
+    /** 系统资源读数（settingsData.system）：对话列底部 dock 栏左侧显示，为空则不显示 */
+    system: ArSettingsSystem? = null,
     run: ArConversationRun = ArConversationRun(),
     rollbackDraft: ArRollbackDraft? = null,
     onIntent: (ArWorkspaceIntent) -> Unit,
@@ -160,14 +161,17 @@ fun ArWorkspaceScreen(
     projectPlans: List<ProjectPlanItem> = emptyList(),
     /** 左栏概览「最近文档」数据源（文档中心，含未读标记）；与 BOARD 第四栏同源 */
     docCenterItems: List<ProjectDocCenterItem> = emptyList(),
-    /** 概览「有汇报未读」徽章 → 验收汇报（列表位置 → 模态阅读壳） */
+    /** 概览「有汇报未读」徽章 → 验收汇报（列表位置 → 全文抽屉） */
     onOpenPlanReport: (ProjectPlanItem) -> Unit = {},
     todos: List<ArTodoItem>,
     mcps: List<ArMcpItem>,
+    mcpEditDraft: ArMcpEditDraft? = null,
     skills: List<ArSkillItem>,
     rawMessages: List<ArRawMessageItem>,
     expandedRawSeqs: Set<Int>,
     appMode: ArAppMode = ArAppMode.AGENT,
+    /** 左栏 segment 当前显示的会话列表类型（仅决定左栏列表与新建按钮，不改本页布局） */
+    sessionListMode: ArAppMode = ArAppMode.AGENT,
     assistantSessions: List<ArSessionItem>,
     modifier: Modifier = Modifier,
     requestCount: Int? = null,
@@ -206,9 +210,18 @@ fun ArWorkspaceScreen(
     settingsProviders: List<ProviderConfig> = emptyList(),
     /** 停止子代理（确认后 agentId 上抛；默认映射 CancelAgentJob 意图，宿主可覆盖） */
     onStopSubagent: (String) -> Unit = { onIntent(ArWorkspaceIntent.CancelAgentJob(it)) },
+    railFooter: @Composable () -> Unit = {},
+    /** 当前项目的已归档会话（左栏底部折叠区） */
+    archivedSessions: List<ArSessionItem> = emptyList(),
+    /** 当前会话工作区状态（挂 ArConversationArea 输入框上方状态条） */
+    worktreeStatus: ArWorktreeStatusView? = null,
+    worktreeStatusFailed: Boolean = false,
 ) {
     val colors = LocalArColors.current
     val isAssistant = appMode == ArAppMode.CHAT
+    val workSessionSource = allWorkSessions.ifEmpty { sessions }
+    val newSessionTitle = stringResource(Res.string.ar_session_new)
+    val newSideChatTitle = stringResource(Res.string.ar_session_new_side_chat)
 
     // 概览「会话文档」：从当前会话时间线 artifact 投影（替代 Fake 演示数据），按 identifier 去重保序
     val (sessionDocs, docIdToArtifact) = remember(timeline) {
@@ -235,11 +248,7 @@ fun ArWorkspaceScreen(
         val dockTool = activeDock.tool
         val canDockRight = screenWidth >= 1080.dp
         val showFilesSidebar = activeDock.explorerOpen && canDockRight
-        val canShowLeft = showFilesSidebar || (screenWidth >= 680.dp && isLeftPaneVisible)
         val showExplorerOverlay = activeDock.explorerOpen && !canDockRight && dockTool == null
-        val canShowOverview = screenWidth >= 960.dp && isRightPaneVisible && !isAssistant
-        // 助理模式：右侧显示助理三 Tab 面板（而非工作模式的会话概览），同一 ToggleRightPane 控制显隐
-        val canShowAssistantPanel = screenWidth >= 960.dp && isRightPaneVisible && isAssistant
         val showToolOverlay = dockTool != null && !canDockRight
         val dockedTool = dockTool.takeIf { canDockRight }
 
@@ -290,25 +299,12 @@ fun ArWorkspaceScreen(
             }
             resizingLeftFiles = isDragging
         }
-        val targetLeftWidth = when {
-            showFilesSidebar -> leftFilesWidth
-            canShowLeft -> ArDimens.ProjectPaneWidth
-            else -> 0.dp
-        }
-        val animatedLeftWidth by animateDpAsState(
-            targetValue = targetLeftWidth,
-            animationSpec = if (reducedMotion || resizingLeftFiles) snap() else spring(
-                stiffness = Spring.StiffnessMediumLow,
-                dampingRatio = Spring.DampingRatioNoBouncy
-            )
-        )
 
         var requestedToolWidth by rememberSaveable(currentWorkspace.id) { mutableStateOf<Float?>(null) }
         var resizingTool by remember { mutableStateOf(false) }
         var dragToolWidth by remember { mutableStateOf<Dp?>(null) }
-        // 让位语义：左右面板停靠占位，对话层占剩余宽度；右栏上限按「左栏宽 + 360dp 保底对话可见宽」扣减。
         val toolMaxWidth = if (canDockRight) {
-            screenWidth - targetLeftWidth - 360.dp
+            (screenWidth - 360.dp).coerceAtLeast(0.dp)
         } else {
             screenWidth * 0.95f
         }
@@ -341,19 +337,6 @@ fun ArWorkspaceScreen(
             }
             resizingTool = isDragging
         }
-        val targetRightWidth = when {
-            dockedTool != null -> toolWidth
-            canShowOverview && !showToolOverlay -> ArDimens.SessionOverviewWidth
-            canShowAssistantPanel -> ArDimens.SessionOverviewWidth
-            else -> 0.dp
-        }
-        val animatedRightWidth by animateDpAsState(
-            targetValue = targetRightWidth,
-            animationSpec = if (reducedMotion || resizingTool) snap() else spring(
-                stiffness = Spring.StiffnessMediumLow,
-                dampingRatio = Spring.DampingRatioNoBouncy
-            )
-        )
 
         // 目录守卫：工作模式且当前工作区目录缺失时，禁用发送并在 composer 区显式提示 + 提供改绑入口
         val directoryMissing = !isAssistant && currentWorkspace.directoryMissing
@@ -379,7 +362,9 @@ fun ArWorkspaceScreen(
                 currentReasoning = currentReasoning,
                 onSendMessage = { text -> if (!directoryMissing) onIntent(ArWorkspaceIntent.SendMessage(text)) },
                 onWorkspaceChipClick = { onIntent(ArWorkspaceIntent.OpenWorkspaceModal) },
-                onSelectBranch = { onIntent(ArWorkspaceIntent.ChangeBranch(it)) },
+                onBranchChipClick = { onIntent(ArWorkspaceIntent.OpenWorktreeDrawer) },
+                worktreeStatus = worktreeStatus,
+                worktreeStatusFailed = worktreeStatusFailed,
                 onSelectSandbox = { onIntent(ArWorkspaceIntent.ChangeSandbox(it)) },
                 assistantSandbox = assistantSandbox,
                 onSelectAssistantSandbox = { onIntent(ArWorkspaceIntent.ChangeAssistantSandbox(it)) },
@@ -414,8 +399,11 @@ fun ArWorkspaceScreen(
                 onRemovePastedText = { onIntent(ArWorkspaceIntent.RemovePastedText(it)) },
                 onDismissImageStrippedNotice = { onIntent(ArWorkspaceIntent.DismissImageStrippedNotice) },
                 onInsertSkill = { onIntent(ArWorkspaceIntent.InsertSkillCommand(it)) },
-                reducedMotion = reducedMotion,
                 runningAgentIds = runningAgentIds,
+                sessionArchived = currentSession?.archivedAt != null,
+                onRestoreArchived = {
+                    currentSession?.let { onIntent(ArWorkspaceIntent.RestoreArchivedConversation(it.id)) }
+                },
                 )
 
                 if (directoryMissing) {
@@ -427,280 +415,311 @@ fun ArWorkspaceScreen(
             }
         }
 
+        // 手风琴临时浮层（窄屏留白不足时由边沿把手打开；仅当前界面会话有效，不持久化）
+        var leftOverlay by remember { mutableStateOf(false) }
+        var rightOverlay by remember { mutableStateOf(false) }
+        // 删除会话确认弹窗：待确认会话（null = 弹窗关闭）；瞬态交互留局部态，不进 MVI
+        var pendingDeleteSession by remember { mutableStateOf<ArSessionItem?>(null) }
+        // 归档会话确认弹窗：待确认会话（null = 弹窗关闭）；瞬态交互留局部态，不进 MVI
+        var pendingArchiveSession by remember { mutableStateOf<ArSessionItem?>(null) }
+
+        val workLeftInset = if (showFilesSidebar) leftFilesWidth else 0.dp
+        val workRightPopup = if (dockedTool != null) toolWidth else 0.dp
+        // 留白判定：与手动收起/浮层无关（sideMargin 只看内容容器与对话列宽）
+        val workSideMargin = computeArShellGeometry(
+            windowWidth = screenWidth,
+            leftInsetWidth = workLeftInset,
+            rightPopupWidth = workRightPopup,
+            conversationMaxWidth = ArDimens.ChatMaxWidth,
+        ).sideMargin
+        val leftAutoAllowed = workSideMargin >= ArDimens.ProjectPaneWidth + ArShellAccordionGap
+        val rightAutoAllowed = dockedTool == null &&
+            workSideMargin >= ArDimens.SessionOverviewWidth + ArShellAccordionGap
+        // 临时浮层只在「自动规则不显示、且这一侧没被别的工具占着」时生效
+        val leftOverlayActive = leftOverlay && !leftAutoAllowed && !showFilesSidebar && !showExplorerOverlay
+        val rightOverlayActive = rightOverlay && !rightAutoAllowed && dockedTool == null
+        // 留白变够（或这一侧被工具占用）后清掉临时浮层状态：窗口再缩窄时面板按自动规则隐去，不会自己弹出来
+        LaunchedEffect(leftAutoAllowed, showFilesSidebar, showExplorerOverlay) {
+            if (leftOverlay && (leftAutoAllowed || showFilesSidebar || showExplorerOverlay)) leftOverlay = false
+        }
+        LaunchedEffect(rightAutoAllowed, dockedTool) {
+            if (rightOverlay && (rightAutoAllowed || dockedTool != null)) rightOverlay = false
+        }
+        val workBaseGeometry = computeArShellGeometry(
+            windowWidth = screenWidth,
+            leftInsetWidth = workLeftInset,
+            rightPopupWidth = workRightPopup,
+            conversationMaxWidth = ArDimens.ChatMaxWidth,
+            leftManualCollapsed = !isLeftPaneVisible,
+            rightManualCollapsed = !isRightPaneVisible,
+            leftOverlay = leftOverlayActive,
+            rightOverlay = rightOverlayActive,
+        )
+        // 文件边栏（显式工具）占左侧时，会话列表手风琴不再显示
+        val workGeometry = if (showFilesSidebar) {
+            workBaseGeometry.copy(leftAccordionVisible = false)
+        } else {
+            workBaseGeometry
+        }
+
         if (isAssistant) {
-            // 助理模式：使用自定义 Layout 测量左侧抽屉与几何中心，宽屏真居中、窄屏仅单侧避让，不用对称 padding
-            ArAssistantCenteredLayout(
-                drawerWidth = animatedLeftWidth,
-                rightPanelWidth = animatedRightWidth,
-                maxContentWidth = ArDimens.ChatMaxWidth,
+            ArShellLayout(
+                geometry = workGeometry,
+                leftAccordionWidth = ArDimens.ProjectPaneWidth,
+                rightAccordionWidth = ArDimens.SessionOverviewWidth,
+                contentFillsContainer = true,
                 modifier = Modifier.fillMaxSize(),
-                drawer = {
-                    if (animatedLeftWidth > 0.dp) {
-                        ArPaneSlideSlot(
-                            slotWidth = animatedLeftWidth,
-                            contentWidth = ArDimens.ProjectPaneWidth,
-                            side = ArDrawerSide.START,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clip(RoundedCornerShape(topEnd = 12.dp))
-                                .clipToBounds()
-                                .testTag("ar-pane-slot-left"),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxHeight()
-                                    .testTag("ar-pane-content-left"),
-                            ) {
-                                val newSideChatTitle = stringResource(Res.string.ar_session_new_side_chat)
-                                ArSessionListPane(
-                                    sessions = assistantSessions,
-                                    currentSessionId = currentSession?.id ?: "main_chat",
-                                    onSelectSession = { onIntent(ArWorkspaceIntent.SelectSession(it.id)) },
-                                    onCreateSideChat = { onIntent(ArWorkspaceIntent.CreateSession(newSideChatTitle)) },
-                                    modifier = Modifier.width(ArDimens.ProjectPaneWidth),
-                                    onRenameSession = { s, title -> onIntent(ArWorkspaceIntent.RenameSession(s.id, title)) },
-                                    onDeleteSession = { s -> onIntent(ArWorkspaceIntent.DeleteSession(s.id)) },
-                                    onEnsureMainChat = { onIntent(ArWorkspaceIntent.EnsureMainChat) },
-                                )
-                                ArLeftPanelBorder(
-                                    color = panelBorderColor,
-                                    radius = 12.dp,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
-                        }
+                leftAccordion = {
+                    Box(modifier = Modifier.fillMaxHeight().testTag("ar-pane-content-left")) {
+                        ArLeftSessionRail(
+                            listMode = sessionListMode,
+                            workspaceName = currentWorkspace.name,
+                            currentWorkspaceId = currentWorkspace.id,
+                            workSessions = workSessionSource,
+                            assistantSessions = assistantSessions,
+                            currentSession = currentSession,
+                            onSelectSession = { onIntent(ArWorkspaceIntent.SelectSession(it.id)) },
+                            onCreateWorkSession = { onIntent(ArWorkspaceIntent.CreateSession(newSessionTitle)) },
+                            onCreateSideChat = { onIntent(ArWorkspaceIntent.CreateSession(newSideChatTitle)) },
+                            onRenameSession = { s, title -> onIntent(ArWorkspaceIntent.RenameSession(s.id, title)) },
+                            onDeleteSession = { s -> pendingDeleteSession = s },
+                            archivedSessions = archivedSessions,
+                            onTogglePin = { s -> onIntent(ArWorkspaceIntent.ToggleConversationPinned(s.id)) },
+                            onArchive = { s -> pendingArchiveSession = s },
+                            onRestoreArchived = { s -> onIntent(ArWorkspaceIntent.RestoreArchivedConversation(s.id)) },
+                            onEnsureMainChat = { onIntent(ArWorkspaceIntent.EnsureMainChat) },
+                            onSelectListMode = { onIntent(ArWorkspaceIntent.SwitchSessionListMode(it)) },
+                            onCollapse = {
+                                if (leftOverlayActive) {
+                                    leftOverlay = false
+                                } else {
+                                    onIntent(ArWorkspaceIntent.ToggleLeftPane)
+                                }
+                            },
+                            modifier = Modifier.width(ArDimens.ProjectPaneWidth),
+                            footer = railFooter,
+                        )
+                        ArLeftPanelBorder(
+                            color = panelBorderColor,
+                            radius = 12.dp,
+                            modifier = Modifier.fillMaxSize(),
+                        )
                     }
                 },
-                rightPanel = {
-                    if (animatedRightWidth > 0.dp) {
-                        ArPaneSlideSlot(
-                            slotWidth = animatedRightWidth,
-                            contentWidth = ArDimens.SessionOverviewWidth,
-                            side = ArDrawerSide.END,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clip(RoundedCornerShape(topStart = 12.dp))
-                                .clipToBounds()
-                                .testTag("ar-pane-slot-right"),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxHeight()
-                                    .testTag("ar-pane-content-right"),
-                            ) {
-                                ArAssistantPanel(
-                                    tasks = assistantTasks,
-                                    persona = assistantPersona,
-                                    memories = assistantMemories,
-                                    sites = assistantCredentialSites,
-                                    credentials = assistantCredentials,
-                                    tab = assistantPanelTab,
-                                    taskDetailId = assistantTaskDetailId,
-                                    reducedMotion = reducedMotion,
-                                    onIntent = onIntent,
-                                    modifier = Modifier.width(ArDimens.SessionOverviewWidth),
-                                )
-                                ArRightPanelBorder(
-                                    color = panelBorderColor,
-                                    radius = 12.dp,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
-                        }
+                rightAccordion = {
+                    Box(modifier = Modifier.fillMaxHeight().testTag("ar-pane-content-right")) {
+                        ArAssistantPanel(
+                            tasks = assistantTasks,
+                            persona = assistantPersona,
+                            memories = assistantMemories,
+                            sites = assistantCredentialSites,
+                            credentials = assistantCredentials,
+                            tab = assistantPanelTab,
+                            taskDetailId = assistantTaskDetailId,
+                            onIntent = onIntent,
+                            modifier = Modifier.width(ArDimens.SessionOverviewWidth),
+                        )
+                        ArRightPanelBorder(
+                            color = panelBorderColor,
+                            radius = 12.dp,
+                            modifier = Modifier.fillMaxSize(),
+                        )
                     }
                 },
                 content = {
                     conversation(Modifier.fillMaxSize())
                 },
+                scrim = {
+                    ArAccordionScrim(
+                        onDismiss = {
+                            leftOverlay = false
+                            rightOverlay = false
+                        },
+                    )
+                },
             )
         } else {
-            Row(modifier = Modifier.fillMaxSize()) {
-                // 左侧：项目面板或文件浏览器（抽屉式平滑滑动与裁切）
-                // 收起/展开只动画槽宽（给中间对话区让位），内容始终按满宽测量并贴槽右缘向左滑出——
-                // 若内容跟着槽宽收缩会被反复重排（文本折行/卡片挤压变形），故交给 ArPaneSlideSlot 固定满宽测量。
-                if (animatedLeftWidth > 0.dp) {
-                    val leftPaneContentWidth = if (showFilesSidebar) leftFilesWidth else ArDimens.ProjectPaneWidth
-                    ArPaneSlideSlot(
-                        slotWidth = animatedLeftWidth,
-                        contentWidth = leftPaneContentWidth,
-                        side = ArDrawerSide.START,
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .clip(RoundedCornerShape(topEnd = 12.dp))
-                            .clipToBounds()
-                            .testTag("ar-pane-slot-left"),
-                    ) {
+            ArShellLayout(
+                geometry = workGeometry,
+                leftAccordionWidth = ArDimens.ProjectPaneWidth,
+                rightAccordionWidth = ArDimens.SessionOverviewWidth,
+                contentFillsContainer = true,
+                modifier = Modifier.fillMaxSize(),
+                leftInset = {
+                    if (showFilesSidebar) {
                         Box(
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .testTag("ar-pane-content-left"),
+                            modifier = Modifier.fillMaxSize().testTag("ar-pane-content-left"),
                         ) {
-                            Crossfade(
-                                targetState = showFilesSidebar,
-                                animationSpec = if (reducedMotion) snap() else tween(180),
-                                label = "Workspace left panel",
-                            ) { showFiles ->
-                                if (showFiles) {
-                                    // 宽由外层 Box 的 animatedLeftWidth 提供（文件宽走 leftFilesWidth）；
-                                    // 内容 fillMaxSize 适配，外缘挂 START 手柄（拖右变宽）。
-                                    Box(Modifier.fillMaxSize()) {
-                                        ArDockFileSidebar(
-                                            dock = activeDock,
-                                            onIntent = onIntent,
-                                            modifier = Modifier.fillMaxSize(),
-                                            containerColor = colors.bgPanel,
-                                        )
-                                        ArDockResizeHandle(
-                                            side = ArDrawerSide.START,
-                                            dragging = resizingLeftFiles,
-                                            onDragState = onLeftFilesDragState,
-                                            onResize = resizeLeftFiles,
-                                            modifier = Modifier.align(Alignment.CenterEnd),
-                                        )
-                                    }
-                                } else {
-                                    Box(Modifier.fillMaxSize()) {
-                                        ArProjectPane(
-                                            workspace = currentWorkspace,
-                                            currentSessionId = currentSession?.id,
-                                            requirements = requirements,
-                                            documents = documents,
-                                            sessions = sessions,
-                                            projectPlans = projectPlans,
-                                            docCenterItems = docCenterItems,
-                                            onOpenBoard = { onIntent(ArWorkspaceIntent.OpenBoard) },
-                                            onOpenPlanDetail = { plan ->
-                                                onIntent(ArWorkspaceIntent.OpenPlanDetail(currentWorkspace.id, plan.id))
-                                            },
-                                            onOpenPlanReport = onOpenPlanReport,
-                                            onOpenDocCenterDoc = { onIntent(ArWorkspaceIntent.BoardPaneOpenDoc(it)) },
-                                            onCreateSession = { title -> onIntent(ArWorkspaceIntent.CreateSession(title)) },
-                                            onSelectDoc = { onIntent(ArWorkspaceIntent.OpenDocDetail(it)) },
-                                            onSelectSession = { onIntent(ArWorkspaceIntent.SelectSession(it.id)) },
-                                            onCollapse = { onIntent(ArWorkspaceIntent.ToggleLeftPane) },
-                                            onAddDocument = { onIntent(ArWorkspaceIntent.OpenDocCreateModal) },
-                                            modifier = Modifier.width(ArDimens.ProjectPaneWidth),
-                                        )
-                                        ArLeftPanelBorder(
-                                            color = panelBorderColor,
-                                            radius = 12.dp,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    }
-                                }
-                            }
+                            ArDockFileSidebar(
+                                dock = activeDock,
+                                onIntent = onIntent,
+                                modifier = Modifier.fillMaxSize(),
+                                containerColor = colors.bgPanel,
+                            )
+                            ArDockResizeHandle(
+                                side = ArDrawerSide.START,
+                                dragging = resizingLeftFiles,
+                                onDragState = onLeftFilesDragState,
+                                onResize = resizeLeftFiles,
+                                modifier = Modifier.align(Alignment.CenterEnd),
+                            )
                         }
                     }
-                }
-
-                ArWorkspaceDock(
-                    dock = activeDock,
-                    reducedMotion = reducedMotion,
-                    onIntent = onIntent,
-                    modifier = Modifier.weight(1f),
-                    conversation = conversation,
-                )
-
-                // 右侧：工具预览面板或会话概览 10 项手风琴面板
-                // 与左栏同法：槽宽动画负责让位，内容固定满宽、贴槽左缘向右滑出，不做宽度压缩。
-                if (animatedRightWidth > 0.dp) {
-                    val rightWidth = if (resizingTool && dockedTool != null) toolWidth else animatedRightWidth
-                    val rightPaneContentWidth = if (dockedTool != null) toolWidth else ArDimens.SessionOverviewWidth
-                    ArResizableDockPane(
-                        width = rightWidth,
-                        side = ArDrawerSide.END,
-                        showHandle = dockedTool != null,
-                        dragging = resizingTool,
-                        onDraggingChange = onToolDragState,
-                        onResize = resizeTool,
-                        borderColor = panelBorderColor,
-                        modifier = Modifier.testTag("ar-pane-slot-right"),
-                    ) {
-                        ArPaneSlideSlot(
-                            slotWidth = rightWidth,
-                            contentWidth = rightPaneContentWidth,
+                },
+                rightPopup = {
+                    if (dockedTool != null) {
+                        ArResizableDockPane(
+                            width = toolWidth,
                             side = ArDrawerSide.END,
-                            modifier = Modifier.fillMaxSize(),
+                            showHandle = true,
+                            dragging = resizingTool,
+                            onDraggingChange = onToolDragState,
+                            onResize = resizeTool,
+                            borderColor = panelBorderColor,
+                            modifier = Modifier.testTag("ar-pane-slot-right"),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxHeight()
-                                    .testTag("ar-pane-content-right"),
-                            ) {
-                                Crossfade(
-                                    targetState = dockedTool,
-                                    animationSpec = if (reducedMotion) snap() else tween(180),
-                                    label = "Workspace right panel",
-                                ) { shownTool ->
-                                    if (shownTool != null) {
-                                        ArDockToolPane(
-                                            dock = activeDock.copy(tool = shownTool),
-                                            sessionId = currentSession?.id.orEmpty(),
-                                            reducedMotion = reducedMotion,
-                                            onIntent = onIntent,
-                                            modifier = Modifier.fillMaxSize(),
-                                        )
-                                    } else {
-                                        Box(Modifier.fillMaxSize()) {
-                                            ArSessionOverviewPane(
-                                                session = currentSession,
-                                                agentJobs = agentJobs,
-                                                expandedRowId = overviewExpandedRow,
-                                                usedTokens = usedTokens,
-                                                maxTokens = maxTokens,
-                                                thresholdPercent = thresholdPercent,
-                                                currentModel = currentModel,
-                                                requestCount = requestCount,
-                                                cacheHitPercent = cacheHitPercent,
-                                                inputTokensSummary = inputTokensSummary,
-                                                cacheHitSummary = cacheHitSummary,
-                                                outputTokensSummary = outputTokensSummary,
-                                                bgTasks = bgTasks,
-                                                documents = sessionDocs,
-                                                todos = todos,
-                                                mcps = mcps,
-                                                skills = skills,
-                                                rawMessages = rawMessages,
-                                                expandedRawSeqs = expandedRawSeqs,
-                                                onToggleRow = { onIntent(ArWorkspaceIntent.ToggleOverviewRow(it)) },
-                                                onChangeThreshold = { onIntent(ArWorkspaceIntent.ChangeThresholdPercent(it)) },
-                                                onOpenCompact = { onIntent(ArWorkspaceIntent.OpenCompactModal) },
-                                                isCompacting = run.isCompacting,
-                                                onToggleMcp = { onIntent(ArWorkspaceIntent.ToggleMcp(it)) },
-                                                onRemoveSkill = { onIntent(ArWorkspaceIntent.RemoveSkill(it)) },
-                                                onSetSkillEnabled = { name, enabled ->
-                                                    onIntent(ArWorkspaceIntent.SetSkillEnabled(name, enabled))
-                                                },
-                                                onInstallSkill = { onIntent(ArWorkspaceIntent.InstallSkill(it)) },
-                                                onRefreshSkills = { onIntent(ArWorkspaceIntent.RefreshSkills) },
-                                                onToggleRaw = { onIntent(ArWorkspaceIntent.ToggleRawMessage(it)) },
-                                                onStopBgTask = { onIntent(ArWorkspaceIntent.StopBgTask(it)) },
-                                                onCancelAgentJob = { onIntent(ArWorkspaceIntent.CancelAgentJob(it)) },
-                                                onOpenAgentJob = { onIntent(ArWorkspaceIntent.OpenSubagentPanel(it)) },
-                                                onConfigureSubagents = { onIntent(ArWorkspaceIntent.OpenSessionAgentDialog) },
-                                                // 概览文档来自时间线 artifact：点选打开只读阅读器（OpenArtifact → READER）
-                                                onSelectDoc = { doc ->
-                                                    docIdToArtifact[doc.docId]?.let { artifact ->
-                                                        onIntent(ArWorkspaceIntent.OpenArtifact(artifact))
-                                                    }
-                                                },
-                                                onCollapse = { onIntent(ArWorkspaceIntent.ToggleRightPane) },
-                                                reducedMotion = reducedMotion,
-                                                modifier = Modifier.width(ArDimens.SessionOverviewWidth),
-                                            )
-                                            ArRightPanelBorder(
-                                                color = panelBorderColor,
-                                                radius = 12.dp,
-                                                modifier = Modifier.fillMaxSize()
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+                            ArDockToolPane(
+                                dock = activeDock.copy(tool = dockedTool),
+                                sessionId = currentSession?.id.orEmpty(),
+                                onIntent = onIntent,
+                                modifier = Modifier.fillMaxSize(),
+                            )
                         }
                     }
-                }
-            }
+                },
+                leftAccordion = {
+                    Box(modifier = Modifier.fillMaxHeight().testTag("ar-pane-content-left")) {
+                        ArLeftSessionRail(
+                            listMode = sessionListMode,
+                            workspaceName = currentWorkspace.name,
+                            currentWorkspaceId = currentWorkspace.id,
+                            workSessions = workSessionSource,
+                            assistantSessions = assistantSessions,
+                            currentSession = currentSession,
+                            onSelectSession = { onIntent(ArWorkspaceIntent.SelectSession(it.id)) },
+                            onCreateWorkSession = { onIntent(ArWorkspaceIntent.CreateSession(newSessionTitle)) },
+                            onCreateSideChat = { onIntent(ArWorkspaceIntent.CreateSession(newSideChatTitle)) },
+                            onRenameSession = { s, title -> onIntent(ArWorkspaceIntent.RenameSession(s.id, title)) },
+                            onDeleteSession = { s -> pendingDeleteSession = s },
+                            archivedSessions = archivedSessions,
+                            onTogglePin = { s -> onIntent(ArWorkspaceIntent.ToggleConversationPinned(s.id)) },
+                            onArchive = { s -> pendingArchiveSession = s },
+                            onRestoreArchived = { s -> onIntent(ArWorkspaceIntent.RestoreArchivedConversation(s.id)) },
+                            onEnsureMainChat = { onIntent(ArWorkspaceIntent.EnsureMainChat) },
+                            onSelectListMode = { onIntent(ArWorkspaceIntent.SwitchSessionListMode(it)) },
+                            onCollapse = {
+                                if (leftOverlayActive) {
+                                    leftOverlay = false
+                                } else {
+                                    onIntent(ArWorkspaceIntent.ToggleLeftPane)
+                                }
+                            },
+                            modifier = Modifier.width(ArDimens.ProjectPaneWidth),
+                            footer = railFooter,
+                        )
+                        ArLeftPanelBorder(
+                            color = panelBorderColor,
+                            radius = 12.dp,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                },
+                rightAccordion = {
+                    Box(modifier = Modifier.fillMaxHeight().testTag("ar-pane-content-right")) {
+                        ArSessionOverviewPane(
+                            session = currentSession,
+                            agentJobs = agentJobs,
+                            expandedRowId = overviewExpandedRow,
+                            usedTokens = usedTokens,
+                            maxTokens = maxTokens,
+                            thresholdPercent = thresholdPercent,
+                            currentModel = currentModel,
+                            requestCount = requestCount,
+                            cacheHitPercent = cacheHitPercent,
+                            inputTokensSummary = inputTokensSummary,
+                            cacheHitSummary = cacheHitSummary,
+                            outputTokensSummary = outputTokensSummary,
+                            bgTasks = bgTasks,
+                            documents = sessionDocs,
+                            todos = todos,
+                            mcps = mcps,
+                            skills = skills,
+                            rawMessages = rawMessages,
+                            expandedRawSeqs = expandedRawSeqs,
+                            onToggleRow = { onIntent(ArWorkspaceIntent.ToggleOverviewRow(it)) },
+                            onChangeThreshold = { onIntent(ArWorkspaceIntent.ChangeThresholdPercent(it)) },
+                            onOpenCompact = { onIntent(ArWorkspaceIntent.OpenCompactModal) },
+                            isCompacting = run.isCompacting,
+                            onToggleMcp = { onIntent(ArWorkspaceIntent.ToggleMcp(it)) },
+                            onRemoveSkill = { onIntent(ArWorkspaceIntent.RemoveSkill(it)) },
+                            onSetSkillEnabled = { name, enabled ->
+                                onIntent(ArWorkspaceIntent.SetSkillEnabled(name, enabled))
+                            },
+                            onInstallSkill = { onIntent(ArWorkspaceIntent.InstallSkill(it)) },
+                            onRefreshSkills = { onIntent(ArWorkspaceIntent.RefreshSkills) },
+                            onAddMcp = { onIntent(ArWorkspaceIntent.AddMcp(it)) },
+                            onRefreshMcps = { onIntent(ArWorkspaceIntent.RefreshMcps) },
+                            onOpenMcpEdit = { onIntent(ArWorkspaceIntent.OpenMcpEdit(it)) },
+                            onSubmitMcpEdit = { name, json ->
+                                onIntent(ArWorkspaceIntent.UpdateMcp(name, json))
+                            },
+                            onDeleteMcp = { onIntent(ArWorkspaceIntent.DeleteMcp(it)) },
+                            onVerifyMcp = { onIntent(ArWorkspaceIntent.VerifyMcp(it)) },
+                            mcpEditDraft = mcpEditDraft,
+                            onCloseMcpEdit = { onIntent(ArWorkspaceIntent.CloseMcpEdit) },
+                            onToggleRaw = { onIntent(ArWorkspaceIntent.ToggleRawMessage(it)) },
+                            onStopBgTask = { onIntent(ArWorkspaceIntent.StopBgTask(it)) },
+                            onCancelAgentJob = { onIntent(ArWorkspaceIntent.CancelAgentJob(it)) },
+                            onOpenAgentJob = { onIntent(ArWorkspaceIntent.OpenSubagentPanel(it)) },
+                            onConfigureSubagents = { onIntent(ArWorkspaceIntent.OpenSessionAgentDialog) },
+                            workspace = currentWorkspace,
+                            requirements = requirements,
+                            projectPlans = projectPlans,
+                            onOpenBoard = { onIntent(ArWorkspaceIntent.OpenBoard) },
+                            onOpenPlanDetail = { plan ->
+                                onIntent(ArWorkspaceIntent.OpenPlanDetail(currentWorkspace.id, plan.id))
+                            },
+                            onOpenPlanReport = onOpenPlanReport,
+                            // 概览文档来自时间线 artifact：点选打开只读阅读器（OpenArtifact → READER）
+                            onSelectDoc = { doc ->
+                                docIdToArtifact[doc.docId]?.let { artifact ->
+                                    onIntent(ArWorkspaceIntent.OpenArtifact(artifact))
+                                }
+                            },
+                            onCollapse = {
+                                if (rightOverlayActive) {
+                                    rightOverlay = false
+                                } else {
+                                    onIntent(ArWorkspaceIntent.ToggleRightPane)
+                                }
+                            },
+                            modifier = Modifier.width(ArDimens.SessionOverviewWidth),
+                        )
+                        ArRightPanelBorder(
+                            color = panelBorderColor,
+                            radius = 12.dp,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                },
+                content = {
+                    ArWorkspaceDock(
+                        dock = activeDock,
+                        onIntent = onIntent,
+                        modifier = Modifier.fillMaxSize(),
+                        system = system,
+                        conversation = conversation,
+                    )
+                },
+                scrim = {
+                    ArAccordionScrim(
+                        onDismiss = {
+                            leftOverlay = false
+                            rightOverlay = false
+                        },
+                    )
+                },
+            )
         }
 
         ArResizableDrawer(
@@ -711,7 +730,6 @@ fun ArWorkspaceScreen(
             onWidthChange = { requestedToolWidth = it.value },
             dragging = resizingTool,
             onDraggingChange = { resizingTool = it },
-            reducedMotion = reducedMotion,
             scrim = true,
             // ArDockToolPane 自带 ArSurface 背景与 SpacingMd 内边距，容器不再叠加旧抽屉内边距
             contentPadding = 0.dp,
@@ -722,7 +740,6 @@ fun ArWorkspaceScreen(
                 ArDockToolPane(
                     dock = activeDock.copy(tool = dockTool),
                     sessionId = currentSession?.id.orEmpty(),
-                    reducedMotion = reducedMotion,
                     onIntent = onIntent,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -739,7 +756,6 @@ fun ArWorkspaceScreen(
             onWidthChange = { requestedLeftFilesWidth = it.value },
             dragging = resizingLeftFiles,
             onDraggingChange = { resizingLeftFiles = it },
-            reducedMotion = reducedMotion,
             scrim = true,
             // ArDockFileSidebar 自带 ArSurface 背景与 SpacingMd 内边距，容器不再叠加默认内边距
             contentPadding = 0.dp,
@@ -761,51 +777,32 @@ fun ArWorkspaceScreen(
             }
         }
 
-        // 左侧折叠/展开联动标签按钮（仅工作模式展示；收起时贴在左边沿像标签，展开时平滑位移至面板右上角并旋转）
-        if (!isAssistant && !showFilesSidebar && !showToolOverlay && !showExplorerOverlay) {
-            val leftProgress = if (ArDimens.ProjectPaneWidth > 0.dp) {
-                (animatedLeftWidth / ArDimens.ProjectPaneWidth).coerceIn(0f, 1f)
-            } else 0f
-
-            val leftBtnX = lerp(0.dp, ArDimens.ProjectPaneWidth - 14.dp - 24.dp, leftProgress)
-            val leftBtnWidth = lerp(20.dp, 24.dp, leftProgress)
-            val leftBtnHeight = lerp(32.dp, 24.dp, leftProgress)
-            val leftCornerStart = (leftProgress * 6).dp
-            val leftBgColor = if (leftProgress < 0.2f) colors.bgSurfaceStrong else Color.Transparent
-            val leftBorderColor = if (leftProgress < 0.2f) panelBorderColor else Color.Transparent
-
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .offset { IntOffset(x = leftBtnX.roundToPx(), y = 14.dp.roundToPx()) }
-                    .size(width = leftBtnWidth, height = leftBtnHeight)
-                    .clip(RoundedCornerShape(topStart = leftCornerStart, bottomStart = leftCornerStart, topEnd = 6.dp, bottomEnd = 6.dp))
-                    .background(leftBgColor)
-                    .border(1.dp, leftBorderColor, RoundedCornerShape(topStart = leftCornerStart, bottomStart = leftCornerStart, topEnd = 6.dp, bottomEnd = 6.dp))
-                    .clickable { onIntent(ArWorkspaceIntent.ToggleLeftPane) },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = FeatherIcons.ChevronRight,
-                    contentDescription = stringResource(
-                        if (leftProgress > 0.5f) Res.string.ar_workspace_collapse_left else Res.string.ar_workspace_expand_left
-                    ),
-                    tint = if (leftProgress > 0.5f) colors.textSecondary else colors.accentStrong,
-                    modifier = Modifier
-                        .size(13.dp)
-                        .graphicsLayer {
-                            rotationZ = leftProgress * 180f
-                        }
-                )
-            }
+        // 左栏收起时贴在窗口左边沿的展开标签（与首页共用；展开态折叠按钮在左栏头部）
+        if (!workGeometry.leftAccordionVisible && !showFilesSidebar && !showExplorerOverlay) {
+            ArLeftPaneExpandTab(
+                onClick = {
+                    if (leftAutoAllowed) {
+                        onIntent(ArWorkspaceIntent.ToggleLeftPane)
+                    } else {
+                        leftOverlay = true
+                        rightOverlay = false
+                    }
+                },
+                modifier = Modifier.align(Alignment.TopStart).offset(y = 14.dp),
+            )
         }
 
         // 右侧折叠/展开联动标签按钮（工作模式的概览面板与助理模式的三 Tab 面板共用；
         // 收起时贴在右边沿像标签，展开时平滑位移至面板左上角（标题左侧）并旋转）
-        if (dockTool == null && !showExplorerOverlay) {
-            val rightProgress = if (ArDimens.SessionOverviewWidth > 0.dp) {
-                (animatedRightWidth / ArDimens.SessionOverviewWidth).coerceIn(0f, 1f)
-            } else 0f
+        if (!showExplorerOverlay && dockTool == null) {
+            val rightProgress by animateFloatAsState(
+                targetValue = if (workGeometry.rightAccordionVisible) 1f else 0f,
+                animationSpec = spring(
+                    stiffness = Spring.StiffnessMediumLow,
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                ),
+                label = "ar-right-accordion-handle-progress",
+            )
 
             val rightBtnWidth = lerp(20.dp, 24.dp, rightProgress)
             val rightBtnHeight = lerp(32.dp, 24.dp, rightProgress)
@@ -824,7 +821,17 @@ fun ArWorkspaceScreen(
                     .clip(RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = rightCornerEnd, bottomEnd = rightCornerEnd))
                     .background(rightBgColor)
                     .border(1.dp, rightBorderColor, RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = rightCornerEnd, bottomEnd = rightCornerEnd))
-                    .clickable { onIntent(ArWorkspaceIntent.ToggleRightPane) },
+                    .testTag("ar-right-accordion-handle")
+                    .clickable {
+                        when {
+                            rightOverlayActive -> rightOverlay = false
+                            rightAutoAllowed -> onIntent(ArWorkspaceIntent.ToggleRightPane)
+                            else -> {
+                                rightOverlay = true
+                                leftOverlay = false
+                            }
+                        }
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -847,10 +854,9 @@ fun ArWorkspaceScreen(
             panel = subagentPanel,
             onClose = { onIntent(ArWorkspaceIntent.CloseSubagentPanel) },
             onStop = { agentId -> onStopSubagent(agentId) },
-            reducedMotion = reducedMotion,
         )
 
-        // 会话子代理设置弹窗（概览子 Agent 行齿轮入口；语义对齐旧 UI SessionAgentSettingsDialog）
+        // 会话子代理设置弹窗（概览子 Agent 行齿轮入口）
         ArSessionAgentSettingsDialog(
             state = sessionAgentDialog,
             providers = settingsProviders,
@@ -866,82 +872,19 @@ fun ArWorkspaceScreen(
             onRestoreRoleDefault = { role -> onIntent(ArWorkspaceIntent.RestoreSessionAgentRoleDefault(role)) },
             onClose = { onIntent(ArWorkspaceIntent.CloseSessionAgentDialog) },
         )
-    }
-}
 
-/**
- * 侧栏内容槽：占位宽 = [slotWidth]（可随收起/展开动画收缩，让出中间对话区），
- * 内容始终按 [contentWidth] 满宽测量并贴住保留边滑动——START（左栏）贴槽右缘向左滑出、
- * END（右栏）贴槽左缘向右滑出，溢出部分由调用方 modifier 上的 clip/clipToBounds 裁切。
- * 这样收起动画里内容不会被反复重排（文本折行、卡片挤压），只做平移。
- */
-@Composable
-private fun ArPaneSlideSlot(
-    slotWidth: Dp,
-    contentWidth: Dp,
-    side: ArDrawerSide,
-    modifier: Modifier = Modifier,
-    content: @Composable () -> Unit,
-) {
-    Layout(modifier = modifier, content = content) { measurables, constraints ->
-        val requestedSlotPx = slotWidth.roundToPx()
-        val slotPx = if (constraints.hasBoundedWidth) {
-            requestedSlotPx.coerceIn(constraints.minWidth, constraints.maxWidth)
-        } else {
-            maxOf(requestedSlotPx, constraints.minWidth)
-        }
-        val contentPx = contentWidth.roundToPx().coerceAtLeast(0)
-        val placeable = measurables.first().measure(
-            Constraints(
-                minWidth = contentPx,
-                maxWidth = contentPx,
-                minHeight = constraints.minHeight,
-                maxHeight = constraints.maxHeight,
-            )
+        // 会话删除二次确认：确认才发 DeleteSession（左栏槽仅 360dp，弹窗必须挂全屏宿主）
+        ArSessionDeleteConfirmModal(
+            session = pendingDeleteSession,
+            onConfirm = { onIntent(ArWorkspaceIntent.DeleteSession(it.id)) },
+            onClose = { pendingDeleteSession = null },
         )
-        layout(slotPx, placeable.height) {
-            placeable.placeRelative(
-                x = if (side == ArDrawerSide.START) slotPx - contentPx else 0,
-                y = 0,
-            )
-        }
-    }
-}
-
-@Composable
-private fun ArAssistantCenteredLayout(
-    drawerWidth: Dp,
-    rightPanelWidth: Dp = 0.dp,
-    maxContentWidth: Dp,
-    modifier: Modifier = Modifier,
-    drawer: @Composable () -> Unit,
-    rightPanel: @Composable () -> Unit = {},
-    content: @Composable () -> Unit,
-) {
-    Layout(
-        modifier = modifier,
-        content = {
-            Box { drawer() }
-            Box { rightPanel() }
-            Box { content() }
-        },
-    ) { measurables, constraints ->
-        val width = constraints.maxWidth
-        val height = constraints.maxHeight
-        val drawerPx = drawerWidth.roundToPx().coerceIn(0, width)
-        val panelPx = rightPanelWidth.roundToPx().coerceIn(0, width - drawerPx)
-        val drawerPlaceable = measurables[0].measure(Constraints.fixed(drawerPx, height))
-        val panelPlaceable = measurables[1].measure(Constraints.fixed(panelPx, height))
-        val availableWidth = (width - drawerPx - panelPx).coerceAtLeast(0)
-        val targetContentWidth = minOf(maxContentWidth.roundToPx(), availableWidth)
-        val contentPlaceable = measurables[2].measure(Constraints.fixed(targetContentWidth, height))
-        // 在抽屉与右侧面板之间的剩余空间内真居中
-        val contentX = drawerPx + ((availableWidth - contentPlaceable.width) / 2).coerceAtLeast(0)
-        layout(width, height) {
-            contentPlaceable.placeRelative(contentX, 0)
-            drawerPlaceable.placeRelative(0, 0)
-            panelPlaceable.placeRelative(width - panelPx, 0)
-        }
+        // 会话归档二次确认（恢复不确认直接执行，见左栏 onRestoreArchived 接线）
+        ArSessionArchiveConfirmModal(
+            session = pendingArchiveSession,
+            onConfirm = { onIntent(ArWorkspaceIntent.ArchiveConversation(it.id)) },
+            onClose = { pendingArchiveSession = null },
+        )
     }
 }
 

@@ -16,7 +16,6 @@ internal suspend fun ArSettingsRepository.executeSettingsCommand(command: ArSett
     else -> when (command) {
         is ArSettingsCommand.SetTheme -> setTheme(command.theme)
         is ArSettingsCommand.SetLanguage -> setLanguage(command.language)
-        is ArSettingsCommand.SetReducedMotion -> setReducedMotion(command.enabled)
         is ArSettingsCommand.ConfigureProvider -> configureProvider(command.providerId, command.input)
         is ArSettingsCommand.DeleteProvider -> deleteProvider(command.providerId)
         is ArSettingsCommand.SetProviderRetry -> setProviderRetrySetting(

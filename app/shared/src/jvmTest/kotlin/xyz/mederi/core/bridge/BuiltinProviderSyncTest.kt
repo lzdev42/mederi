@@ -21,7 +21,7 @@ class BuiltinProviderSyncTest {
     fun startupUpdatesStoredProtocolAndUsesPresetReasoning() = runBlocking {
         val scratch = Path.of("../../temp").createDirectories()
         val configDir = createTempDirectory(scratch, "builtin-provider-sync-").toFile()
-        val core = MederiAiCore(configDir.absolutePath)
+        val core = MederiAiCore(configDir.absolutePath, disableStartupNetwork = true)
         val setup = Mederi.create { this.configDir = configDir.absolutePath }
         try {
             val preset = BuiltinProviders.allEntries().single { it.name == "Hetzner" }

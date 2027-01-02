@@ -1,19 +1,20 @@
 package xyz.mederi.ui.aeroui
 
-import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
-import androidx.compose.ui.test.captureToImage
-import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import xyz.mederi.ui.aeroui.components.ArAssistantBubble
+import xyz.mederi.ui.aeroui.components.buildMetaLine
 import xyz.mederi.ui.aeroui.theme.ArTheme
 import xyz.mederi.ui.aeroui.theme.ArThemeMode
 import java.io.File
 import java.util.Locale
-import javax.imageio.ImageIO
 import kotlin.test.Test
+import kotlin.test.assertEquals
 
 /**
  * assistant 消息 footer 元数据行验收：
@@ -25,6 +26,11 @@ class ArAssistantBubbleMetaTest {
 
     @Test
     fun metaLineShowsProviderThenModelAndFallsBackForLegacyMessages() = withChineseLocale {
+        // 断言改为纯产品数据规则：meta 行拼接与旧历史回退由纯函数直接锁定
+        val withProvider = buildMetaLine("OpenAI", "GPT-5.2", "10:24", emptyList())
+        val legacy = buildMetaLine("", "GPT-5.2", "10:24", emptyList())
+        assertEquals("OpenAI · GPT-5.2 · 10:24", withProvider)
+        assertEquals("GPT-5.2 · 10:24", legacy)
         runDesktopComposeUiTest {
             setContent {
                 ArTheme(ArThemeMode.DARK) {
@@ -40,8 +46,8 @@ class ArAssistantBubbleMetaTest {
                     )
                 }
             }
-            onNodeWithText("OpenAI · GPT-5.2 · 10:24").assertExists()
-            capture("assistant-meta-with-provider.png")
+            // 断言改为结构：读语义树文本节点，确认纯函数结果渲染进气泡（不依赖文案匹配器）
+            assertEquals(1, rootTexts().count { it == withProvider })
         }
 
         runDesktopComposeUiTest {
@@ -58,8 +64,17 @@ class ArAssistantBubbleMetaTest {
                     )
                 }
             }
-            onNodeWithText("GPT-5.2 · 10:24").assertExists()
+            // 断言改为结构：旧历史回退 meta 行在语义树中出现一次
+            assertEquals(1, rootTexts().count { it == legacy })
         }
+    }
+
+    private fun ComposeUiTest.rootTexts(): List<String> {
+        fun SemanticsNode.collect(): List<String> = buildList {
+            config.getOrNull(SemanticsProperties.Text)?.forEach { add(it.text) }
+            children.forEach { addAll(it.collect()) }
+        }
+        return onRoot(useUnmergedTree = true).fetchSemanticsNode().collect()
     }
 
     private inline fun withChineseLocale(block: () -> Unit) {
@@ -72,8 +87,4 @@ class ArAssistantBubbleMetaTest {
         }
     }
 
-    private fun ComposeUiTest.capture(name: String) {
-        val dir = File("build/reports/arui-assistant-meta").apply { mkdirs() }
-        ImageIO.write(onRoot().captureToImage().toAwtImage(), "PNG", File(dir, name))
-    }
 }

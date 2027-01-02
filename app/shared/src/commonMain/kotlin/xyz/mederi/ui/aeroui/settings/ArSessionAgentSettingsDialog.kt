@@ -73,13 +73,13 @@ import xyz.mederi.ui.aeroui.components.ArButtonVariant
 import xyz.mederi.ui.aeroui.components.ArIconButton
 import xyz.mederi.ui.aeroui.mvi.ArSessionAgentDialogState
 import xyz.mederi.ui.aeroui.mvi.UiMessage
+import xyz.mederi.ui.aeroui.theme.ArControlSize
 import xyz.mederi.ui.aeroui.theme.ArDimens
 import xyz.mederi.ui.aeroui.theme.LocalArColors
-import xyz.mederi.ui.components.formatReasoningLevelLabel
+import xyz.mederi.ui.common.formatReasoningLevelLabel
 
 /**
- * 会话子代理设置弹窗（概览「子 Agent」行齿轮入口）——语义对齐旧 UI
- * [SessionAgentSettingsDialog] + [AgentSettingsContent]（会话版）：
+ * 会话子代理设置弹窗（概览「子 Agent」行齿轮入口，会话版）：
  *
  * - 仅 EXECUTOR / RESEARCHER 两角色（core 会话级白名单）；
  * - 配置快照只由回读填充：加载失败不造默认值，global 置 null 不允许沿用旧值继续覆盖；
@@ -133,8 +133,7 @@ internal fun ArSessionAgentSettingsDialog(
                         icon = FeatherIcons.X,
                         onClick = onClose,
                         contentDescription = stringResource(Res.string.ar_common_cancel),
-                        size = 20.dp
-                    )
+                        size = ArControlSize.S)
                 }
                 Spacer(Modifier.height(12.dp))
                 Text(

@@ -1,13 +1,12 @@
 package xyz.mederi.ui.aeroui
 
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsOff
-import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -23,7 +22,6 @@ import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
-import javax.imageio.ImageIO
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.builtins.MapSerializer
@@ -39,6 +37,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 /**
+ * 截图导入已清理，仅保留技能管理交互与真 Core 落库断言。
  * ArUI 技能管理面观测：UI 交互回调经真 [ArCoreRepository] 落到真 Core。
  *
  * 观测写入 `app/shared/build/ar-skill-management-observations.json`（UTF-8、键值全字符串），
@@ -100,7 +99,7 @@ class ArSkillManagementVerificationTest {
             System.setProperty("user.home", File(root, "home").apply { mkdirs() }.absolutePath)
             val core = MederiAiCore(
                 configDir = File(root, "config").path,
-                officialSkillSources = emptyList(),
+                disableStartupNetwork = true,
             )
             try {
                 core.initialize().getOrThrow()
@@ -163,7 +162,7 @@ class ArSkillManagementVerificationTest {
 
             val core = MederiAiCore(
                 configDir = File(root, "config").path,
-                officialSkillSources = emptyList(),
+                disableStartupNetwork = true,
             )
             try {
                 core.initialize().getOrThrow()
@@ -228,7 +227,13 @@ private fun overviewPane(
     onSetSkillEnabled: (String, Boolean) -> Unit = { _, _ -> },
     onInstallSkill: (String) -> Unit = {},
     onRefreshSkills: () -> Unit = {},
-    modifier: Modifier = Modifier.size(width = 480.dp, height = 1200.dp),
+    // 概览面板顶部新增项目头 + TASKS + 项目计划区，把技能行推出了测试窗口可视高度；
+    // LazyColumn 虚拟化下未组合的行连语义节点都不存在（performScrollTo 找不到目标）。
+    // size() 会被测试窗口的父约束截断，必须 requiredSize 强制加高让全部行进入组合；
+    // 但 requiredSize 超过窗口（768dp）的部分会溢出到窗口外，弹窗锚点也跟着出窗导致
+    // 鼠标点击越界，所以只用略高于窗口的高度（760dp）：既让技能行保持在组合内、
+    // 又让弹窗锚点落在窗口内可点击。
+    modifier: Modifier = Modifier.requiredSize(width = 480.dp, height = 760.dp),
 ) {
     ArSessionOverviewPane(
         session = null,

@@ -1,7 +1,11 @@
 package xyz.mederi
 
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.withContext
+import java.time.Instant
+import kotlin.time.Duration.Companion.minutes
 import xyz.mederi.api.McpMarketApi
 import xyz.mederi.api.McpServerApi
 import xyz.mederi.api.ModelApi
@@ -36,6 +40,7 @@ import xyz.mederi.config.MederiConfig
 import xyz.mederi.config.MederiIdentity
 import xyz.mederi.config.MederiPaths
 import xyz.mederi.domain.model.ModelRequestRecord
+import xyz.mederi.mcp.McpHealthMonitor
 import xyz.mederi.mcp.market.McpMarketManagerImpl
 import xyz.mederi.mcp.market.infrastructure.OfficialRegistrySource
 import xyz.mederi.mcp.engine.McpConnector
@@ -46,8 +51,7 @@ import xyz.mederi.provider.ProviderManager
 import xyz.mederi.provider.ProviderManagerImpl
 import xyz.mederi.session.SessionManager
 import xyz.mederi.session.SessionManagerImpl
-import xyz.mederi.skills.CdnSkillFileSync
-import xyz.mederi.skills.OfficialSkillSync
+import xyz.mederi.skills.BuiltinSkillSync
 import xyz.mederi.skills.SkillsRoot
 import xyz.mederi.skills.SkillManager
 import xyz.mederi.skills.SkillManagerImpl
@@ -161,10 +165,8 @@ class Mederi private constructor(
     val documentFileStore: DocumentFileStore? = null,
     /** 项目文档中心存储（docs/ 目录即真理源）；纯内存模式（无 paths）为 null。 */
     val projectDocStore: ProjectDocStore? = null,
-    /** 官方 skill 自动安装/更新引擎；纯内存模式（无 paths）为 null。 */
-    val officialSkills: OfficialSkillSync? = null,
-    /** CDN 逐文件条件 GET 同步引擎；纯内存模式（无 paths）为 null。 */
-    val cdnSkills: CdnSkillFileSync? = null
+    /** 内置技能同步引擎（清单+整包单通道）；纯内存模式（无 paths）为 null。 */
+    val builtinSkills: BuiltinSkillSync? = null
 ) {
     /**
      * 设置软件工作目录（真持久化：settings [ProjectManager.WORKING_DIRECTORY_KEY]）。
@@ -202,37 +204,18 @@ class Mederi private constructor(
     /** 只读当前工作目录：settings 键是唯一真理源，未设置返回 null。 */
     suspend fun getWorkingDirectory(): String? = settingsStore.get(ProjectManager.WORKING_DIRECTORY_KEY)
 
-    /**
-     * 同步官方 skill（安装/更新）。同步失败逐来源隔离并记日志，异常不外抛——启动链调用不会崩。
-     * 纯内存模式 [officialSkills] 为 null，此处是 no-op。
-     */
-    suspend fun syncOfficialSkills() {
-        val sync = officialSkills ?: return
+    /** 同步内置技能（清单比对 + 整包替换）。失败记日志不外抛，启动链不会崩。 */
+    suspend fun syncBuiltinSkills() {
+        val sync = builtinSkills ?: return
         try {
-            sync.sync().forEach { result ->
-                xyz.mederi.debug.DebugLog.info(
-                    "OfficialSkills",
-                    "${result.repo}: ${result.outcome} skills=${result.skills.joinToString(",")}" +
-                        (result.detail?.let { "; $it" } ?: ""),
-                )
-            }
+            val result = sync.sync()
+            xyz.mederi.debug.DebugLog.info(
+                "BuiltinSkills",
+                "${result.outcome} skills=${result.skills.joinToString(",")}" +
+                    (result.detail?.let { "; $it" } ?: ""),
+            )
         } catch (e: Exception) {
-            xyz.mederi.debug.DebugLog.error("AiCore", "官方 skill 同步失败: ${e.message}", e)
-        }
-    }
-
-    /** CDN 逐文件同步：失败逐技能隔离并记日志，异常不外抛。 */
-    suspend fun syncCdnSkills() {
-        val sync = cdnSkills ?: return
-        try {
-            sync.sync().forEach { result ->
-                xyz.mederi.debug.DebugLog.info(
-                    "CdnSkills",
-                    "${result.skill}: ${result.outcome}" + (result.detail?.let { "; $it" } ?: ""),
-                )
-            }
-        } catch (e: Exception) {
-            xyz.mederi.debug.DebugLog.error("AiCore", "CDN skill 同步失败: ${e.message}", e)
+            xyz.mederi.debug.DebugLog.error("AiCore", "内置技能同步失败: ${e.message}", e)
         }
     }
 
@@ -462,15 +445,16 @@ class Mederi private constructor(
             val skillsRoot = paths?.let {
                 SkillsRoot(settingsStore, java.io.File(workingRoot, MederiPaths.SKILLS_DIR_NAME).absolutePath)
             }
-            val officialSkills = skillsRoot?.let {
-                OfficialSkillSync(
-                    skillsRoot = it,
-                    sources = config.officialSkillSources,
-                    refResolver = config.officialSkillRefResolver,
-                    downloader = config.officialSkillArchiveDownloader,
-                )
+            val builtinSkills = skillsRoot?.let {
+                config.builtinSkillSource?.let { source ->
+                    BuiltinSkillSync(
+                        skillsRoot = it,
+                        source = source,
+                        fetcher = config.skillManifestFetcher,
+                        downloader = config.skillArchiveDownloader,
+                    )
+                }
             }
-            val cdnSkills = skillsRoot?.let { CdnSkillFileSync(skillsRoot = it, fetcher = config.cdnSkillFetcher) }
             // 诊断落盘目录由装配层单点注入；纯内存模式清空注入，不写家目录。
             xyz.mederi.debug.DebugLog.logDirectory = paths?.debugDir
 
@@ -536,7 +520,6 @@ class Mederi private constructor(
                 projectStore, sessionStore, historyStore, diffStore, modelRequestStore,
                 settingsStore = settingsStore, shadowRepoService = shadowRepoService,
             )
-            val mcpServerManager = McpServerManagerImpl(mcpServerStore, mcpConnector)
             val mcpMarketManager = McpMarketManagerImpl(OfficialRegistrySource())
             // skills 需在 sessionManager 构造前就绪（注入系统提示词：所有工作角色一律挂目录清单）
             val skillManager = SkillManagerImpl(
@@ -552,6 +535,26 @@ class Mederi private constructor(
                 extraBufferCapacity = 256,
                 onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST,
             )
+            // MCP 域变更：manager 变更与定时体检结果变化共用同一发射器，UI 收到即重拉列表。
+            val mcpEventEmitter: suspend (String, String) -> Unit = { serverName, change ->
+                sessionEvents.tryEmit(
+                    xyz.mederi.domain.model.MederiEvent(
+                        type = xyz.mederi.domain.model.EventType.MCP_CHANGED,
+                        sessionId = "",
+                        payload = mapOf("serverName" to serverName, "change" to change),
+                        timestamp = Instant.now().toString(),
+                    )
+                )
+            }
+            val mcpServerManager = McpServerManagerImpl(mcpServerStore, mcpConnector, onEvent = mcpEventEmitter)
+            // MCP 定时体检（默认 10 分钟周期）：scope 与 SandboxManager 事件发布器一致。
+            val mcpHealthMonitor = McpHealthMonitor(
+                manager = mcpServerManager,
+                onEvent = mcpEventEmitter,
+                period = 10.minutes,
+                scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+            )
+            mcpHealthMonitor.start()
             // 需求看板：data.db 项目级存储 + Manager（修订记录强制门禁），事件走同一 session 总线。
             // 纯内存模式（无 configDir，dataDbm 为 null）时为 null。
             val kanban = dataDbm?.let { xyz.mederi.store.SqliteRequirementStore(it) }
@@ -607,6 +610,13 @@ class Mederi private constructor(
                 // 需求看板：纯内存模式（无 configDir）时 kanban 为 null，kanban_tool 不注册。
                 requirementManager = kanban,
                 mcpConnector = mcpConnector,
+                // 连接失败先停用该服务（全局生效），再触发一次全量体检并重置倒计时。
+                mcpOnConnectionFailure = { name ->
+                    mcpServerManager.markUnavailable(name)
+                    mcpHealthMonitor.resetAndRunNow()
+                },
+                // 新会话成功落库触发一次全量体检并重置倒计时。
+                onSessionCreated = { mcpHealthMonitor.resetAndRunNow() },
                 skills = skillManager,
                 subagentConfigManager = subagentConfigManager,
                 compactionThresholdPercent = config.compactionThresholdPercent,  // 新增
@@ -664,8 +674,7 @@ class Mederi private constructor(
                 documentStore = documentStore,
                 documentFileStore = documentFileStore,
                 projectDocStore = projectDocStore,
-                officialSkills = officialSkills,
-                cdnSkills = cdnSkills
+                builtinSkills = builtinSkills
             )
         }
 

@@ -70,4 +70,37 @@ class SystemPromptsSkillsTest {
         val withCatalog = SystemPrompts.withSkillsAndActive(base, listOf(skill), active, includeCatalog = true)
         assertTrue(withCatalog.contains("# Available Skills"), "默认目录清单仍可注入")
     }
+
+    @Test
+    fun activeSection_includesUnloadGuidance_forMainAgentOnly() {
+        val base = "BASE PROMPT"
+        val skill = SkillInfo(name = "csv", description = "Analyze CSV", location = "/skills/csv/SKILL.md")
+        val active = listOf("csv" to "Workflow body")
+
+        // 主代理：已激活段必须带卸载纪律（何时卸、装卸重建缓存所以别为暂停装卸）
+        val main = SystemPrompts.withSkillsAndActive(base, listOf(skill), active)
+        assertTrue(main.contains("unload_skill"), "主代理已激活段必须引导 unload_skill")
+        assertTrue(
+            main.contains("fully done") && main.contains("prompt cache"),
+            "卸载纪律必须写明触发条件（工作彻底完成）与代价（装卸各重建缓存），实际: $main",
+        )
+
+        // 子代理：一 turn 即死、装了用到死，不挂卸载纪律
+        val sub = SystemPrompts.withSkillsAndActive(base, listOf(skill), active, isSubagent = true)
+        assertFalse(sub.contains("unload_skill"), "子代理不得挂卸载纪律")
+        assertTrue(sub.contains("## csv\n\nWorkflow body"), "子代理已激活正文保留")
+    }
+
+    @Test
+    fun subagentCatalog_mentionsLoadSkillPersistence() {
+        val skill = SkillInfo(name = "csv", description = "Analyze CSV", location = "/skills/csv/SKILL.md")
+        val executorPrompt = SystemPrompts.forSubagent(xyz.mederi.domain.model.SubagentRole.EXECUTOR)
+        val withCatalog = SystemPrompts.withSkillsForRole(
+            executorPrompt, listOf(skill), emptyList(), isAssistantMain = false, isSubagent = true,
+        )
+        assertTrue(
+            withCatalog.contains("load_skill") && withCatalog.contains("stays for your whole run"),
+            "执行器骨架必须引导：任务匹配 skill 就 load，全程有效无需卸载",
+        )
+    }
 }

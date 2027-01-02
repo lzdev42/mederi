@@ -312,6 +312,7 @@ internal fun ArBoardCard(
                             text = stringResource(Res.string.ar_board_review_approved),
                             color = colors.accentTint,
                             textColor = colors.dotDone,
+                            modifier = Modifier.testTag("ar-board-review-status-badge"),
                         )
                         requirement.status == ArRequirementStatus.DONE &&
                             requirement.review == null -> ArBadge(
@@ -353,7 +354,7 @@ internal fun ArBoardCard(
                 fontWeight = FontWeight.Medium,
                 color = colors.textPrimary,
                 lineHeight = 16.sp,
-                maxLines = 2,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis
             )
             if (requirement.summary.isNotBlank()) {
@@ -363,7 +364,7 @@ internal fun ArBoardCard(
                     fontSize = 10.sp,
                     color = colors.textSecondary,
                     lineHeight = 14.sp,
-                    maxLines = 2,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
             }

@@ -143,8 +143,8 @@ class ArOptimisticSendWithdrawalTest {
                 until { vm.uiState.value.workspaces.any { it.id == projectId } }
                 vm.processIntent(ArWorkspaceIntent.SelectWorkspace(projectId))
                 until { vm.uiState.value.currentWorkspace.id == projectId }
-                vm.processIntent(ArWorkspaceIntent.SwitchAppMode(ArAppMode.AGENT))
-                until { vm.uiState.value.appMode == ArAppMode.AGENT }
+                vm.processIntent(ArWorkspaceIntent.SwitchSessionListMode(ArAppMode.AGENT))
+                until { vm.uiState.value.sessionListMode == ArAppMode.AGENT }
 
                 vm.processIntent(ArWorkspaceIntent.SubmitHomePrompt("第一条消息"))
                 until { vm.uiState.value.localSendFeedbacks.isNotEmpty() }

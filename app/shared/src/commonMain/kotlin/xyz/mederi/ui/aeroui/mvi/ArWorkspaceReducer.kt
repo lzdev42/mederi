@@ -3,10 +3,10 @@ package xyz.mederi.ui.aeroui.mvi
 import okio.ByteString.Companion.toByteString
 import xyz.mederi.core.contract.models.ImageAttachment
 import xyz.mederi.core.contract.models.PastedTextAttachment
+import xyz.mederi.core.contract.models.RecoveryStrategy
 import xyz.mederi.core.contract.models.UpdateSubagentGlobalSettingsInput
 import xyz.mederi.currentTimeMillis
 import xyz.mederi.ui.aeroui.ArAppMode
-import xyz.mederi.ui.aeroui.ArSessionType
 import xyz.mederi.ui.aeroui.ArTimelineItem
 import xyz.mederi.ui.aeroui.interaction.ArInteractionKey
 import xyz.mederi.ui.aeroui.interaction.ArRollbackDraft
@@ -24,8 +24,6 @@ import xyz.mederi.ui.aeroui.tools.ArDockUiState
  */
 object ArWorkspaceReducer {
 
-    // 右面板与左侧项目栏真实显隐（isLeftPaneVisible）IDE 式单向互斥：右开收左、左开不收右、关右不自动开左；
-    // dock.explorerOpen 仍联动窄屏文件抽屉与宽屏文件边栏。
     /**
      * 纯状态转换入口。
      *
@@ -107,24 +105,24 @@ object ArWorkspaceReducer {
                     state.updateDock { copy(snapshot = intent.snapshot) }
             }
             ArWorkspaceIntent.ToggleDockExplorer -> state.updateDock { copy(explorerOpen = !explorerOpen) }
-            ArWorkspaceIntent.ToggleDockBrowser -> state.updateDockAndCollapseLeft {
+            ArWorkspaceIntent.ToggleDockBrowser -> state.updateDock {
                 val nextTool = if (tool == ArDockTool.BROWSER) null else ArDockTool.BROWSER
                 copy(tool = nextTool, explorerOpen = if (nextTool == null) explorerOpen else false)
             }
             is ArWorkspaceIntent.BrowserOpenReceived -> {
                 // 仅当前会话的打开请求切 BROWSER 面板；后台会话不抢当前面板
                 if (intent.sessionId == state.currentSession?.id) {
-                    state.updateDockAndCollapseLeft { copy(tool = ArDockTool.BROWSER, explorerOpen = false) }
+                    state.updateDock { copy(tool = ArDockTool.BROWSER, explorerOpen = false) }
                 } else state
             }
             ArWorkspaceIntent.CloseDockTool -> state.updateDock { copy(tool = null) }
-            ArWorkspaceIntent.ToggleDockTerminal -> state.updateDockAndCollapseLeft {
+            ArWorkspaceIntent.ToggleDockTerminal -> state.updateDock {
                 copy(terminalOpen = !terminalOpen, explorerOpen = if (terminalOpen) explorerOpen else false)
             }
-            is ArWorkspaceIntent.SelectDockFile -> state.updateDockAndCollapseLeft {
+            is ArWorkspaceIntent.SelectDockFile -> state.updateDock {
                 copy(tool = ArDockTool.FILES, selectedPath = intent.path, explorerOpen = false)
             }
-            is ArWorkspaceIntent.ShowDockChanges -> state.updateDockAndCollapseLeft {
+            is ArWorkspaceIntent.ShowDockChanges -> state.updateDock {
                 if (intent.show == showChanges) {
                     copy(reviewPaths = null)
                 } else {
@@ -137,7 +135,7 @@ object ArWorkspaceReducer {
                     )
                 }
             }
-            is ArWorkspaceIntent.OpenDockDiff -> state.updateDockAndCollapseLeft {
+            is ArWorkspaceIntent.OpenDockDiff -> state.updateDock {
                 copy(
                     tool = ArDockTool.FILES,
                     showChanges = true,
@@ -154,7 +152,7 @@ object ArWorkspaceReducer {
                 val kept = snapshot.files.filter { it.path !in merged }
                 copy(snapshot = snapshot.copy(files = kept + intent.files))
             }
-            is ArWorkspaceIntent.OpenArtifact -> state.updateDockAndCollapseLeft {
+            is ArWorkspaceIntent.OpenArtifact -> state.updateDock {
                 copy(
                     tool = ArDockTool.READER,
                     readerArtifact = intent.artifact,
@@ -163,7 +161,7 @@ object ArWorkspaceReducer {
                     explorerOpen = false,
                 )
             }
-            is ArWorkspaceIntent.OpenDocument -> state.updateDockAndCollapseLeft {
+            is ArWorkspaceIntent.OpenDocument -> state.updateDock {
                 copy(
                     tool = ArDockTool.READER,
                     readerArtifact = null,
@@ -230,7 +228,6 @@ object ArWorkspaceReducer {
             is ArWorkspaceIntent.OpenReader -> state.copy(
                 reader = ArReaderUiState(
                     request = intent.request,
-                    shell = intent.shell,
                     loading = intent.request !is ArReaderRequest.Inline,
                     markdown = (intent.request as? ArReaderRequest.Inline)?.markdown,
                 ),
@@ -256,25 +253,7 @@ object ArWorkspaceReducer {
             } ?: state
             ArWorkspaceIntent.CloseReader -> state.copy(reader = null)
 
-            is ArWorkspaceIntent.OpenPlanDetail -> state.copy(
-                planDetail = ArPlanDetailUi(
-                    planId = intent.planId,
-                    projectId = intent.projectId,
-                    title = state.projectPlans.firstOrNull { it.id == intent.planId }?.title.orEmpty(),
-                ),
-            )
-            ArWorkspaceIntent.ClosePlanDetail -> state.copy(planDetail = null)
-            is ArWorkspaceIntent.PlanDetailReceived -> if (state.planDetail?.planId != intent.detail.planId) {
-                state
-            } else {
-                state.copy(planDetail = intent.detail)
-            }
-            is ArWorkspaceIntent.PlanDetailReadFailed -> if (state.planDetail?.planId != intent.planId) {
-                state
-            } else {
-                state.copy(planDetail = state.planDetail.copy(loading = false, loadError = intent.message))
-            }
-            // OpenPlanDetailDocument / OpenPlanDocument 由 VM 翻译成 OpenReader，Reducer 无状态分支
+            // OpenPlanDetail / OpenPlanDocument 由 VM 翻译成 OpenReader，Reducer 无状态分支
             is ArWorkspaceIntent.OpenSettings -> state.copy(
                 settingsTab = intent.tab, settingsProviderId = null, settingsSaveFailed = false,
             )
@@ -300,22 +279,7 @@ object ArWorkspaceReducer {
 
             // 1. 导航与布局（路由副作用统一上移 VM navigateToScreen；Reducer 只保留非路由字段）
             is ArWorkspaceIntent.NavigateTo -> state
-            is ArWorkspaceIntent.SwitchAppMode -> {
-                if (intent.mode == ArAppMode.CHAT) {
-                    val chatSession = state.assistantSessions.firstOrNull { it.type == ArSessionType.ASSISTANT_MAIN }
-                        ?: state.assistantSessions.firstOrNull()
-                    state.copy(
-                        appMode = intent.mode,
-                        currentSession = chatSession ?: state.currentSession
-                    )
-                } else {
-                    val workSession = state.sessions.firstOrNull()
-                    state.copy(
-                        appMode = intent.mode,
-                        currentSession = workSession
-                    )
-                }
-            }
+            is ArWorkspaceIntent.SwitchSessionListMode -> state.copy(sessionListMode = intent.mode)
             is ArWorkspaceIntent.ToggleTheme -> {
                 val nextMode = when (state.themeMode) {
                     ArThemeMode.DARK -> ArThemeMode.LIGHT
@@ -393,7 +357,7 @@ object ArWorkspaceReducer {
                 pendingImages = emptyList(),
                 pendingPastedTexts = emptyList(),
             )
-            // 剪贴板粘贴大文本卡片化：空文本 no-op；index 从 1 递增（对齐老 UI addPastedText 口径）
+            // 剪贴板粘贴大文本卡片化：空文本 no-op；index 从 1 递增
             is ArWorkspaceIntent.AttachPastedText -> {
                 val trimmed = intent.text.trim()
                 if (trimmed.isEmpty()) state
@@ -409,7 +373,7 @@ object ArWorkspaceReducer {
                     state.copy(pendingPastedTexts = state.pendingPastedTexts + item)
                 }
             }
-            // 移除粘贴文本后按序重排 index（对齐老 UI removePastedText mapIndexed 重编号）
+            // 移除粘贴文本后按序重排 index
             is ArWorkspaceIntent.RemovePastedText -> state.copy(
                 pendingPastedTexts = state.pendingPastedTexts
                     .filter { it.id != intent.id }
@@ -474,6 +438,7 @@ object ArWorkspaceReducer {
                     ?: state.assistantSessions.firstOrNull()
                 state.copy(
                     appMode = ArAppMode.CHAT,
+                    sessionListMode = ArAppMode.CHAT,
                     currentSession = session
                 )
             }
@@ -540,6 +505,7 @@ object ArWorkspaceReducer {
             is ArWorkspaceIntent.OpenCompactModal -> state.copy(isCompactModalOpen = true)
             is ArWorkspaceIntent.CloseCompactModal -> state.copy(isCompactModalOpen = false)
             is ArWorkspaceIntent.ConfirmCompact -> state.copy(isCompactModalOpen = false)
+            ArWorkspaceIntent.CloseMcpEdit -> state.copy(mcpEditDraft = null)
             is ArWorkspaceIntent.ToggleRawMessage -> {
                 val seqs = state.expandedRawSeqs.toMutableSet()
                 if (seqs.contains(intent.seq)) seqs.remove(intent.seq) else seqs.add(intent.seq)
@@ -555,6 +521,117 @@ object ArWorkspaceReducer {
             is ArWorkspaceIntent.SelectAssistantPanelTab -> state.copy(assistantPanelTab = intent.tab)
             is ArWorkspaceIntent.ToggleAssistantTaskDetail -> state.copy(
                 assistantTaskDetailId = if (state.assistantTaskDetailId == intent.taskId) null else intent.taskId,
+            )
+
+            // 9. 托管工作区（worktree）抽屉本地态：Confirm* 弹窗关闭由 VM 在写成功后执行（失败保持打开）
+            ArWorkspaceIntent.OpenWorktreeDrawer -> state.copy(
+                worktree = state.worktree.copy(drawerOpen = true, tab = ArWorktreeTab.WORKSPACES),
+            )
+            ArWorkspaceIntent.CloseWorktreeDrawer -> state.copy(
+                worktree = state.worktree.copy(drawerOpen = false),
+            )
+            is ArWorkspaceIntent.SelectWorktreeTab -> state.copy(
+                worktree = state.worktree.copy(tab = intent.tab),
+            )
+            is ArWorkspaceIntent.RequestArchiveWorkspace -> state.copy(
+                worktree = state.worktree.copy(pendingArchiveWorkspaceId = intent.workspaceId),
+            )
+            is ArWorkspaceIntent.RequestRestoreWorkspace -> state.copy(
+                worktree = state.worktree.copy(pendingRestoreWorkspaceId = intent.workspaceId),
+            )
+            ArWorkspaceIntent.DismissWorktreeConfirm -> state.copy(
+                worktree = state.worktree.copy(pendingArchiveWorkspaceId = null, pendingRestoreWorkspaceId = null),
+            )
+            is ArWorkspaceIntent.RequestCreateBranch -> state.copy(
+                worktree = state.worktree.copy(branchDialogWorkspaceId = intent.workspaceId, branchDialogName = ""),
+            )
+            is ArWorkspaceIntent.UpdateBranchName -> state.copy(
+                worktree = state.worktree.copy(branchDialogName = intent.name),
+            )
+            ArWorkspaceIntent.DismissCreateBranch -> state.copy(
+                worktree = state.worktree.copy(branchDialogWorkspaceId = null, branchDialogName = ""),
+            )
+            is ArWorkspaceIntent.EditEnvironmentScript -> state.copy(
+                worktree = state.worktree.copy(
+                    environmentDraft = intent.text,
+                    environmentDraftDirty = true,
+                    environmentConflict = false,
+                ),
+            )
+            is ArWorkspaceIntent.EditSettingsMaxManaged -> state.copy(
+                worktree = state.worktree.copy(settingsMaxDraft = intent.value),
+            )
+            is ArWorkspaceIntent.EditSettingsAutoCleanup -> state.copy(
+                worktree = state.worktree.copy(settingsAutoCleanupDraft = intent.enabled),
+            )
+            is ArWorkspaceIntent.UpdateHandoffTarget -> state.copy(
+                worktree = state.worktree.copy(
+                    handoff = state.worktree.handoff.copy(
+                        targetKind = intent.kind,
+                        preview = null,
+                        previewError = null,
+                        expired = false,
+                        pendingStopConfirm = false,
+                    ),
+                ),
+            )
+            is ArWorkspaceIntent.UpdateHandoffBranchName -> state.copy(
+                worktree = state.worktree.copy(
+                    handoff = state.worktree.handoff.copy(
+                        taskBranchName = intent.name,
+                        preview = null,
+                        previewError = null,
+                        expired = false,
+                        pendingStopConfirm = false,
+                    ),
+                ),
+            )
+            ArWorkspaceIntent.DismissHandoffPreview -> state.copy(
+                worktree = state.worktree.copy(
+                    handoff = state.worktree.handoff.copy(
+                        preview = null,
+                        previewError = null,
+                        expired = false,
+                        pendingStopConfirm = false,
+                    ),
+                ),
+            )
+            is ArWorkspaceIntent.SelectRecoveryOperation -> state.copy(
+                worktree = state.worktree.copy(
+                    recovery = state.worktree.recovery.copy(
+                        operationId = intent.operationId,
+                        strategy = RecoveryStrategy.KEEP_VERIFIED_CURRENT,
+                        preview = null,
+                        previewError = null,
+                        selectedSnapshotId = null,
+                        expired = false,
+                    ),
+                ),
+            )
+            is ArWorkspaceIntent.SelectRecoveryStrategy -> state.copy(
+                worktree = state.worktree.copy(
+                    recovery = state.worktree.recovery.copy(
+                        strategy = intent.strategy,
+                        preview = null,
+                        previewError = null,
+                        selectedSnapshotId = null,
+                        expired = false,
+                    ),
+                ),
+            )
+            is ArWorkspaceIntent.SelectRecoverySnapshot -> state.copy(
+                worktree = state.worktree.copy(
+                    recovery = state.worktree.recovery.copy(selectedSnapshotId = intent.snapshotId),
+                ),
+            )
+            ArWorkspaceIntent.DismissRecoveryPreview -> state.copy(
+                worktree = state.worktree.copy(
+                    recovery = state.worktree.recovery.copy(
+                        preview = null,
+                        previewError = null,
+                        expired = false,
+                    ),
+                ),
             )
 
             // 其余含 Repository 副作用 / Effect / 订阅的 Intent 由 ViewModel 处理，Reducer 原样透传
@@ -616,20 +693,4 @@ object ArWorkspaceReducer {
         return copy(dock = activeDock.update())
     }
 
-    /**
-     * 打开右侧停靠面板/工具时同步收起真实左侧项目栏（[ArWorkspaceUiState.isLeftPaneVisible]），
-     * 兼顾窄屏文件抽屉的 explorerOpen 联动；关右不自动开左，ToggleLeftPane 亦不动 dock.tool。
-     */
-    private fun ArWorkspaceUiState.updateDockAndCollapseLeft(
-        update: ArDockUiState.() -> ArDockUiState,
-    ): ArWorkspaceUiState {
-        val activeDock = dock.takeIf { it.workspaceId == currentWorkspace.id }
-            ?: ArDockUiState(workspaceId = currentWorkspace.id)
-        val nextDock = activeDock.update()
-        val rightOpened = nextDock.tool != null || nextDock.terminalOpen || nextDock.showChanges
-        return copy(
-            dock = nextDock,
-            isLeftPaneVisible = if (rightOpened) false else isLeftPaneVisible,
-        )
-    }
 }

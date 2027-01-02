@@ -6,7 +6,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
@@ -20,10 +19,9 @@ import xyz.mederi.core.contract.SandboxStatusInfo
 import xyz.mederi.core.contract.preferences.InMemoryPreferencesStore
 import xyz.mederi.core.mock.MockAiCore
 import xyz.mederi.theme.*
-import xyz.mederi.ui.UiMessage
+import xyz.mederi.ui.common.UiMessage
 import xyz.mederi.ui.appstate.*
-import java.io.File
-import javax.imageio.ImageIO
+// 截图导入已清理，仅保留远程控制端口与密码热重启状态断言。
 import kotlin.test.*
 
 @OptIn(ExperimentalTestApi::class)

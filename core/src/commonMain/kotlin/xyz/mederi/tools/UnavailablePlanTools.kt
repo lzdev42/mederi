@@ -14,6 +14,7 @@ internal fun unavailablePlanToolMap(): Map<ToolName, () -> ToolBase<*, *>> = map
     ToolName.GENERATE_SPEC to { UnavailableGenerateSpecTool() },
     ToolName.WRITE_LOG to { UnavailableWriteLogTool() },
     ToolName.CONVERGE_PLAN to { UnavailableConvergePlanTool() },
+    ToolName.VOID_PLAN to { UnavailableVoidPlanTool() },
 )
 
 internal fun unavailableVerifyToolMap(): Map<ToolName, () -> ToolBase<*, *>> = mapOf(
@@ -55,6 +56,14 @@ private class UnavailableConvergePlanTool : SimpleTool<PlanTools.ConvergePlanArg
     description = UNAVAILABLE_DESCRIPTION,
 ) {
     override suspend fun execute(args: PlanTools.ConvergePlanArgs): String = planUnavailableError()
+}
+
+private class UnavailableVoidPlanTool : SimpleTool<PlanTools.VoidPlanArgs>(
+    argsType = typeToken<PlanTools.VoidPlanArgs>(),
+    name = ToolName.VOID_PLAN.value,
+    description = UNAVAILABLE_DESCRIPTION,
+) {
+    override suspend fun execute(args: PlanTools.VoidPlanArgs): String = planUnavailableError()
 }
 
 private class UnavailableVerifySubtaskTool : SimpleTool<VerifyTools.VerifySubtaskArgs>(

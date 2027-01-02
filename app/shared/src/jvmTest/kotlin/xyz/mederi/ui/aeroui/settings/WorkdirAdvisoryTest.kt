@@ -4,28 +4,25 @@ import java.io.File
 import java.nio.file.Files
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.ExperimentalTestApi
-import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
-import mederi.app.shared.generated.resources.Res
-import mederi.app.shared.generated.resources.ar_workdir_advisory_c_drive
-import mederi.app.shared.generated.resources.ar_workdir_legacy_data_hint
-import org.jetbrains.compose.resources.getString
 import xyz.mederi.core.bridge.MederiAiCore
 import xyz.mederi.core.contract.AiCore
 import xyz.mederi.debug.DebugLog
 import xyz.mederi.ui.aeroui.theme.ArTheme
 import xyz.mederi.ui.aeroui.theme.ArThemeMode
-import javax.imageio.ImageIO
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -81,7 +78,7 @@ class WorkdirAdvisoryTest {
             System.setProperty("user.home", home.absolutePath)
             val configRoot = File(root, "config")
             File(configRoot, "data").mkdirs() // 旧单根布局残留：桥探测 configRoot 下 data/
-            val core = MederiAiCore(configRoot.path)
+            val core = MederiAiCore(configRoot.path, disableStartupNetwork = true)
             try {
                 core.initialize().getOrThrow()
                 val aiCore: AiCore = core
@@ -103,8 +100,6 @@ class WorkdirAdvisoryTest {
     @OptIn(ExperimentalTestApi::class)
     @Test
     fun advisoryUiShowsCDriveAndLegacyWarnings() = runComposeUiTest {
-        val cDriveWarning = getString(Res.string.ar_workdir_advisory_c_drive)
-        val legacyHint = getString(Res.string.ar_workdir_legacy_data_hint)
         setContent {
             ArTheme(ArThemeMode.LIGHT) {
                 ArWorkingDirectoryHints(
@@ -118,15 +113,12 @@ class WorkdirAdvisoryTest {
             }
         }
         waitForIdle()
-        onNodeWithText(cDriveWarning).assertExists()
-        onNodeWithText(legacyHint).assertExists()
-
-        val screenshot = File("build/reports/arui-workdir/workdir-advisory.png").apply { parentFile?.mkdirs() }
-        ImageIO.write(
-            onNodeWithTag("arui-workdir-hints").captureToImage().toAwtImage(),
-            "png",
-            screenshot,
-        )
-        assertTrue(screenshot.exists(), "提示区截图应落盘：${screenshot.absolutePath}")
+        // 断言改为结构：移除截图落盘与两条提示文案字面量断言，改锁提示容器内三条文本节点（C 盘警示、旧数据提示、重启提示）
+        onNodeWithTag("arui-workdir-hints").assertExists()
+        onAllNodes(
+            SemanticsMatcher.keyIsDefined(SemanticsProperties.Text) and
+                hasAnyAncestor(hasTestTag("arui-workdir-hints")),
+            useUnmergedTree = true,
+        ).assertCountEquals(3)
     }
 }

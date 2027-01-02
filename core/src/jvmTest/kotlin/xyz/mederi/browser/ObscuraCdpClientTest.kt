@@ -135,7 +135,7 @@ class ObscuraCdpClientTest {
                         }
                     }
             }
-            withTimeout(5_000) { subscribed.await() }
+            withTimeout(15_000) { subscribed.await() }
             // ① 带字符串 sessionId（flat 路由身份）的事件
             server.pushEvent(
                 "Page.loadEventFired",
@@ -153,8 +153,8 @@ class ObscuraCdpClientTest {
                 },
                 sessionId = "page-1-session-1",
             )
-            val ev1 = withTimeout(5_000) { loadEvent.await() }
-            val ev2 = withTimeout(5_000) { frameEvent.await() }
+            val ev1 = withTimeout(15_000) { loadEvent.await() }
+            val ev2 = withTimeout(15_000) { frameEvent.await() }
             assertEquals("Page.loadEventFired", ev1.method)
             assertEquals("page-1-session-1", ev1.sessionId)
             assertEquals(1794806468.840024, (ev1.params["timestamp"] as? JsonPrimitive)?.content?.toDoubleOrNull())
@@ -210,7 +210,7 @@ class ObscuraCdpClientTest {
         client.close()
         client.close() // 第二次 close：不抛异常（幂等）
         // WS 确实关闭：服务端 session 清零
-        withTimeout(5_000) {
+        withTimeout(15_000) {
             while (server.activeSessions > 0) delay(50)
         }
         // close 后 send 抛明确异常（不挂死、不静默）

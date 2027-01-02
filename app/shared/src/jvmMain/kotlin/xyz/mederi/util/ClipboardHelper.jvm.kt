@@ -2,6 +2,7 @@ package xyz.mederi.util
 
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.Clipboard
 import java.awt.Image
 import java.awt.Toolkit
 import java.awt.datatransfer.DataFlavor
@@ -10,6 +11,7 @@ import java.awt.datatransfer.Transferable
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import javax.imageio.ImageIO
+import xyz.mederi.ui.DebugLog
 
 internal actual fun platformClipboardGetImage(): ClipboardImage? {
     return try {
@@ -67,6 +69,14 @@ internal actual suspend fun platformClipboardGetTextAsync(): String? =
 internal actual fun plainTextClipEntry(text: String): ClipEntry? =
     ClipEntry(StringSelection(text))
 
+/** Desktop 维持原 setClipEntry 路径，行为零变化。 */
+@OptIn(ExperimentalComposeUiApi::class)
+internal actual suspend fun Clipboard.writeClipboardText(text: String): Boolean {
+    val failed = runCatching { setClipEntry(plainTextClipEntry(text)) }.isFailure
+    if (failed) DebugLog.data("UI", "writeClipboardText: jvm setClipEntry failed", text.take(50))
+    return true
+}
+
 @OptIn(ExperimentalComposeUiApi::class)
 internal actual suspend fun readPlainTextFromClip(clipEntry: ClipEntry?): String? {
     val transferable = clipEntry?.nativeClipEntry as? Transferable
@@ -75,3 +85,15 @@ internal actual suspend fun readPlainTextFromClip(clipEntry: ClipEntry?): String
     }
     return platformClipboardGetText()
 }
+
+internal actual fun setPlatformPasteHandler(onPaste: (List<ClipboardImage>, String?) -> Boolean): Boolean = false
+
+internal actual fun clearPlatformPasteHandler() = Unit
+
+/** Desktop 按钮走剪贴板路径，不消费文件选择器通道；桌面 AWT FileDialog 归 req-2bcdf304。 */
+internal actual suspend fun platformPickFiles(accept: String, multiple: Boolean): List<PickedFile> =
+    emptyList()
+
+internal actual suspend fun platformPickImageFiles(): List<ClipboardImage> = emptyList()
+
+internal actual suspend fun platformPickTextFile(): String? = null

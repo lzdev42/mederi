@@ -131,7 +131,14 @@ interface AiCore {
     suspend fun steerMessage(conversationId: String, input: ChatPromptInput): Result<Unit>
     suspend fun abort(conversationId: String): Result<Unit>
     suspend fun rollbackToMessage(conversationId: String, messageId: String): Result<Unit>
-    suspend fun resolveQuestion(conversationId: String, questionId: String, answers: List<List<String>>): Result<Unit>
+    /** declined=true 表示用户拒绝并填写了原因，此时 answers 视为空。 */
+    suspend fun resolveQuestion(
+        conversationId: String,
+        questionId: String,
+        answers: List<List<String>>,
+        declined: Boolean = false,
+        declineReason: String? = null
+    ): Result<Unit>
 
     /**
      * 更新会话输入框设置（不依赖发送即落库）。
@@ -160,6 +167,12 @@ interface AiCore {
         planId: String,
         approved: Boolean
     ): Result<Unit>
+    /** 批准/拒绝 APPROVAL 模式下挂起的作废请求；与草案审批 [resolvePlanApproval] 分离。 */
+    suspend fun resolvePlanVoidRequest(
+        conversationId: String,
+        planId: String,
+        approved: Boolean
+    ): Result<Unit> = Result.failure(UnsupportedOperationException("Plan void request unavailable"))
     /** 当前或归档计划的验收报告，按所属会话和计划定位。 */
     suspend fun getPlanAcceptanceReport(conversationId: String, planId: String): Result<String>
 
@@ -339,8 +352,9 @@ interface AiCore {
     // ==========================================
     // MCP Server 管理契约
     // ==========================================
-    suspend fun listMcpServers(): Result<List<McpServerItem>> = Result.success(emptyList())
-    suspend fun setMcpServerEnabled(name: String, enabled: Boolean): Result<Unit> = Result.success(Unit)
+    /** [projectId] 为空时只投影全局 unavailable；非空时再投影该项目的关闭名单。 */
+    suspend fun listMcpServers(projectId: String? = null): Result<List<McpServerItem>> = Result.success(emptyList())
+    suspend fun setMcpServerEnabledForProject(projectId: String, name: String, enabled: Boolean): Result<Unit> = Result.success(Unit)
     suspend fun installMcpServer(json: String): Result<Unit> = Result.success(Unit)
     suspend fun updateMcpServer(name: String, json: String): Result<Unit> = Result.success(Unit)
     suspend fun deleteMcpServer(name: String): Result<Unit> = Result.success(Unit)
@@ -354,6 +368,8 @@ interface AiCore {
     suspend fun installSkill(url: String): Result<SkillItem> = Result.failure(IllegalStateException("skills 未启用"))
     suspend fun setSkillEnabled(name: String, enabled: Boolean): Result<Unit> = Result.failure(IllegalStateException("skills 未启用"))
     suspend fun uninstallSkill(name: String): Result<Unit> = Result.success(Unit)
+    /** 触发一次官方技能同步（GitHub/CDN 拉新，含仓库新增技能），完成后列表由 [listSkills] 读本地。 */
+    suspend fun syncSkills(): Result<Unit> = Result.success(Unit)
 
     // ==========================================
     // 会话级 Skill 激活契约（UI 薄触发，全文挂载由 TurnExecutor 注入系统提示词）
@@ -430,11 +446,9 @@ interface AiCore {
         Result.failure(UnsupportedOperationException("Workspace operations unavailable"))
     suspend fun listWorkspaceOperations(projectId: String): Result<List<WorkspaceOperation>> =
         Result.failure(UnsupportedOperationException("Workspace operations unavailable"))
-    suspend fun setConversationArchived(sessionId: String, archived: Boolean, requestId: String): Result<WorkspaceOperation> =
+    suspend fun setConversationArchived(sessionId: String, archived: Boolean, requestId: String): Result<Unit> =
         Result.failure(UnsupportedOperationException("Workspace operations unavailable"))
     suspend fun setConversationPinned(sessionId: String, pinned: Boolean): Result<Conversation> =
-        Result.failure(UnsupportedOperationException("Workspace operations unavailable"))
-    suspend fun listArchivedConversations(projectId: String): Result<List<Conversation>> =
         Result.failure(UnsupportedOperationException("Workspace operations unavailable"))
     suspend fun getWorktreeSettings(): Result<WorktreeSettings> =
         Result.failure(UnsupportedOperationException("Workspace operations unavailable"))

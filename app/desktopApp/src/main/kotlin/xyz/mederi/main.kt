@@ -40,8 +40,8 @@ import xyz.mederi.theme.AppTheme
 import xyz.mederi.theme.AppThemeMode
 import xyz.mederi.ui.components.atoms.ConfirmDialog
 import xyz.mederi.ui.appstate.AppState
-import xyz.mederi.ui.host.LocalProjectFileTreeProvider
-import xyz.mederi.ui.host.ProjectFileTreeProviderJvm
+import xyz.mederi.ui.common.LocalProjectFileTreeProvider
+import xyz.mederi.ui.common.ProjectFileTreeProviderJvm
 import java.awt.Desktop
 import java.awt.desktop.AppReopenedListener
 import java.io.File

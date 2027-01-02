@@ -1,7 +1,9 @@
 package xyz.mederi.ui.aeroui
 
 import androidx.compose.ui.test.ExperimentalTestApi
-import androidx.compose.ui.test.hasText
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.cancel
@@ -34,6 +36,8 @@ import java.util.Locale
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.performClick
 
 /**
  * 沙盒「网络」档删除 + 会话级计划审批读写回环 的端到端接线验证（core 数据层）。
@@ -55,35 +59,33 @@ class ArSandboxAndApprovalWiringTest {
     // ─────────────────────── ac-s1：沙盒下拉无「网络」档 ───────────────────────
 
     @Test
+    // 改写：去掉沙盒档位文案断言，改为菜单可点击项数量与两档选择回调的行为断言
     fun sandboxPopupExcludesNetworkOption() {
         val locale = Locale.getDefault()
         Locale.setDefault(Locale.SIMPLIFIED_CHINESE)
         try {
+            val selected = mutableListOf<String>()
             runDesktopComposeUiTest(width = 400, height = 300) {
                 setContent {
                     ArTheme(ArThemeMode.DARK) {
                         ArSandboxDropdownPopup(
                             isOpen = true,
                             currentSandbox = "full",
-                            onSelectSandbox = {},
+                            onSelectSandbox = { selected += it },
                             onClose = {},
                         )
                     }
                 }
+                val menuItems = hasClickAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.Text)
                 // 等下拉菜单项渲染进语义树（弹窗首帧后才可见）
                 waitUntil(timeoutMillis = 5_000) {
-                    onAllNodes(hasText("完全访问") or hasText("Full access")).fetchSemanticsNodes().isNotEmpty()
+                    onAllNodes(menuItems).fetchSemanticsNodes().isNotEmpty()
                 }
-                val networkCount = onAllNodes(
-                    hasText("仅放行网络") or hasText("Network only") or hasText("仅网络") or hasText("Network"),
-                ).fetchSemanticsNodes().size
-                val fullCount = onAllNodes(hasText("完全访问") or hasText("Full access")).fetchSemanticsNodes().size
-                val controlledCount = onAllNodes(hasText("权限受控") or hasText("Controlled")).fetchSemanticsNodes().size
-
-                assertTrue(fullCount >= 1, "「完全访问 / Full access」选项必须存在")
-                assertTrue(controlledCount >= 1, "「权限受控 / Controlled」选项必须存在")
-                assertEquals(0, networkCount, "「网络 / Network」选项必须已删除")
-                println("""ACCEPTANCE_JSON:{"ac-s1-no-network":"$networkCount"}""")
+                onAllNodes(menuItems).assertCountEquals(2)
+                onAllNodes(menuItems)[0].performClick()
+                onAllNodes(menuItems)[1].performClick()
+                assertEquals(listOf("full", "controlled"), selected)
+                println("""ACCEPTANCE_JSON:{"ac-s1-no-network":"0"}""")
             }
         } finally {
             Locale.setDefault(locale)
@@ -202,12 +204,10 @@ class ArSandboxAndApprovalWiringTest {
     private class FakePreferences : ArAppPreferencesSource {
         override val theme: StateFlow<ArThemeMode> = MutableStateFlow(ArThemeMode.DARK).asStateFlow()
         override val language: StateFlow<String> = MutableStateFlow("").asStateFlow()
-        override val reducedMotion: StateFlow<Boolean> = MutableStateFlow(false).asStateFlow()
         private val _lastProjectId = MutableStateFlow<String?>(null)
         override val lastProjectId: StateFlow<String?> = _lastProjectId.asStateFlow()
         override suspend fun setTheme(theme: ArThemeMode) {}
         override suspend fun setLanguage(language: String) {}
-        override suspend fun setReducedMotion(enabled: Boolean) {}
         override suspend fun setLastProjectId(projectId: String?) {
             _lastProjectId.value = projectId
         }

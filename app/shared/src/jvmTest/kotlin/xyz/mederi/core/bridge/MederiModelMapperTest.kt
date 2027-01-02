@@ -8,8 +8,6 @@ import xyz.mederi.core.contract.models.ChatBlock
 import xyz.mederi.domain.model.Message
 import xyz.mederi.domain.model.MessagePart
 import xyz.mederi.domain.model.MessageRole
-import xyz.mederi.ui.ChatListItem
-import xyz.mederi.ui.computeChatItems
 
 /**
  * [MederiModelMapper.toUsageBackfill] 从历史 assistant 消息回填 requestCount / lastRequestUsage。

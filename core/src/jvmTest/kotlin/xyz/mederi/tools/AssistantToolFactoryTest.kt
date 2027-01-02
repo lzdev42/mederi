@@ -107,6 +107,7 @@ class AssistantToolFactoryTest {
             ToolName.BASH, ToolName.READ_FILE, ToolName.WRITE_FILE, ToolName.EDIT_FILE,
             ToolName.APPLY_PATCH, ToolName.LIST_DIRECTORY, ToolName.WEB_SEARCH, ToolName.WEB_FETCH,
             ToolName.WRITE_PLAN, ToolName.GENERATE_SPEC, ToolName.WRITE_LOG, ToolName.CONVERGE_PLAN,
+            ToolName.VOID_PLAN,
             ToolName.QUERY_PLANS,
             ToolName.VERIFY_SUBTASK, ToolName.UPDATE_TODO,
             ToolName.OFFICE_READ, ToolName.OFFICE_WRITE, ToolName.LIST_PROCESSES, ToolName.STOP_PROCESS,
@@ -124,13 +125,14 @@ class AssistantToolFactoryTest {
         assertFalse(ToolName.VERIFY_SUBTASK.value in executor, "EXECUTOR must NOT have verify_subtask")
         assertFalse(ToolName.SUBAGENT.value in executor, "EXECUTOR must NOT have subagent")
 
-        // 对照组：主代理（无 role）工具面逐名锁定——ST3 仅新增只读 query_plans，其余零回归
+        // 对照组：主代理（无 role）工具面逐名锁定——新增 void_plan，其余零回归
         val main = build(subagentRole = null).toolNames()
         assertEquals(
             setOf(
                 "read_file", "list_directory", "write_file", "edit_file", "apply_patch", "bash",
                 "web_search", "web_fetch", "list_processes", "stop_process", "update_todo",
                 "ask_user", "write_plan", "generate_spec", "write_log", "converge_plan",
+                "void_plan",
                 "query_plans",
                 "verify_subtask", "subagent", "office_read", "office_write", "batch",
                 "mcp_catalog", "mcp_call"

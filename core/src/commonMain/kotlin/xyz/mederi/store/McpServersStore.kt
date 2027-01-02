@@ -32,4 +32,16 @@ interface McpServersStore {
 
     /** 删除指定配置；不存在时静默返回。 */
     suspend fun delete(name: String)
+
+    /** 项目关闭名单：返回该项目关掉的服务名集合（无记录 = 开）。 */
+    suspend fun listProjectDisabled(projectId: String): Set<String>
+
+    /** 项目级开关：enabled=false 记关闭行，enabled=true 删关闭行。 */
+    suspend fun setProjectEnabled(projectId: String, serverName: String, enabled: Boolean)
+
+    /** 删除某服务在所有项目的关闭行（服务被删除时清理孤儿行）。 */
+    suspend fun deleteProjectDisabledFor(serverName: String)
+
+    /** 旧全局 enabled=0 的数据搬运（幂等）：给每个项目补关闭行，然后清零旧标志。 */
+    suspend fun migrateGlobalEnabledToProjects()
 }

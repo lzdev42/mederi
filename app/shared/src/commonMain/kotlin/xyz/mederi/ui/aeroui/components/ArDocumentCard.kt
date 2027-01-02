@@ -11,6 +11,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -23,6 +24,7 @@ import mederi.app.shared.generated.resources.attachment_lines
 import org.jetbrains.compose.resources.stringResource
 import xyz.mederi.ui.aeroui.ArDocumentRef
 import xyz.mederi.ui.aeroui.theme.ArDimens
+import xyz.mederi.ui.aeroui.theme.ArType
 import xyz.mederi.ui.aeroui.theme.LocalArColors
 
 /**
@@ -41,7 +43,7 @@ internal fun ArDocumentCard(
     ArSelectableRow(
         isSelected = false,
         onClick = { if (!streaming) onClick() },
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().testTag("ar-document-card-${document.docId}"),
         shape = RoundedCornerShape(ArDimens.RadiusMd),
         selectedBg = colors.bgSurfaceStrong,
         hoverBg = colors.bgHover,
@@ -69,7 +71,7 @@ internal fun ArDocumentCard(
                 Text(
                     text = document.title,
                     color = colors.textPrimary,
-                    fontSize = 12.5.sp,
+                    fontSize = ArType.Body,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -83,7 +85,7 @@ internal fun ArDocumentCard(
                         ),
                     ).joinToString(" · "),
                     color = colors.textSecondary,
-                    fontSize = 11.sp,
+                    fontSize = ArType.Footnote,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -91,7 +93,7 @@ internal fun ArDocumentCard(
             Text(
                 text = "打开",
                 color = if (streaming) colors.textSecondary else colors.accentStrong,
-                fontSize = 11.5.sp,
+                fontSize = ArType.Footnote,
                 fontWeight = FontWeight.Medium,
             )
         }

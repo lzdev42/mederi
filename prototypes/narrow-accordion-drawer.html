@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>手风琴浮层 / 窄屏头部入口 + 抽屉 · 交互原型 v2</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#161a22; --float:#1c222d; --line:#2a303c;
+    --text:#d8dee9; --muted:#8b93a3; --accent:#5b8cff; --scrim:rgba(8,10,14,.5);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:#0b0d11;color:var(--text);
+    font:13px/1.5 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+  .toolbar{display:flex;flex-wrap:wrap;gap:14px;align-items:center;padding:10px 14px;
+    border-bottom:1px solid var(--line);background:#11141a}
+  .toolbar label{display:flex;gap:8px;align-items:center;color:var(--muted)}
+  .toolbar input[type=range]{width:220px}
+  .readout{margin-left:auto;color:var(--muted);font-family:ui-monospace,Menlo,monospace;font-size:12px}
+  .readout b{color:var(--text)}
+
+  .viewport{overflow:hidden;height:calc(100% - 58px);background:var(--bg);position:relative}
+  .window{position:relative;height:100%;margin:0 auto;overflow:hidden;
+    background:var(--bg);border-left:1px solid var(--line);border-right:1px solid var(--line)}
+
+  .content{position:absolute;top:0;bottom:0;left:0;overflow:hidden}
+  .conversation{position:absolute;top:0;bottom:0;display:flex;flex-direction:column;overflow:hidden}
+  .convscroll{flex:1;overflow:auto;padding:14px 20px}
+  .convscroll h3{margin:0 0 10px;font-size:14px;color:var(--muted);font-weight:600}
+  .bubble{background:var(--panel);border:1px solid var(--line);border-radius:10px;
+    padding:10px 12px;margin-bottom:10px;max-width:520px}
+  .bubble.me{margin-left:auto;background:#1b2436;border-color:#2b3d63}
+
+  /* 窄屏时才出现的对话列头部栏（手机聊天页式：左侧开列表，右侧开概览） */
+  .chatbar{display:none;align-items:center;justify-content:space-between;
+    padding:8px 10px;border-bottom:1px solid var(--line);background:#12151c;flex:none}
+  .chatbar .spacer{flex:1}
+  .chatbar.on{display:flex}
+  .chatbtn{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 10px;
+    border-radius:8px;border:1px solid var(--line);background:transparent;
+    color:var(--text);cursor:pointer;font:inherit}
+  .chatbtn:hover{border-color:#3a4356}
+  .chatbtn .g{color:var(--muted);font-size:14px}
+  .chatbtn.hidden{visibility:hidden}
+
+  .tool{position:absolute;top:0;bottom:0;right:0;background:var(--panel);
+    border-left:1px solid var(--line);display:none;padding:14px;color:var(--muted)}
+  .tool.on{display:block}
+
+  .acc{position:absolute;top:0;bottom:0;background:var(--float);
+    border:0 solid var(--line);overflow:hidden;
+    transition:transform .24s cubic-bezier(.2,.7,.2,1), box-shadow .24s}
+  .acc.left{left:0;border-right:1px solid var(--line)}
+  .acc.right{right:0;border-left:1px solid var(--line)}
+  .acc.left.off{transform:translateX(-102%)}
+  .acc.right.off{transform:translateX(102%)}
+  .acc.floating{box-shadow:0 0 0 1px rgba(255,255,255,.02), 12px 0 40px rgba(0,0,0,.35)}
+  .acc.right.floating{box-shadow:0 0 0 1px rgba(255,255,255,.02), -12px 0 40px rgba(0,0,0,.35)}
+  .acc.drawer{box-shadow:0 0 0 1px rgba(255,255,255,.04), 18px 0 60px rgba(0,0,0,.5)}
+  .acc.right.drawer{box-shadow:0 0 0 1px rgba(255,255,255,.04), -18px 0 60px rgba(0,0,0,.5)}
+  .acc .head{display:flex;align-items:center;justify-content:space-between;
+    padding:12px 12px;border-bottom:1px solid var(--line)}
+  .acc .title{font-weight:700}
+  .acc .body{padding:12px;color:var(--muted);font-size:12px}
+  .row{padding:8px 10px;border-radius:8px;margin-bottom:6px;background:rgba(255,255,255,.03);cursor:pointer}
+  .row:hover{background:rgba(255,255,255,.06);color:var(--text)}
+  .row.active{background:rgba(91,140,255,.14);color:var(--text)}
+  .iconbtn{width:26px;height:26px;border-radius:7px;border:1px solid var(--line);
+    background:transparent;color:var(--muted);cursor:pointer;line-height:1}
+  .iconbtn:hover{color:var(--text);border-color:#3a4356}
+
+  .scrim{position:absolute;inset:0;background:var(--scrim);opacity:0;pointer-events:none;
+    transition:opacity .24s}
+  .scrim.on{opacity:1;pointer-events:auto}
+
+  /* 贴边把手：只在宽屏「手动收起」时出现（它在留白里，不压对话） */
+  .handle{position:absolute;top:50%;transform:translateY(-50%);width:20px;height:44px;
+    display:flex;align-items:center;justify-content:center;cursor:pointer;
+    background:var(--float);border:1px solid var(--line);color:var(--muted);
+    transition:opacity .18s, color .18s}
+  .handle:hover{color:var(--text)}
+  .handle.left{left:0;border-left:0;border-radius:0 8px 8px 0}
+  .handle.right{right:0;border-right:0;border-radius:8px 0 0 8px}
+  .handle.hidden{opacity:0;pointer-events:none}
+
+  .legend{position:absolute;left:50%;bottom:10px;transform:translateX(-50%);
+    color:var(--muted);font-size:12px;background:rgba(15,17,21,.85);
+    padding:4px 10px;border-radius:8px;border:1px solid var(--line);white-space:nowrap}
+</style>
+</head>
+<body>
+  <div class="toolbar">
+    <label>窗口宽度 <input id="w" type="range" min="700" max="2000" step="10" value="1600">
+      <span id="wv">1600</span></label>
+    <label><input id="tool" type="checkbox"> 停靠工具面板（640）</label>
+    <label><input id="rm" type="checkbox"> 减少动态效果</label>
+    <button class="iconbtn" id="reset" title="重置手动收起状态">↺</button>
+    <span class="readout" id="ro"></span>
+  </div>
+
+  <div class="viewport">
+    <div class="window" id="window">
+      <div class="content" id="content">
+        <div class="conversation" id="conv">
+          <div class="chatbar" id="chatbar">
+            <button class="chatbtn" id="btnSessions"><span class="g">☰</span> 会话</button>
+            <span class="spacer"></span>
+            <button class="chatbtn" id="btnOverview">概览 <span class="g">ⓘ</span></button>
+          </div>
+          <div class="convscroll">
+            <h3>对话列（恒定在内容容器内水平居中）</h3>
+            <div class="bubble me">宽屏时手风琴浮在两侧留白里，不压对话；窄屏呢？</div>
+            <div class="bubble">窄屏按手机聊天页的做法：对话列占满，头部出现「☰ 会话」和「概览」两个按钮；点了以带遮罩的抽屉滑出。</div>
+            <div class="bubble me">收窄的时候要有动画，收回去以后入口不能没了。</div>
+            <div class="bubble">收窄滑出 → 头部按钮淡入接替入口；点开抽屉选一条会话，抽屉自动滑回去。</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="tool" id="toolpane">工具面板（浏览器 / 文件 / 阅读器）— 挤压内容容器</div>
+
+      <div class="acc left" id="accLeft" style="width:360px">
+        <div class="head"><span class="title">会话</span>
+          <button class="iconbtn" data-collapse="left" title="收起">‹</button></div>
+        <div class="body" id="leftBody">
+          <div class="row active" data-session="布局层级重构">· 当前：布局层级重构</div>
+          <div class="row" data-session="抽屉动画排查">· 抽屉动画排查</div>
+          <div class="row" data-session="更早的对话">· 更早的对话</div>
+        </div>
+      </div>
+
+      <div class="acc right" id="accRight" style="width:336px">
+        <div class="head"><span class="title">会话概览</span>
+          <button class="iconbtn" data-collapse="right" title="收起">›</button></div>
+        <div class="body">
+          <div class="row active">模型 · 推理档位</div>
+          <div class="row">计划 · 子任务 4/6</div>
+          <div class="row">子代理 · 1 运行中</div>
+        </div>
+      </div>
+
+      <div class="scrim" id="scrim"></div>
+
+      <div class="handle left hidden" id="handleLeft" title="展开会话">›</div>
+      <div class="handle right hidden" id="handleRight" title="展开概览">‹</div>
+
+      <div class="legend" id="legend"></div>
+    </div>
+  </div>
+
+<script>
+(function(){
+  const CHAT_MAX = 700, LEFT_W = 360, RIGHT_W = 336, GAP = 10, TOOL_W = 640;
+  const $ = id => document.getElementById(id);
+  const st = {
+    width: 1600, toolOn: false, reduce: false,
+    manualLeft: false, manualRight: false,
+    drawer: null, selected: '布局层级重构'
+  };
+
+  $('w').addEventListener('input', e => { st.width = +e.target.value; render(); });
+  $('tool').addEventListener('change', e => { st.toolOn = e.target.checked; render(); });
+  $('rm').addEventListener('change', e => { st.reduce = e.target.checked; render(); });
+  $('reset').addEventListener('click', () => {
+    st.width = 1600; st.toolOn = false; st.manualLeft = false; st.manualRight = false; st.drawer = null;
+    $('w').value = 1600; $('tool').checked = false; render();
+  });
+  document.querySelectorAll('[data-collapse]').forEach(b => b.addEventListener('click', () => {
+    const side = b.dataset.collapse;
+    if (st.drawer === side) { st.drawer = null; }        // 抽屉：关掉，不改手动状态
+    else if (side === 'left') { st.manualLeft = true; }  // 宽屏浮层：手动收起
+    else { st.manualRight = true; }
+    render();
+  }));
+  $('scrim').addEventListener('click', () => { st.drawer = null; render(); });
+  $('handleLeft').addEventListener('click', () => { onHandle('left'); });
+  $('handleRight').addEventListener('click', () => { onHandle('right'); });
+  $('btnSessions').addEventListener('click', () => { st.drawer = st.drawer === 'left' ? null : 'left'; render(); });
+  $('btnOverview').addEventListener('click', () => { st.drawer = st.drawer === 'right' ? null : 'right'; render(); });
+
+  $('leftBody').addEventListener('click', e => {
+    const row = e.target.closest('[data-session]');
+    if (!row) return;
+    st.selected = row.dataset.session;
+    st.drawer = null;          // 选中会话 → 抽屉自动滑回（手机式）
+    render();
+  });
+
+  function onHandle(side){
+    // 把手只在宽屏手动收起时存在：点它 = 取消手动收起，浮层滑回
+    if (side === 'left') st.manualLeft = false; else st.manualRight = false;
+    render();
+  }
+
+  function geo(){
+    const contentW = Math.max(0, st.width - (st.toolOn ? TOOL_W : 0));
+    const chatW = Math.min(CHAT_MAX, contentW);
+    const margin = Math.max(0, (contentW - chatW) / 2);
+    const leftAuto = margin >= LEFT_W + GAP;
+    const rightAuto = margin >= RIGHT_W + GAP && !st.toolOn;
+    return { contentW, chatW, margin, leftAuto, rightAuto };
+  }
+
+  function render(){
+    const g = geo();
+    $('wv').textContent = st.width;
+    $('window').style.width = st.width + 'px';
+    $('content').style.width = g.contentW + 'px';
+    const conv = $('conv');
+    conv.style.width = g.chatW + 'px';
+    conv.style.left = (g.contentW - g.chatW) / 2 + 'px';
+    $('toolpane').classList.toggle('on', st.toolOn);
+
+    const dur = st.reduce ? '0s' : '';
+    ['accLeft','accRight','scrim','handleLeft','handleRight','chatbar'].forEach(id => {
+      $(id).style.transitionDuration = dur;
+    });
+
+    // 变宽后如果那一侧能浮了，抽屉自动转成浮层（避免抽屉悬着）
+    if (st.drawer === 'left' && g.leftAuto) st.drawer = null;
+    if (st.drawer === 'right' && g.rightAuto) st.drawer = null;
+
+    const leftFloating = g.leftAuto && !st.manualLeft;
+    const rightFloating = g.rightAuto && !st.manualRight;
+    const leftDrawer = st.drawer === 'left';
+    const rightDrawer = st.drawer === 'right';
+
+    // 抽屉宽度：不超过窗口 85%，后面还能看见对话列被压暗的边
+    const drawerW = side => Math.min(side === 'left' ? LEFT_W : RIGHT_W, Math.round(st.width * 0.85));
+
+    const al = $('accLeft');
+    al.style.width = (leftFloating ? LEFT_W : drawerW('left')) + 'px';
+    al.classList.toggle('off', !(leftFloating || leftDrawer));
+    al.classList.toggle('floating', leftFloating);
+    al.classList.toggle('drawer', leftDrawer);
+    al.style.zIndex = leftFloating || leftDrawer ? 30 : 10;
+
+    const ar = $('accRight');
+    ar.style.width = (rightFloating ? RIGHT_W : drawerW('right')) + 'px';
+    ar.classList.toggle('off', !(rightFloating || rightDrawer));
+    ar.classList.toggle('floating', rightFloating);
+    ar.classList.toggle('drawer', rightDrawer);
+    ar.style.zIndex = rightFloating || rightDrawer ? 30 : 10;
+
+    $('scrim').classList.toggle('on', leftDrawer || rightDrawer);
+
+    // 把手只在宽屏手动收起时出现（在留白里，不压对话）
+    $('handleLeft').classList.toggle('hidden', !(g.leftAuto && st.manualLeft));
+    // 右侧：工具面板占着右缘时不出现把手（情况同宽屏手动收起）
+    $('handleRight').classList.toggle('hidden', !(g.rightAuto && st.manualRight));
+
+    // 窄屏头部按钮：哪一侧不能浮，就给哪个入口；抽屉打开时按钮保持（切换另一侧也有入口）
+    const barOn = !g.leftAuto || !g.rightAuto;
+    $('chatbar').classList.toggle('on', barOn);
+    $('btnSessions').classList.toggle('hidden', g.leftAuto);
+    $('btnOverview').classList.toggle('hidden', g.rightAuto);
+    $('btnSessions').innerHTML = '<span class="g">☰</span> ' + st.selected;
+    $('btnOverview').textContent = '概览';
+
+    $('ro').innerHTML =
+      '内容宽 <b>' + g.contentW + '</b> · 留白 <b>' + Math.round(g.margin) + '</b> · ' +
+      '左' + (g.leftAuto ? '<b>够</b>' : '不够') + '（≥' + (LEFT_W + GAP) + '） · ' +
+      '右' + (g.rightAuto ? '<b>够</b>' : (st.toolOn ? '<b>工具占用</b>' : '不够')) + '（≥' + (RIGHT_W + GAP) + '）';
+
+    $('legend').textContent =
+      leftDrawer || rightDrawer
+        ? '抽屉：带遮罩从边沿滑入；点遮罩、收起按钮或选中会话即滑回'
+        : (barOn ? '窄屏：对话列占满 + 头部「☰ 会话 / 概览」入口（按钮常驻，不会消失）'
+                 : '宽屏：手风琴浮在留白里，不压对话列；手动收起后留白里出现贴边把手');
+  }
+
+  render();
+})();
+</script>
+</body>
+</html>

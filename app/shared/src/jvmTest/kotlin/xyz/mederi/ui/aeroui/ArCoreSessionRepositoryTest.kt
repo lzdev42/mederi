@@ -93,7 +93,7 @@ class ArCoreSessionRepositoryTest {
         data class Call(val kind: String, val ids: List<String>, val extra: List<String>)
         val calls = mutableListOf<Call>()
         val core = object : AiCore by MockAiCore(UnconfinedTestDispatcher(testScheduler)) {
-            override suspend fun resolveQuestion(conversationId: String, questionId: String, answers: List<List<String>>): Result<Unit> {
+            override suspend fun resolveQuestion(conversationId: String, questionId: String, answers: List<List<String>>, declined: Boolean, declineReason: String?): Result<Unit> {
                 calls += Call("resolveQuestion", listOf(conversationId, questionId), answers.flatten())
                 return Result.success(Unit)
             }
@@ -217,8 +217,8 @@ class ArCoreSessionRepositoryTest {
         assertEquals("/tmp/mederi-ui", item.path)
         assertEquals("main", item.branch)
         assertEquals("full", item.sandboxMode)
-        // Project 无会话级数据：model / reasoning 等保持 ArWorkspaceItem 数据类默认
-        assertEquals("nex-n2.6", item.model)
+        // Project 无模型数据：model 保持空串默认（无 mock 假默认），由生效模型解析回落
+        assertEquals("", item.model)
         assertEquals("HIGH", item.reasoning)
         // id 来自真实 core（MockAiCore 的 proj_ 前缀），非 UI 自造
         assertTrue(item.id.startsWith("proj_"))
@@ -273,7 +273,7 @@ class ArCoreSessionRepositoryTest {
     fun `observeMcpServers is a cold flow fetching once per subscription`() = runTest {
         var fetches = 0
         val core = object : AiCore by MockAiCore(UnconfinedTestDispatcher(testScheduler)) {
-            override suspend fun listMcpServers(): Result<List<McpServerItem>> {
+            override suspend fun listMcpServers(projectId: String?): Result<List<McpServerItem>> {
                 fetches++
                 return Result.success(
                     listOf(McpServerItem(name = "fs", enabled = true, toolCount = 12, summary = "文件系统"))
@@ -282,8 +282,8 @@ class ArCoreSessionRepositoryTest {
         }
         val repository = ArCoreRepository(core, FakePreferences())
 
-        val first = repository.observeMcpServers().first()
-        val second = repository.observeMcpServers().first()
+        val first = repository.observeMcpServers("").first()
+        val second = repository.observeMcpServers("").first()
 
         assertEquals(2, fetches)
         assertEquals(listOf("fs"), first.map { it.name })
@@ -837,12 +837,10 @@ class ArCoreSessionRepositoryTest {
     private class FakePreferences : ArAppPreferencesSource {
         override val theme: StateFlow<ArThemeMode> = MutableStateFlow(ArThemeMode.DARK).asStateFlow()
         override val language: StateFlow<String> = MutableStateFlow("").asStateFlow()
-        override val reducedMotion: StateFlow<Boolean> = MutableStateFlow(false).asStateFlow()
         private val _lastProjectId = MutableStateFlow<String?>(null)
         override val lastProjectId: StateFlow<String?> = _lastProjectId.asStateFlow()
         override suspend fun setTheme(theme: ArThemeMode) {}
         override suspend fun setLanguage(language: String) {}
-        override suspend fun setReducedMotion(enabled: Boolean) {}
         override suspend fun setLastProjectId(projectId: String?) {
             _lastProjectId.value = projectId
         }

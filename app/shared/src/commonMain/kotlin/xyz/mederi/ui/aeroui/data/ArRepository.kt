@@ -3,16 +3,34 @@ package xyz.mederi.ui.aeroui.data
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import xyz.mederi.core.contract.dto.ChatPromptInput
 import xyz.mederi.core.contract.dto.CreateProjectInput
 import xyz.mederi.core.contract.dto.UpdateConversationSettingsInput
 import xyz.mederi.core.contract.models.CoreEvent
+import xyz.mederi.core.contract.models.ArchiveWorkspaceInput
+import xyz.mederi.core.contract.models.ConversationWorkspaceInfo
+import xyz.mederi.core.contract.models.CreateWorkspaceBranchInput
+import xyz.mederi.core.contract.models.HandoffInput
+import xyz.mederi.core.contract.models.HandoffPreview
+import xyz.mederi.core.contract.models.HandoffPreviewInput
+import xyz.mederi.core.contract.models.LogChunk
 import xyz.mederi.core.contract.models.PlanDetail
 import xyz.mederi.core.contract.models.ProjectPlanItem
 import xyz.mederi.core.contract.models.ProjectDocCenterDoc
 import xyz.mederi.core.contract.models.ProjectDocCenterItem
+import xyz.mederi.core.contract.models.ProjectEnvironment
 import xyz.mederi.core.contract.models.QuestionRequest
+import xyz.mederi.core.contract.models.RecoveryPreview
+import xyz.mederi.core.contract.models.RecoveryStrategy
+import xyz.mederi.core.contract.models.RepositoryInfo
+import xyz.mederi.core.contract.models.RestoreWorkspaceInput
 import xyz.mederi.core.contract.models.UsageStatistics
+import xyz.mederi.core.contract.models.WorkspaceActionInput
+import xyz.mederi.core.contract.models.WorkspaceInfo
+import xyz.mederi.core.contract.models.WorkspaceOperation
+import xyz.mederi.core.contract.models.WorkspaceRecoveryInput
+import xyz.mederi.core.contract.models.WorktreeSettings
 import xyz.mederi.ui.aeroui.ArAgentJob
 import xyz.mederi.ui.aeroui.ArMessageItem
 import xyz.mederi.ui.aeroui.ArRequirementItem
@@ -72,6 +90,17 @@ interface ArRepository : ArSettingsRepository, ArOverviewRepository {
      */
     suspend fun setLastProjectId(projectId: String?)
 
+    /**
+     * [Core不存在-新增] 观察上次打开会话（设备级偏好，与 AppState 同源；null = 无记录）。
+     * 用于 ArUI 启动「恢复上次会话」；默认实现恒 null，不破坏测试替身。
+     */
+    fun observeLastSessionId(): Flow<String?> = flowOf(null)
+
+    /**
+     * [Core不存在-新增] 记录上次打开会话（null = 清除记录）。默认空实现，不破坏测试替身。
+     */
+    suspend fun setLastSessionId(sessionId: String?) {}
+
     /** [Core需改动] 观察全部助理会话（ArSessionType.ASSISTANT_MAIN 与 ASSISTANT_SIDE）；Core 目前无独立 assistant 会话类型字段 */
     fun observeAssistantSessions(): Flow<List<ArSessionItem>>
 
@@ -115,7 +144,13 @@ interface ArRepository : ArSettingsRepository, ArOverviewRepository {
     fun observeSubagent(sessionId: String, agentId: String): Flow<SubagentState?>
 
     /** [Core已有] 对应 `AiCore.resolveQuestion` */
-    suspend fun resolveQuestion(conversationId: String, questionId: String, answers: List<List<String>>): Result<Unit>
+    suspend fun resolveQuestion(
+        conversationId: String,
+        questionId: String,
+        answers: List<List<String>>,
+        declined: Boolean = false,
+        declineReason: String? = null,
+    ): Result<Unit>
 
     /**
      * [Core已有] 读取会话当前挂起的提问（core 内存真相）；无挂起返回 null。
@@ -126,6 +161,10 @@ interface ArRepository : ArSettingsRepository, ArOverviewRepository {
 
     /** [Core已有] 对应 `AiCore.resolvePlanApproval` */
     suspend fun resolvePlanApproval(conversationId: String, planId: String, approved: Boolean): Result<Unit>
+
+    /** [Core已有] 对应 `AiCore.resolvePlanVoidRequest`：批准作废或保留计划。 */
+    suspend fun resolvePlanVoidRequest(conversationId: String, planId: String, approved: Boolean): Result<Unit> =
+        error("resolvePlanVoidRequest is not supported by ${this::class.simpleName}")
 
     /** [Core已有] 对应 `AiCore.resolveExecutionApproval` */
     suspend fun resolveExecutionApproval(conversationId: String, requestId: String, approved: Boolean): Result<Unit>
@@ -272,5 +311,99 @@ interface ArRepository : ArSettingsRepository, ArOverviewRepository {
 
     /** [Core已有] 对应 `AiCore.stopSubagent` */
     suspend fun cancelAgentJob(jobId: String): Result<Unit>
+
+    // ─── Worktree 工作区管理域（D05，透传 AiCore，默认失败不伪造） ───
+
+    /** [Core已有] 对应 `AiCore.getRepositoryInfo` */
+    suspend fun getRepositoryInfo(projectId: String): Result<RepositoryInfo> =
+        Result.failure(UnsupportedOperationException("Workspace operations unavailable"))
+
+    /** [Core已有] 对应 `AiCore.listWorkspaces` */
+    suspend fun listWorkspaces(projectId: String): Result<List<WorkspaceInfo>> =
+        Result.failure(UnsupportedOperationException("Workspace operations unavailable"))
+
+    /** [Core已有] 对应 `AiCore.getConversationWorkspace` */
+    suspend fun getConversationWorkspace(sessionId: String): Result<ConversationWorkspaceInfo> =
+        Result.failure(UnsupportedOperationException("Workspace operations unavailable"))
+
+    /** [Core已有] 对应 `AiCore.getWorkspaceOperation` */
+    suspend fun getWorkspaceOperation(operationId: String): Result<WorkspaceOperation> =
+        Result.failure(UnsupportedOperationException("Workspace operations unavailable"))
+
+    /** [Core已有] 对应 `AiCore.listWorkspaceOperations` */
+    suspend fun listWorkspaceOperations(projectId: String): Result<List<WorkspaceOperation>> =
+        Result.failure(UnsupportedOperationException("Workspace operations unavailable"))
+
+    /** [Core已有] 对应 `AiCore.getWorkspaceOperationLog` */
+    suspend fun getWorkspaceOperationLog(operationId: String, afterOffset: Long = 0L, maxBytes: Int = 262144): Result<LogChunk> =
+        Result.failure(UnsupportedOperationException("Workspace operations unavailable"))
+
+    /** [Core已有] 对应 `AiCore.previewWorkspaceHandoff` */
+    suspend fun previewWorkspaceHandoff(sessionId: String, input: HandoffPreviewInput): Result<HandoffPreview> =
+        Result.failure(UnsupportedOperationException("Workspace operations unavailable"))
+
+    /** [Core已有] 对应 `AiCore.handoffWorkspace` */
+    suspend fun handoffWorkspace(sessionId: String, input: HandoffInput): Result<WorkspaceOperation> =
+        Result.failure(UnsupportedOperationException("Workspace operations unavailable"))
+
+    /** [Core已有] 对应 `AiCore.restoreWorkspace` */
+    suspend fun restoreWorkspace(workspaceId: String, input: RestoreWorkspaceInput): Result<WorkspaceOperation> =
+        Result.failure(UnsupportedOperationException("Workspace operations unavailable"))
+
+    /** [Core已有] 对应 `AiCore.archiveWorkspace` */
+    suspend fun archiveWorkspace(workspaceId: String, input: ArchiveWorkspaceInput): Result<WorkspaceOperation> =
+        Result.failure(UnsupportedOperationException("Workspace operations unavailable"))
+
+    /** [Core已有] 对应 `AiCore.createWorkspaceBranch` */
+    suspend fun createWorkspaceBranch(workspaceId: String, input: CreateWorkspaceBranchInput): Result<WorkspaceInfo> =
+        Result.failure(UnsupportedOperationException("Workspace operations unavailable"))
+
+    /** [Core已有] 对应 `AiCore.cancelWorkspaceOperation` */
+    suspend fun cancelWorkspaceOperation(operationId: String): Result<WorkspaceOperation> =
+        Result.failure(UnsupportedOperationException("Workspace operations unavailable"))
+
+    /** [Core已有] 对应 `AiCore.retryWorkspacePreparation` */
+    suspend fun retryWorkspacePreparation(sessionId: String, failedOperationId: String, requestId: String): Result<WorkspaceOperation> =
+        Result.failure(UnsupportedOperationException("Workspace operations unavailable"))
+
+    /** [Core已有] 对应 `AiCore.retryWorkspaceSetup` */
+    suspend fun retryWorkspaceSetup(workspaceId: String, failedOperationId: String, expectedEnvironmentHash: String, requestId: String): Result<WorkspaceOperation> =
+        Result.failure(UnsupportedOperationException("Workspace operations unavailable"))
+
+    /** [Core已有] 对应 `AiCore.previewWorkspaceRecovery` */
+    suspend fun previewWorkspaceRecovery(operationId: String, strategy: RecoveryStrategy, snapshotId: String? = null, keepWorkspaceId: String? = null): Result<RecoveryPreview> =
+        Result.failure(UnsupportedOperationException("Workspace operations unavailable"))
+
+    /** [Core已有] 对应 `AiCore.recoverWorkspaceOperation` */
+    suspend fun recoverWorkspaceOperation(operationId: String, input: WorkspaceRecoveryInput): Result<WorkspaceOperation> =
+        Result.failure(UnsupportedOperationException("Workspace operations unavailable"))
+
+    /** [Core已有] 对应 `AiCore.getWorktreeSettings` */
+    suspend fun getWorktreeSettings(): Result<WorktreeSettings> =
+        Result.failure(UnsupportedOperationException("Workspace operations unavailable"))
+
+    /** [Core已有] 对应 `AiCore.updateWorktreeSettings` */
+    suspend fun updateWorktreeSettings(settings: WorktreeSettings): Result<WorktreeSettings> =
+        Result.failure(UnsupportedOperationException("Workspace operations unavailable"))
+
+    /** [Core已有] 对应 `AiCore.listProjectEnvironments` */
+    suspend fun listProjectEnvironments(projectId: String, workspaceId: String? = null): Result<List<ProjectEnvironment>> =
+        Result.failure(UnsupportedOperationException("Workspace operations unavailable"))
+
+    /** [Core已有] 对应 `AiCore.saveProjectEnvironment` */
+    suspend fun saveProjectEnvironment(projectId: String, environment: ProjectEnvironment, expectedVersion: Long, workspaceId: String? = null): Result<ProjectEnvironment> =
+        Result.failure(UnsupportedOperationException("Workspace operations unavailable"))
+
+    /** [Core已有] 对应 `AiCore.runWorkspaceAction` */
+    suspend fun runWorkspaceAction(workspaceId: String, input: WorkspaceActionInput): Result<WorkspaceOperation> =
+        Result.failure(UnsupportedOperationException("Workspace operations unavailable"))
+
+    /** [Core已有] 对应 `AiCore.setConversationPinned`（归一为 Result<Unit>） */
+    suspend fun setConversationPinned(sessionId: String, pinned: Boolean): Result<Unit> =
+        Result.failure(UnsupportedOperationException("Workspace operations unavailable"))
+
+    /** [Core已有] 对应 `AiCore.setConversationArchived`（归一为 Result<Unit>） */
+    suspend fun setConversationArchived(sessionId: String, archived: Boolean, requestId: String): Result<Unit> =
+        Result.failure(UnsupportedOperationException("Workspace operations unavailable"))
 
 }

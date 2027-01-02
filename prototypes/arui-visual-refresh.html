@@ -1,0 +1,653 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ArUI 视觉重设计演示 · 深色 / 鼠尾草绿</title>
+<style>
+  :root{
+    --bg:#101112;
+    --panel:#151718;
+    --surface:#1a1d1f;
+    --surface-2:#202427;
+    --input:#141617;
+    --hover:rgba(255,255,255,.05);
+    --line:rgba(255,255,255,.07);
+    --line-strong:rgba(255,255,255,.13);
+    --text:#E7E9E6;
+    --text-2:#9AA09C;
+    --text-3:#666C68;
+    --accent:#7EA698;
+    --accent-bright:#A6C6B9;
+    --accent-soft:rgba(126,166,152,.13);
+    --accent-line:rgba(126,166,152,.36);
+    --segment-track:rgba(255,255,255,.055);
+    --segment-pill:#26292b;
+    --radius-control:8px;
+    --radius-card:12px;
+  }
+  *{box-sizing:border-box;margin:0;padding:0;}
+  html,body{height:100%;}
+  body{
+    background:#0c0d0e;color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",Roboto,sans-serif;
+    display:flex;align-items:center;justify-content:center;padding:20px;min-height:100vh;
+    -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;
+  }
+  button{font:inherit;color:inherit;background:none;border:none;cursor:pointer;}
+  svg{display:block;}
+
+  /* ── 演示条（窗口外） ── */
+  .stage{display:flex;flex-direction:column;gap:12px;align-items:center;}
+  .demobar{display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--text-3);}
+  .demobar .dbtn{
+    height:30px;padding:0 14px;border-radius:999px;border:1px solid var(--line);
+    color:var(--text-2);font-size:12px;transition:all .14s ease;
+  }
+  .demobar .dbtn:hover{color:var(--text);border-color:var(--line-strong);}
+  .demobar .dbtn.on{background:var(--accent-soft);border-color:var(--accent-line);color:var(--accent-bright);}
+  .demobar .sep{width:1px;height:16px;background:var(--line);margin:0 4px;}
+
+  /* ── 桌面窗口 1280×800 ── */
+  .app{
+    position:relative;width:1280px;height:800px;border-radius:14px;overflow:hidden;
+    background:var(--bg);border:1px solid var(--line);
+    display:flex;flex-direction:column;flex-shrink:0;
+    box-shadow:0 24px 60px rgba(0,0,0,.45);
+  }
+
+  /* 顶栏已删除：资源/主题/设置移入左栏底部 footer */
+  .body{flex:1;min-height:0;display:flex;position:relative;}
+
+  /* ── 左栏 400 ── */
+  .rail{
+    width:400px;flex-shrink:0;height:100%;
+    border-right:1px solid var(--line);
+    background:var(--panel);
+    display:flex;flex-direction:column;
+    transition:width .22s cubic-bezier(.4,0,.2,1), opacity .18s ease;
+    overflow:hidden;
+  }
+  .app.rail-collapsed .rail{width:0;opacity:0;border-right-color:transparent;}
+
+  .rail-head{
+    position:relative;height:46px;flex-shrink:0;
+    display:flex;align-items:center;justify-content:center;
+    padding:0 14px;
+  }
+  .segment{
+    display:flex;align-items:center;gap:2px;padding:3px;
+    background:var(--segment-track);border-radius:999px;
+    border:1px solid rgba(255,255,255,.05);
+  }
+  .seg-tab{
+    height:26px;padding:0 18px;border-radius:999px;font-size:12px;color:var(--text-3);
+    display:grid;place-items:center;transition:all .16s ease;letter-spacing:.2px;
+  }
+  .seg-tab:hover{color:var(--text-2);}
+  .seg-tab.on{background:var(--segment-pill);color:var(--text);border:1px solid var(--line-strong);}
+  .rail-collapse{
+    position:absolute;right:10px;top:50%;transform:translateY(-50%);
+    width:28px;height:28px;border-radius:8px;display:grid;place-items:center;color:var(--text-3);
+    transition:all .14s ease;
+  }
+  .rail-collapse:hover{background:var(--hover);color:var(--text);}
+
+  .new-session{
+    height:34px;margin:0 10px 8px;padding:0 10px;border-radius:8px;
+    display:flex;align-items:center;gap:8px;color:var(--text-2);
+    font-size:12.5px;flex-shrink:0;
+    background:rgba(255,255,255,.028);border:1px solid var(--line);
+    transition:all .14s ease;
+  }
+  .new-session:hover{background:rgba(255,255,255,.05);border-color:var(--line-strong);color:var(--text);}
+  .new-session .kbd{margin-left:auto;font-size:10.5px;color:var(--text-3);letter-spacing:.3px;}
+
+  .rail-scroll{flex:1;min-height:0;overflow-y:auto;padding:2px 10px 14px;}
+  .rail-scroll::-webkit-scrollbar{width:6px;}
+  .rail-scroll::-webkit-scrollbar-thumb{background:rgba(255,255,255,.08);border-radius:3px;}
+
+  /* 左栏底部 footer：设置 + 资源/主题图标 */
+  .rail-foot{
+    flex-shrink:0;border-top:1px solid var(--line);
+    display:flex;align-items:center;gap:4px;padding:8px 10px;
+  }
+  .rail-foot .foot-btn{
+    height:30px;border-radius:8px;display:flex;align-items:center;gap:8px;
+    padding:0 8px;color:var(--text-3);font-size:12px;transition:all .14s ease;
+  }
+  .rail-foot .foot-btn:hover{background:var(--hover);color:var(--text);}
+  .rail-foot .foot-spacer{flex:1;}
+  .rail-foot .foot-ic{
+    width:28px;height:28px;border-radius:8px;display:grid;place-items:center;
+    color:var(--text-3);transition:all .14s ease;
+  }
+  .rail-foot .foot-ic:hover{background:var(--hover);color:var(--text);}
+
+  .group{margin-top:14px;}
+  .group:first-child{margin-top:4px;}
+  .group-head{
+    height:30px;padding:0 8px;border-radius:6px;display:flex;align-items:center;gap:6px;
+    width:100%;text-align:left;transition:background .14s ease;
+  }
+  .group-head:hover{background:var(--hover);}
+  .group-head .ficon{color:var(--text-3);flex-shrink:0;transition:color .14s ease;}
+  .group.is-current .group-head .ficon{color:var(--accent);}
+  .group-head .gname{font-size:11.5px;font-weight:500;color:var(--text-3);letter-spacing:.2px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .group.is-current .group-head .gname{color:var(--text-2);}
+  .group-head .gcount{font-size:10.5px;color:var(--text-3);font-variant-numeric:tabular-nums;}
+  .group-list{display:none;margin-top:2px;}
+  .group.is-open .group-list{display:block;}
+
+  .srow{
+    position:relative;height:32px;border-radius:8px;padding:0 8px 0 20px;
+    display:flex;align-items:center;gap:8px;width:100%;text-align:left;
+    transition:background .14s ease;margin-top:1px;
+  }
+  .srow:hover{background:var(--hover);}
+  .srow .stitle{
+    flex:1;min-width:0;font-size:12.5px;color:var(--text-2);
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  }
+  .srow .stime{font-size:10.5px;color:var(--text-3);flex-shrink:0;font-variant-numeric:tabular-nums;}
+  .srow .sact{display:none;align-items:center;gap:2px;flex-shrink:0;}
+  .srow:hover .stime{display:none;}
+  .srow:hover .sact{display:flex;}
+  .srow .sact button{width:24px;height:24px;border-radius:6px;display:grid;place-items:center;color:var(--text-3);}
+  .srow .sact button:hover{background:rgba(255,255,255,.07);color:var(--text);}
+  .srow.sel{background:rgba(255,255,255,.055);}
+  .srow.sel .stitle{color:var(--text);font-weight:500;}
+  .srow.sel .stime{color:var(--text-2);}
+
+  /* 助理模式 */
+  .main-chat{
+    height:44px;border-radius:10px;background:var(--surface);border:1px solid var(--line);
+    display:flex;align-items:center;gap:10px;padding:0 12px;margin:14px 0 4px;width:100%;text-align:left;
+    transition:all .14s ease;
+  }
+  .main-chat:hover{border-color:var(--line-strong);}
+  .main-chat .mtitle{flex:1;font-size:12.5px;font-weight:500;color:var(--text);}
+  .main-chat .badge{font-size:10px;color:var(--accent-bright);background:var(--accent-soft);padding:2px 7px;border-radius:999px;}
+  .sub-label{font-size:10.5px;color:var(--text-3);padding:14px 8px 6px;letter-spacing:.4px;}
+
+  /* 左栏收起后的展开标签 */
+  .rail-tab{
+    position:absolute;left:0;top:14px;width:20px;height:32px;border-radius:0 8px 8px 0;
+    background:var(--surface-2);border:1px solid var(--line-strong);border-left:none;
+    display:none;align-items:center;justify-content:center;color:var(--text-2);z-index:3;
+  }
+  .app.rail-collapsed .rail-tab{display:flex;}
+  .rail-tab:hover{color:var(--text);}
+
+  /* ── 主区 ── */
+  .main{flex:1;min-width:0;display:flex;flex-direction:column;position:relative;}
+
+  /* 首页 */
+  .home{flex:1;display:none;align-items:center;justify-content:center;padding:0 40px 40px;}
+  .app[data-view="home"] .home{display:flex;}
+  .hero{width:100%;max-width:720px;display:flex;flex-direction:column;align-items:center;}
+  .hero .logo{
+    width:56px;height:56px;border-radius:16px;background:var(--accent-soft);
+    display:grid;place-items:center;color:var(--accent-bright);
+  }
+  .hero h1{font-size:22px;font-weight:500;letter-spacing:.4px;margin-top:18px;}
+  .hero .sub{font-size:12.5px;color:var(--text-3);margin-top:8px;}
+
+  .composer{
+    margin-top:26px;width:100%;border-radius:14px;background:var(--surface);
+    border:1px solid var(--line);padding:14px 16px 10px;
+    transition:border-color .16s ease, box-shadow .16s ease;
+  }
+  .composer:focus-within{border-color:var(--accent-line);box-shadow:0 0 0 3px rgba(126,166,152,.08);}
+  .composer textarea{
+    width:100%;resize:none;border:none;outline:none;background:transparent;
+    color:var(--text);font-size:13px;line-height:1.6;min-height:44px;
+  }
+  .composer textarea::placeholder{color:var(--text-3);}
+  .composer-foot{display:flex;align-items:center;gap:6px;margin-top:8px;}
+  .chip{
+    height:26px;padding:0 10px;border-radius:999px;display:inline-flex;align-items:center;gap:5px;
+    font-size:11px;color:var(--text-2);background:rgba(255,255,255,.04);
+    border:1px solid transparent;transition:all .14s ease;
+  }
+  .chip:hover{color:var(--text);background:rgba(255,255,255,.07);}
+  .chip.accent{color:var(--accent-bright);background:var(--accent-soft);border-color:rgba(126,166,152,.22);}
+  .chip .dot{width:5px;height:5px;border-radius:50%;background:currentColor;opacity:.7;}
+  .send{
+    margin-left:auto;width:30px;height:30px;border-radius:999px;background:var(--accent);
+    color:#101413;display:grid;place-items:center;transition:opacity .14s ease;
+  }
+  .send.off{opacity:.32;pointer-events:none;}
+
+  /* 对话 */
+  .chat{flex:1;display:none;flex-direction:column;min-height:0;}
+  .app[data-view="chat"] .chat{display:flex;}
+  .chat-scroll{flex:1;min-height:0;overflow-y:auto;padding:22px 32px 20px;}
+  .chat-scroll::-webkit-scrollbar{width:6px;}
+  .chat-scroll::-webkit-scrollbar-thumb{background:rgba(255,255,255,.08);border-radius:3px;}
+  .chat-col{max-width:760px;margin:0 auto;display:flex;flex-direction:column;gap:16px;}
+
+  .msg-user{
+    align-self:flex-end;max-width:620px;background:rgba(255,255,255,.055);
+    border:1px solid rgba(255,255,255,.05);border-radius:12px;padding:10px 14px;
+    font-size:13px;line-height:1.65;color:var(--text);
+  }
+  .msg-ai{font-size:13px;line-height:1.75;color:#DCE0DC;padding:0 2px;}
+  .msg-ai p+p{margin-top:10px;}
+  .step-line{font-size:12px;color:var(--text-3);}
+
+  .ecard{
+    height:38px;border-radius:10px;border:1px solid var(--line);background:var(--surface);
+    display:flex;align-items:center;gap:10px;padding:0 12px;font-size:12px;color:var(--text-2);
+  }
+  .ecard .lead{width:20px;height:20px;border-radius:6px;background:rgba(255,255,255,.05);display:grid;place-items:center;color:var(--text-2);}
+  .ecard .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .ecard .meta{font-size:10.5px;color:var(--text-3);}
+  .ecard .chev{color:var(--text-3);}
+
+  /* 问询卡（重点：选项加高、垂直居中、最多 3 行换行） */
+  .qcard{
+    border-radius:12px;border:1px solid var(--line);background:var(--surface);padding:14px 16px 16px;
+    display:flex;flex-direction:column;gap:12px;
+  }
+  .qcard .qhead{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-2);}
+  .qcard .qhead .lead{width:18px;height:18px;border-radius:6px;background:var(--accent-soft);display:grid;place-items:center;color:var(--accent-bright);}
+  .qcard .prompt{font-size:13px;line-height:1.6;color:var(--text);}
+  .qopts{display:flex;flex-direction:column;gap:8px;}
+  .qopt{
+    display:flex;align-items:center;gap:10px;padding:9px 12px;min-height:36px;
+    border-radius:10px;border:1px solid var(--line);background:transparent;
+    text-align:left;width:100%;transition:all .14s ease;
+  }
+  .qopt:hover{border-color:var(--line-strong);background:var(--hover);}
+  .qopt .radio{
+    width:14px;height:14px;border-radius:50%;border:1.5px solid #4C5451;flex:none;
+    display:grid;place-items:center;transition:all .14s ease;
+  }
+  .qopt .radio i{width:6px;height:6px;border-radius:50%;background:var(--accent-soft);opacity:0;transition:opacity .14s ease;}
+  .qopt .qtext{
+    flex:1;min-width:0;font-size:12.5px;line-height:1.55;color:var(--text-2);
+    white-space:normal;word-break:break-word;
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;
+  }
+  .qopt.on{border-color:var(--accent-line);background:var(--accent-soft);}
+  .qopt.on .radio{border-color:var(--accent);}
+  .qopt.on .radio i{opacity:1;}
+  .qopt.on .qtext{color:var(--text);}
+  .qactions{display:flex;justify-content:flex-end;gap:8px;margin-top:2px;}
+  .btn{height:30px;padding:0 14px;border-radius:8px;font-size:12px;transition:all .14s ease;}
+  .btn.ghost{color:var(--text-2);}
+  .btn.ghost:hover{color:var(--text);background:var(--hover);}
+  .btn.primary{background:var(--accent);color:#101413;font-weight:500;}
+  .btn.primary:hover{background:var(--accent-bright);}
+
+  /* 旧样式对照（仅演示对比，默认隐藏） */
+  .legacy{display:none;}
+  .app.show-legacy .legacy{display:flex;flex-direction:column;gap:8px;opacity:.92;}
+  .app.show-legacy .qopts.new{display:none;}
+  .legacy .qhead{font-size:11.5px;color:var(--text-3);}
+  .legacy .lopt{
+    height:28px;padding:0 10px;border-radius:8px;border:1px solid var(--line);
+    display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text-2);
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  .legacy .lopt .tag{font-size:9.5px;color:var(--text-3);margin-left:auto;flex-shrink:0;}
+
+  .chat-composer{padding:0 32px 20px;flex-shrink:0;}
+  .chat-composer .composer{margin-top:0;max-width:760px;margin-left:auto;margin-right:auto;}
+
+  .toast{
+    position:absolute;left:50%;bottom:22px;transform:translateX(-50%) translateY(10px);
+    background:#202427;border:1px solid var(--line-strong);border-radius:999px;
+    padding:7px 14px;font-size:11.5px;color:var(--text-2);opacity:0;pointer-events:none;
+    transition:all .18s ease;z-index:5;
+  }
+  .toast.show{opacity:1;transform:translateX(-50%) translateY(0);}
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="demobar">
+    <button class="dbtn on" data-view="home">首页</button>
+    <button class="dbtn" data-view="chat">对话 · 问询卡</button>
+    <span class="sep"></span>
+    <button class="dbtn" id="legacyBtn">旧样式对照</button>
+  </div>
+
+  <div class="app" id="app" data-view="home">
+    <div class="body">
+      <!-- 收起态展开标签 -->
+      <button class="rail-tab" id="railTab" title="展开左栏">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
+      </button>
+
+      <!-- 左栏 -->
+      <aside class="rail" id="rail">
+        <div class="rail-head">
+          <div class="segment" id="segment">
+            <button class="seg-tab" data-mode="assistant">助理</button>
+            <button class="seg-tab on" data-mode="work">工作</button>
+          </div>
+          <button class="rail-collapse" id="collapseBtn" title="收起左栏">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/></svg>
+          </button>
+        </div>
+
+        <!-- 工作模式 -->
+        <div id="workPane" style="display:flex;flex-direction:column;flex:1;min-height:0;">
+          <button class="new-session" id="newBtn">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+            <span>新建会话</span>
+            <span class="kbd">⌘N</span>
+          </button>
+          <div class="rail-scroll">
+            <div class="group is-current is-open">
+              <button class="group-head">
+                <svg class="ficon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+                <span class="gname">Mederi</span>
+              </button>
+              <div class="group-list">
+                <button class="srow sel">
+                  <span class="stitle">ArUI 左栏手风琴设计</span>
+                  <span class="stime">刚刚</span>
+                  <span class="sact">
+                    <button title="重命名"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>
+                    <button title="删除"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg></button>
+                  </span>
+                </button>
+                <button class="srow">
+                  <span class="stitle">修复 Responses 空输出 400</span>
+                  <span class="stime">12 分钟前</span>
+                  <span class="sact">
+                    <button title="重命名"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>
+                    <button title="删除"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg></button>
+                  </span>
+                </button>
+                <button class="srow">
+                  <span class="stitle">模型元数据升级：端点能力优先</span>
+                  <span class="stime">1 小时前</span>
+                  <span class="sact">
+                    <button title="重命名"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>
+                    <button title="删除"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg></button>
+                  </span>
+                </button>
+                <button class="srow">
+                  <span class="stitle">提示词系统维护债清理</span>
+                  <span class="stime">昨天</span>
+                  <span class="sact">
+                    <button title="重命名"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>
+                    <button title="删除"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg></button>
+                  </span>
+                </button>
+                <button class="srow">
+                  <span class="stitle">计划修订体系落地</span>
+                  <span class="stime">2 天前</span>
+                  <span class="sact">
+                    <button title="重命名"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>
+                    <button title="删除"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg></button>
+                  </span>
+                </button>
+                <button class="srow">
+                  <span class="stitle">子代理状态滞留与看门狗</span>
+                  <span class="stime">3 天前</span>
+                  <span class="sact">
+                    <button title="重命名"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>
+                    <button title="删除"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg></button>
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <div class="group">
+              <button class="group-head">
+                <svg class="ficon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+                <span class="gname">mederi-web</span>
+              </button>
+              <div class="group-list">
+                <button class="srow"><span class="stitle">Landing 页重写</span><span class="stime">2 天前</span><span class="sact"><button title="重命名"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button><button title="删除"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg></button></span></button>
+                <button class="srow"><span class="stitle">SEO 元数据梳理</span><span class="stime">3 天前</span><span class="sact"><button title="重命名"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button><button title="删除"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg></button></span></button>
+                <button class="srow"><span class="stitle">图片压缩管线</span><span class="stime">上周</span><span class="sact"><button title="重命名"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button><button title="删除"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg></button></span></button>
+              </div>
+            </div>
+
+            <div class="group">
+              <button class="group-head">
+                <svg class="ficon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+                <span class="gname">browser-harness</span>
+              </button>
+              <div class="group-list">
+                <button class="srow"><span class="stitle">Camoufox 升级接入</span><span class="stime">上周</span><span class="sact"><button title="重命名"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button><button title="删除"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg></button></span></button>
+                <button class="srow"><span class="stitle">指纹设置面板</span><span class="stime">2 周前</span><span class="sact"><button title="重命名"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button><button title="删除"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg></button></span></button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 助理模式 -->
+        <div id="assistantPane" style="display:none;flex-direction:column;flex:1;min-height:0;">
+          <div class="rail-scroll" style="padding-top:0;">
+            <button class="main-chat sel" id="mainChat">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--accent-bright)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 2.6 5.6 6 .7-4.4 4.2 1.1 6L12 16.6 6.7 19.5l1.1-6L3.4 9.3l6-.7Z"/></svg>
+              <span class="mtitle">主要聊天</span>
+              <span class="badge">主聊</span>
+            </button>
+            <div class="sub-label">旁聊</div>
+            <button class="srow"><span class="stitle">明天的日程安排</span><span class="stime">5 分钟前</span></button>
+            <button class="srow"><span class="stitle">整理会议纪要</span><span class="stime">2 小时前</span></button>
+            <button class="srow"><span class="stitle">帮我看下这份周报</span><span class="stime">昨天</span></button>
+          </div>
+          <button class="new-session" id="newSideBtn" style="margin:0 10px 12px;border-top:1px solid var(--line);border-radius:0 0 8px 8px;padding-top:6px;">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+            <span>新建旁聊</span>
+          </button>
+        </div>
+
+        <!-- 左栏底部：设置 + 资源消耗 + 主题（原顶栏右上角） -->
+        <div class="rail-foot">
+          <button class="foot-btn" title="设置">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>
+            <span>设置</span>
+          </button>
+          <span class="foot-spacer"></span>
+          <button class="foot-ic" title="资源消耗"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17V9M9 14V5M14 15V8M19 8V4"/></svg></button>
+          <button class="foot-ic" title="主题"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg></button>
+        </div>
+      </aside>
+
+      <!-- 主区 -->
+      <main class="main">
+        <!-- 首页 -->
+        <section class="home">
+          <div class="hero">
+            <div class="logo">
+              <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 4 6v6c0 5 3.4 8.4 8 10 4.6-1.6 8-5 8-10V6l-8-4Z"/></svg>
+            </div>
+            <h1>开始一件新的事</h1>
+            <p class="sub" id="heroSub">选择工作区指派 Agent 任务，或记录新的需求与规格</p>
+            <div class="composer">
+              <textarea id="heroInput" rows="2" placeholder="说说你想做什么…"></textarea>
+              <div class="composer-foot">
+                <span class="chip accent">Mederi</span>
+                <span class="chip">受控沙盒</span>
+                <span class="chip">需要批准</span>
+                <span class="chip">GPT-5 · 中</span>
+                <button class="send off" id="heroSend" title="发送">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 对话 -->
+        <section class="chat">
+          <div class="chat-scroll">
+            <div class="chat-col">
+              <div class="msg-user">把 ask_user 的选项框改高一点，文字要垂直居中，长选项允许换到 3 行看完。</div>
+
+              <div class="step-line">已派发 1 个子任务 · ArQuestionCard 选项行样式</div>
+
+              <div class="ecard">
+                <span class="lead"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/></svg></span>
+                <span class="t">子任务 · 读 ArQuestionCard.kt / ArSelectableRow.kt</span>
+                <span class="meta">已完成</span>
+                <span class="chev"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg></span>
+              </div>
+
+              <div class="msg-ai">
+                <p>根因不在字体：选项行写死了 28dp 高度，而外层容器默认贴顶对齐，字就被压在上沿。换成最小高度 + 垂直居中，长选项放开到 3 行。</p>
+              </div>
+
+              <div class="qcard">
+                <div class="qhead">
+                  <span class="lead"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.4 2.3c-.6.3-.9.8-.9 1.4v.4"/><path d="M12 17h.01"/></svg></span>
+                  <span>需要你确认 · 1 个问题</span>
+                </div>
+                <div class="prompt">选项行调整的范围怎么定？</div>
+                <div class="qopts new" id="qoptsNew">
+                  <button class="qopt on" data-single="1">
+                    <span class="radio"><i></i></span>
+                    <span class="qtext">只改问询卡（ask_user）的选项行：最小高度 36、文字垂直居中、长选项换行最多 3 行；其余可选中行保持现状</span>
+                  </button>
+                  <button class="qopt">
+                    <span class="radio"><i></i></span>
+                    <span class="qtext">把全部可选行（设置页选择行、菜单项、下拉选择器）统一到同一个三档控件高度，一次做干净</span>
+                  </button>
+                  <button class="qopt">
+                    <span class="radio"><i></i></span>
+                    <span class="qtext">先只改高度和居中，换行行数暂不动</span>
+                  </button>
+                </div>
+                <div class="legacy" id="legacyNew">
+                  <div class="qhead">当前（对照）</div>
+                  <div class="lopt"><span class="radio" style="width:12px;height:12px;border-radius:50%;border:1.5px solid #4C5451;flex:none;"></span>只改问询卡（ask_user）的选项行：最小高度 36、文字垂直居中…<span class="tag">被截断</span></div>
+                  <div class="lopt"><span class="radio" style="width:12px;height:12px;border-radius:50%;border:1.5px solid #4C5451;flex:none;"></span>把全部可选行（设置页选择行、菜单项、下拉选择器）统一…<span class="tag">被截断</span></div>
+                  <div class="lopt"><span class="radio" style="width:12px;height:12px;border-radius:50%;border:1.5px solid #4C5451;flex:none;"></span>先只改高度和居中，换行行数暂不动</div>
+                </div>
+                <div class="qactions">
+                  <button class="btn ghost">跳过</button>
+                  <button class="btn primary">提交回答</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="chat-composer">
+            <div class="composer">
+              <textarea rows="1" placeholder="继续对话…"></textarea>
+              <div class="composer-foot">
+                <span class="chip accent">Mederi</span>
+                <span class="chip">需要批准</span>
+                <span class="chip">GPT-5 · 中</span>
+                <button class="send" title="发送">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <div class="toast" id="toast"></div>
+  </div>
+</div>
+
+<script>
+  const app = document.getElementById('app');
+  const toastEl = document.getElementById('toast');
+  let toastTimer = null;
+  function toast(text){
+    toastEl.textContent = text;
+    toastEl.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl.classList.remove('show'), 1500);
+  }
+
+  // 演示条：切视图
+  document.querySelectorAll('.demobar .dbtn[data-view]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.demobar .dbtn[data-view]').forEach(b => b.classList.remove('on'));
+      btn.classList.add('on');
+      app.dataset.view = btn.dataset.view;
+    });
+  });
+
+  // 旧样式对照
+  const legacyBtn = document.getElementById('legacyBtn');
+  legacyBtn.addEventListener('click', () => {
+    app.classList.toggle('show-legacy');
+    legacyBtn.classList.toggle('on', app.classList.contains('show-legacy'));
+  });
+
+  // 左栏折叠
+  document.getElementById('collapseBtn').addEventListener('click', () => app.classList.add('rail-collapsed'));
+  document.getElementById('railTab').addEventListener('click', () => app.classList.remove('rail-collapsed'));
+
+  // 模式分段切换
+  const segTabs = document.querySelectorAll('.seg-tab');
+  const workPane = document.getElementById('workPane');
+  const assistantPane = document.getElementById('assistantPane');
+  const heroSub = document.getElementById('heroSub');
+  segTabs.forEach(tab => {
+    tab.addEventListener('click', () => {
+      segTabs.forEach(t => t.classList.remove('on'));
+      tab.classList.add('on');
+      const work = tab.dataset.mode === 'work';
+      workPane.style.display = work ? 'flex' : 'none';
+      assistantPane.style.display = work ? 'none' : 'flex';
+      heroSub.textContent = work
+        ? '选择工作区指派 Agent 任务，或记录新的需求与规格'
+        : '直接开说，助理会自己安排事情';
+    });
+  });
+
+  // 手风琴展开/收起
+  document.querySelectorAll('.group-head').forEach(head => {
+    head.addEventListener('click', () => head.parentElement.classList.toggle('is-open'));
+  });
+
+  // 会话行选中
+  document.querySelectorAll('.srow').forEach(row => {
+    row.addEventListener('click', (e) => {
+      if (e.target.closest('.sact')) return;
+      document.querySelectorAll('.srow.sel').forEach(r => r.classList.remove('sel'));
+      row.classList.add('sel');
+      if (row.closest('.group')) {
+        document.getElementById('mainChat').classList.remove('sel');
+      } else {
+        document.getElementById('mainChat').classList.add('sel');
+      }
+    });
+    row.addEventListener('dblclick', () => toast('重命名（演示）'));
+  });
+  document.querySelectorAll('.sact button').forEach(b => {
+    b.addEventListener('click', (e) => { e.stopPropagation(); toast(b.title === '删除' ? '删除（演示）' : '重命名（演示）'); });
+  });
+
+  // 主聊选中
+  document.getElementById('mainChat').addEventListener('click', () => {
+    document.querySelectorAll('.srow.sel').forEach(r => r.classList.remove('sel'));
+    document.getElementById('mainChat').classList.add('sel');
+  });
+
+  // 首页输入框 → 发送按钮激活
+  const heroInput = document.getElementById('heroInput');
+  const heroSend = document.getElementById('heroSend');
+  heroInput.addEventListener('input', () => {
+    heroSend.classList.toggle('off', heroInput.value.trim().length === 0);
+  });
+
+  // 问询卡单选
+  document.querySelectorAll('#qoptsNew .qopt').forEach(opt => {
+    opt.addEventListener('click', () => {
+      document.querySelectorAll('#qoptsNew .qopt').forEach(o => o.classList.remove('on'));
+      opt.classList.add('on');
+    });
+  });
+
+  document.getElementById('newBtn').addEventListener('click', () => toast('新建会话（演示）'));
+  document.getElementById('newSideBtn').addEventListener('click', () => toast('新建旁聊（演示）'));
+</script>
+</body>
+</html>

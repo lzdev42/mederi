@@ -423,7 +423,7 @@ fun Route.v1Routes(aiCore: AiCore) {
     }
     post("/v1/sessions/{id}/questions/{questionId}") {
         val input = call.receive<ResolveQuestionInput>()
-        call.respondResult(aiCore.resolveQuestion(call.parameters["id"]!!, call.parameters["questionId"]!!, input.answers))
+        call.respondResult(aiCore.resolveQuestion(call.parameters["id"]!!, call.parameters["questionId"]!!, input.answers, input.declined, input.declineReason))
     }
     post("/v1/sessions/{id}/execution-approvals/{requestId}") {
         val input = call.receive<xyz.mederi.core.contract.models.ResolveExecutionApprovalInput>()
@@ -589,6 +589,16 @@ fun Route.v1Routes(aiCore: AiCore) {
             )
         )
     }
+    post("/v1/sessions/{id}/plans/{planId}/void-request") {
+        val input = call.receive<ResolvePlanApprovalInput>()
+        call.respondResult(
+            aiCore.resolvePlanVoidRequest(
+                call.parameters["id"]!!,
+                call.parameters["planId"]!!,
+                input.approved
+            )
+        )
+    }
     post("/v1/sessions/{id}/compress") {
         call.respondResult(aiCore.compressHistory(call.parameters["id"]!!))
     }
@@ -718,7 +728,7 @@ fun Route.v1Routes(aiCore: AiCore) {
     // ------------------------------------------------------------------
 
     get("/v1/mcp/servers") {
-        call.respondResult(aiCore.listMcpServers())
+        call.respondResult(aiCore.listMcpServers(call.request.queryParameters["projectId"]))
     }
     post("/v1/mcp/servers") {
         val input = call.receive<InstallMcpServerInput>()
@@ -730,7 +740,7 @@ fun Route.v1Routes(aiCore: AiCore) {
     }
     post("/v1/mcp/servers/{name}/enabled") {
         val input = call.receive<SetMcpServerEnabledInput>()
-        call.respondResult(aiCore.setMcpServerEnabled(call.parameters["name"]!!, input.enabled))
+        call.respondResult(aiCore.setMcpServerEnabledForProject(input.projectId, call.parameters["name"]!!, input.enabled))
     }
     delete("/v1/mcp/servers/{name}") {
         call.respondResult(aiCore.deleteMcpServer(call.parameters["name"]!!))
@@ -759,6 +769,9 @@ fun Route.v1Routes(aiCore: AiCore) {
     }
     delete("/v1/skills/{name}") {
         call.respondResult(aiCore.uninstallSkill(call.parameters["name"]!!))
+    }
+    post("/v1/skills/sync") {
+        call.respondResult(aiCore.syncSkills())
     }
 
     // ------------------------------------------------------------------
@@ -918,10 +931,6 @@ fun Route.v1Routes(aiCore: AiCore) {
         val id = call.parameters["id"] ?: return@post call.respond(HttpStatusCode.BadRequest)
         val input = call.receive<SetConversationPinnedInput>()
         call.respondResult(aiCore.setConversationPinned(id, input.pinned))
-    }
-    get("/v1/projects/{id}/archived-sessions") {
-        val id = call.parameters["id"] ?: return@get call.respond(HttpStatusCode.BadRequest)
-        call.respondResult(aiCore.listArchivedConversations(id))
     }
     get("/v1/worktree-settings") {
         call.respondResult(aiCore.getWorktreeSettings())

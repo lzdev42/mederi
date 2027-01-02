@@ -98,6 +98,7 @@ import xyz.mederi.ui.aeroui.components.ArButton
 import xyz.mederi.ui.aeroui.components.ArButtonVariant
 import xyz.mederi.ui.aeroui.components.ArIconButton
 import xyz.mederi.ui.aeroui.components.ArSurface
+import xyz.mederi.ui.aeroui.theme.ArControlSize
 import xyz.mederi.ui.aeroui.theme.ArDimens
 import xyz.mederi.ui.aeroui.theme.LocalArColors
 
@@ -210,8 +211,7 @@ internal fun ArWelcomeContent(
                         icon = FeatherIcons.X,
                         onClick = onClose,
                         contentDescription = stringResource(Res.string.ar_common_close),
-                        size = 32.dp
-                    )
+                        size = ArControlSize.L)
                 }
             }
         }

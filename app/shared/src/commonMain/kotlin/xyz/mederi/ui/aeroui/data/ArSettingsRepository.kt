@@ -1,6 +1,7 @@
 package xyz.mederi.ui.aeroui.data
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.StateFlow
 import xyz.mederi.core.contract.SandboxStatusInfo
 import xyz.mederi.core.contract.dto.*
@@ -41,6 +42,9 @@ internal interface ArRemoteControlSource {
     suspend fun retryServer()
 }
 
+/** ArUI 两侧手风琴的手动收起标记（true = 用户手动收起；默认两侧都未收起）。 */
+data class ArSidebarCollapsed(val left: Boolean = false, val right: Boolean = false)
+
 interface ArSettingsRepository {
     fun observeSettings(): Flow<ArSettingsData>
 
@@ -55,7 +59,12 @@ interface ArSettingsRepository {
 
     suspend fun setTheme(theme: ArThemeMode): Result<Unit>
     suspend fun setLanguage(language: String): Result<Unit>
-    suspend fun setReducedMotion(enabled: Boolean): Result<Unit>
+    /** ArUI 两侧手风琴手动收起标记（设备级偏好，跨重启保留）。默认实现：两侧都未收起。 */
+    fun observeSidebarCollapsed(): Flow<ArSidebarCollapsed> = flowOf(ArSidebarCollapsed())
+
+    /** 写入手动收起标记。默认实现显式失败（不静默伪装成功），真实宿主覆写。 */
+    suspend fun setSidebarCollapsed(collapsed: ArSidebarCollapsed): Result<Unit> =
+        Result.failure(UnsupportedOperationException("Sidebar collapse preferences require the real host"))
     suspend fun createCustomProvider(input: CreateCustomProviderInput): Result<ProviderConfig>
     suspend fun addBuiltinProvider(name: String, apiKey: String): Result<ProviderConfig>
     suspend fun configureProvider(providerId: String, input: ProviderUpdateInput): Result<Unit>

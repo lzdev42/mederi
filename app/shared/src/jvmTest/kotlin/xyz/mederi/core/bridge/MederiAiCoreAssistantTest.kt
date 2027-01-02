@@ -35,7 +35,7 @@ class MederiAiCoreAssistantTest {
             val configDir = File(root, "config")
             val workingDir = File(root, "working")
             val setup = Mederi.create { this.configDir = configDir.path }
-            val core = MederiAiCore(configDir.path)
+            val core = MederiAiCore(configDir.path, disableStartupNetwork = true)
             try {
                 setup.setWorkingDirectory(workingDir.path)
                 core.initialize().getOrThrow()
@@ -95,7 +95,7 @@ class MederiAiCoreAssistantTest {
             val configDir = File(root, "config")
             val workingDir = File(root, "working")
             val setup = Mederi.create { this.configDir = configDir.path }
-            val core = MederiAiCore(configDir.path)
+            val core = MederiAiCore(configDir.path, disableStartupNetwork = true)
             try {
                 // 修复前：此行方法体立即解引用 lateinit mederi，同步抛异常
                 val flow = core.observeAssistantConversations()

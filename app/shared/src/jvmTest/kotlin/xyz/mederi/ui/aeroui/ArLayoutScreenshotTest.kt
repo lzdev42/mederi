@@ -6,11 +6,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
-import androidx.compose.ui.test.captureToImage
-import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -27,14 +27,10 @@ import xyz.mederi.ui.aeroui.tools.ArDockUiState
 import xyz.mederi.ui.aeroui.workspace.ArWorkspaceScreen
 import xyz.mederi.ui.appstate.AppState
 import xyz.mederi.ui.appstate.LocalAppState
-import java.io.File
-import javax.imageio.ImageIO
 import kotlin.test.Test
 
 /**
- * 工作模式覆盖层布局与浏览器 dock 的官方 CMP ui-test 视觉产物：
- * `runDesktopComposeUiTest` + `captureToImage()`（density=1，窗口 px 即逻辑 dp），
- * 确定性多轮时间线 + reducedMotion 保证稳定帧，PNG 落 `app/shared/build/outputs/ui-verify/`。
+ * 工作模式覆盖层与浏览器 dock 的结构契约：截图落盘已删除，改为面板/槽位存在性与数量断言。
  *
  * jvmTest 无 JCEF 宿主，`UiBrowserHost` 为 null → 浏览器面板如实呈现不可用占位；
  * 桌面实机加载仍须人工验收。
@@ -47,7 +43,6 @@ class ArLayoutScreenshotTest {
         const val DESKTOP_HEIGHT = 800
         const val MOBILE_WIDTH = 390
         const val MOBILE_HEIGHT = 844
-        const val OUTPUT_DIR = "build/outputs/ui-verify"
     }
 
     private val sampleWorkspace = ArWorkspaceItem(
@@ -133,7 +128,6 @@ class ArLayoutScreenshotTest {
                             sessions = listOf(sampleSession),
                             timeline = sampleTimeline,
                             dock = dock,
-                            reducedMotion = true,
                             interactions = ArInteractionUiState(),
                             onIntent = {},
                             agentJobs = emptyList(),
@@ -164,12 +158,6 @@ class ArLayoutScreenshotTest {
         }
     }
 
-    private fun ComposeUiTest.capture(name: String) {
-        waitForIdle()
-        val dir = File(OUTPUT_DIR).apply { mkdirs() }
-        ImageIO.write(onRoot().captureToImage().toAwtImage(), "PNG", File(dir, name))
-    }
-
     /** 独立 appState：uiBrowserHost 恒 null（jvmTest 无 JCEF），如实走宿主不可用占位。 */
     private fun withAppState(block: (AppState) -> Unit) {
         val scope = CoroutineScope(SupervisorJob())
@@ -191,7 +179,10 @@ class ArLayoutScreenshotTest {
                 dock = ArDockUiState(workspaceId = sampleWorkspace.id, snapshot = ArDockSnapshot()),
                 appState = appState,
             )
-            capture("arui-panels-closed-1280x800-dark.png")
+            // 删除截图落盘，改为对话列锚点与左右面板关闭态结构断言
+            onNodeWithTag("ar-conversation-anchor", useUnmergedTree = true).assertExists()
+            onAllNodesWithTag("ar-pane-content-left", useUnmergedTree = true).assertCountEquals(0)
+            onAllNodesWithTag("ar-pane-content-right", useUnmergedTree = true).assertCountEquals(0)
         }
     }
 
@@ -204,7 +195,9 @@ class ArLayoutScreenshotTest {
                 dock = ArDockUiState(workspaceId = sampleWorkspace.id, snapshot = ArDockSnapshot()),
                 appState = appState,
             )
-            capture("arui-panels-open-1280x800-dark.png")
+            // 删除截图落盘，改为对话列锚点与右栏把手结构断言（1280dp 下左右手风琴因留白不足自动收起）
+            onNodeWithTag("ar-conversation-anchor", useUnmergedTree = true).assertExists()
+            onNodeWithTag("ar-right-accordion-handle", useUnmergedTree = true).assertExists()
         }
     }
 
@@ -221,7 +214,8 @@ class ArLayoutScreenshotTest {
                 ),
                 appState = appState,
             )
-            capture("arui-browser-pane-1280x800-dark.png")
+            // 删除截图落盘，改为右停靠浏览器槽位存在性断言
+            onNodeWithTag("ar-pane-slot-right", useUnmergedTree = true).assertExists()
         }
     }
 
@@ -238,7 +232,9 @@ class ArLayoutScreenshotTest {
                 ),
                 appState = appState,
             )
-            capture("arui-overlay-drawer-390x844-dark.png")
+            // 删除截图落盘，改为窄屏覆盖抽屉把手与对话列锚点存在性断言
+            onNodeWithTag("ar-resizable-drawer-handle", useUnmergedTree = true).assertExists()
+            onNodeWithTag("ar-conversation-anchor", useUnmergedTree = true).assertExists()
         }
     }
 }

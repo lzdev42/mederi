@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -26,9 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -81,6 +78,7 @@ import mederi.app.shared.generated.resources.ar_project_center_sessions_title
 import mederi.app.shared.generated.resources.ar_project_center_subtask_progress
 import mederi.app.shared.generated.resources.ar_project_center_unread
 import mederi.app.shared.generated.resources.ar_project_center_usage_title
+import mederi.app.shared.generated.resources.ar_project_center_void_pending
 import mederi.app.shared.generated.resources.ar_project_plan_status_approved
 import mederi.app.shared.generated.resources.ar_project_plan_status_unknown
 import org.jetbrains.compose.resources.stringResource
@@ -91,10 +89,12 @@ import xyz.mederi.currentTimeMillis
 import xyz.mederi.ui.aeroui.ArSessionItem
 import xyz.mederi.ui.aeroui.components.ArBadge
 import xyz.mederi.ui.aeroui.components.ArSurface
+import xyz.mederi.ui.aeroui.components.ArTextField
 import xyz.mederi.ui.aeroui.components.arSessionDisplayTitle
+import xyz.mederi.ui.aeroui.theme.ArControlSize
 import xyz.mederi.ui.aeroui.theme.ArDimens
 import xyz.mederi.ui.aeroui.theme.LocalArColors
-import xyz.mederi.ui.components.formatTokenShort
+import xyz.mederi.ui.common.formatTokenShort
 
 /**
  * 项目中心第四栏（仅宽容器出现）：上 = 项目文档中心，下 = 回答「需要关注什么」的仪表盘。
@@ -291,7 +291,7 @@ private fun DocCenterRow(doc: ProjectDocCenterItem, onClick: () -> Unit) {
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
                     color = if (doc.unread) colors.accentStrong else colors.textPrimary,
-                    maxLines = 2,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
@@ -366,38 +366,14 @@ private fun SessionsSection(
     Column(modifier = Modifier.fillMaxWidth().testTag("ar-project-center-sessions")) {
         BlockTitle(stringResource(Res.string.ar_project_center_sessions_title))
         Spacer(modifier = Modifier.height(8.dp))
-        ArSurface(
+        ArTextField(
+            value = query,
+            onValueChange = { query = it },
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(8.dp),
-            color = colors.bgSurfaceStrong,
-            borderColor = colors.borderSubtle,
-            borderWidth = ArDimens.BorderThin,
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                if (query.isEmpty()) {
-                    Text(
-                        text = stringResource(Res.string.ar_project_center_session_search_hint),
-                        fontSize = 10.5.sp,
-                        color = colors.textMuted,
-                    )
-                }
-                BasicTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    singleLine = true,
-                    textStyle = TextStyle(fontSize = 10.5.sp, color = colors.textPrimary),
-                    cursorBrush = SolidColor(colors.accentStrong),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("ar-project-center-session-search"),
-                )
-            }
-        }
+            placeholder = stringResource(Res.string.ar_project_center_session_search_hint),
+            size = ArControlSize.M,
+            inputTestTag = "ar-project-center-session-search",
+        )
         Spacer(modifier = Modifier.height(10.dp))
         if (visible.isEmpty()) {
             EmptyLine(stringResource(Res.string.ar_project_center_session_empty))
@@ -515,7 +491,7 @@ private fun PlanRow(plan: ProjectPlanItem, onClick: () -> Unit) {
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
                     color = colors.textPrimary,
-                    maxLines = 2,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
@@ -635,7 +611,7 @@ private fun DashboardSection(
                             text = label,
                             fontSize = 10.5.sp,
                             color = colors.textPrimary,
-                            maxLines = 2,
+                            maxLines = 3,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -686,6 +662,14 @@ private fun DashboardSection(
                             )
                         }
                         Spacer(modifier = Modifier.width(6.dp))
+                        if (plan.voidRequestPending) {
+                            ArBadge(
+                                text = stringResource(Res.string.ar_project_center_void_pending),
+                                color = colors.amberTint,
+                                textColor = colors.amber,
+                                modifier = Modifier.testTag("ar-project-center-void-pending"),
+                            )
+                        }
                         if (plan.subtasks.isNotEmpty()) {
                             Text(
                                 text = stringResource(
@@ -770,7 +754,7 @@ private fun UsageSection(
                 text = projectUsageError,
                 fontSize = 9.5.sp,
                 color = colors.textMuted,
-                maxLines = 2,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(modifier = Modifier.height(6.dp))

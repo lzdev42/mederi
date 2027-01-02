@@ -51,7 +51,7 @@ class WorkdirContractTest {
         try {
             val home = File(root, "home").apply { mkdirs() }
             System.setProperty("user.home", home.absolutePath)
-            val core = MederiAiCore(File(root, "config").path)
+            val core = MederiAiCore(File(root, "config").path, disableStartupNetwork = true)
             try {
                 core.initialize().getOrThrow()
                 val first = basename(core.observeWorkingDirectory().first())
@@ -79,7 +79,7 @@ class WorkdirContractTest {
             val target = File(root, "ws-x")
 
             val firstBasename: String
-            val firstCore = MederiAiCore(configDir.path)
+            val firstCore = MederiAiCore(configDir.path, disableStartupNetwork = true)
             try {
                 firstCore.initialize().getOrThrow()
                 firstCore.setWorkingDirectory(target.path).getOrThrow()
@@ -90,7 +90,7 @@ class WorkdirContractTest {
 
             // 同 configDir 重开 = 重启：当前值必须仍由 settings 键回填。
             val secondBasename: String
-            val secondCore = MederiAiCore(configDir.path)
+            val secondCore = MederiAiCore(configDir.path, disableStartupNetwork = true)
             try {
                 secondCore.initialize().getOrThrow()
                 secondBasename = basename(secondCore.observeWorkingDirectory().first())
@@ -115,7 +115,7 @@ class WorkdirContractTest {
         try {
             val home = File(root, "home").apply { mkdirs() }
             System.setProperty("user.home", home.absolutePath)
-            val core = MederiAiCore(File(root, "config").path)
+            val core = MederiAiCore(File(root, "config").path, disableStartupNetwork = true)
             try {
                 core.initialize().getOrThrow()
                 val paths = requireNotNull(core.runtimePaths)

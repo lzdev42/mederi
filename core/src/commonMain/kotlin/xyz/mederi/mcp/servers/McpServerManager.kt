@@ -41,8 +41,11 @@ interface McpServerManager {
      */
     suspend fun update(name: String, mcpServersJson: String): McpInstallResult
 
-    /** 启用/禁用。禁用后引擎跳过该 server；启用时自动检查可用性。不存在抛 [NoSuchElementException]。 */
-    suspend fun setEnabled(name: String, enabled: Boolean)
+    /** 项目级开关：写/删该项目的关闭名单行。不存在抛 [NoSuchElementException]。 */
+    suspend fun setProjectEnabled(projectId: String, name: String, enabled: Boolean)
+
+    /** 项目关闭名单：该项目关掉的服务名集合。 */
+    suspend fun disabledFor(projectId: String): Set<String>
 
     /** 删除。不存在抛 [NoSuchElementException]。 */
     suspend fun delete(name: String)

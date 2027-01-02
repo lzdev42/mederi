@@ -207,3 +207,41 @@ VALUES (?, ?, ?);
 deleteMcpServer:
 DELETE FROM mcp_servers
 WHERE name = ?;
+
+-- 旧全局 enabled 标志为 0 的服务（仅供一次性迁移读取）
+selectMcpServersWithEnabledZero:
+SELECT name FROM mcp_servers WHERE enabled = 0;
+
+-- 迁移搬运后把旧标志写回 1，保证迁移幂等
+clearMcpEnabledZero:
+UPDATE mcp_servers SET enabled = 1 WHERE enabled = 0;
+
+-- ============================================================
+-- 项目级 MCP 关闭名单
+-- ============================================================
+-- 行存在 = 该项目关掉该服务；无行 = 开（新项目默认全开）。
+
+CREATE TABLE IF NOT EXISTS mcp_project_disabled (
+    project_id  TEXT NOT NULL,
+    server_name TEXT NOT NULL,
+    PRIMARY KEY (project_id, server_name)
+);
+
+-- 查询指定项目关闭的服务名
+listMcpProjectDisabled:
+SELECT server_name FROM mcp_project_disabled WHERE project_id = ?;
+
+-- 关闭指定项目的指定服务（enabled=0，幂等）
+disableMcpProjectServer:
+INSERT OR REPLACE INTO mcp_project_disabled (project_id, server_name)
+VALUES (?, ?);
+
+-- 开启指定项目的指定服务（enabled=1，删除关闭行）
+enableMcpProjectServer:
+DELETE FROM mcp_project_disabled
+WHERE project_id = ? AND server_name = ?;
+
+-- 删除某服务在所有项目的关闭行（服务删除时清理孤儿行）
+deleteMcpProjectDisabledFor:
+DELETE FROM mcp_project_disabled
+WHERE server_name = ?;

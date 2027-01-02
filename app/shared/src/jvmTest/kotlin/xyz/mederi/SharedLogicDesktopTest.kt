@@ -9,12 +9,11 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.Json
-import okio.ByteString.Companion.toByteString
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.unit.Velocity
-import xyz.mederi.ui.components.ContainNestedScrollConnection
+import xyz.mederi.ui.common.ContainNestedScrollConnection
 import xyz.mederi.core.bridge.BuiltinProviders
 import xyz.mederi.core.bridge.MederiModelMapper
 import xyz.mederi.core.bridge.mapMessageErrorToStatus
@@ -25,20 +24,6 @@ import xyz.mederi.core.contract.ToolArgParser
 import xyz.mederi.core.contract.models.ChatBlock
 import xyz.mederi.core.contract.models.ToolCallState
 import xyz.mederi.core.contract.models.ToolCallUi
-import xyz.mederi.ui.ChatListItem
-import xyz.mederi.ui.WorkspaceViewModel
-import mederi.app.shared.generated.resources.Res
-import mederi.app.shared.generated.resources.err_generic
-import mederi.app.shared.generated.resources.error_brief_api
-import mederi.app.shared.generated.resources.error_brief_auth
-import mederi.app.shared.generated.resources.error_brief_cancelled
-import mederi.app.shared.generated.resources.error_brief_config
-import mederi.app.shared.generated.resources.error_brief_internal
-import mederi.app.shared.generated.resources.error_brief_network
-import mederi.app.shared.generated.resources.error_brief_rate_limit
-import mederi.app.shared.generated.resources.error_brief_serialization
-import mederi.app.shared.generated.resources.error_brief_state
-import mederi.app.shared.generated.resources.error_brief_tool
 import xyz.mederi.domain.model.Message as CoreMessage
 import xyz.mederi.domain.model.MessagePart as CoreMessagePart
 import xyz.mederi.domain.model.MessageRole
@@ -230,61 +215,6 @@ class SharedLogicDesktopTest {
     }
 
     @Test
-    fun testRestoreInputFromMessageDecomposesPastedTextAndImage() {
-        // 主指令 + 大段文本附件（PromptComposer 编码格式）+ 图片附件（data: File block）反解
-        val pastedBody = "line1\nline2\nline3"
-        val composed = xyz.mederi.util.PromptComposer.compose(
-            "请修改这段配置",
-            listOf(xyz.mederi.core.contract.models.PastedTextAttachment("p1", 1, pastedBody, 3, pastedBody.length))
-        )
-        val imgBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
-        val dataUrl = "data:image/png;base64," + imgBytes.toByteString().base64()
-        val msg = xyz.mederi.core.contract.models.ChatMessage(
-            id = "user_1",
-            conversationId = "conv_1",
-            role = xyz.mederi.core.contract.models.ChatRole.User,
-            blocks = listOf(
-                xyz.mederi.core.contract.models.ChatBlock.File(id = "f1", name = "截图.png", url = dataUrl, mimeType = "image/png"),
-                xyz.mederi.core.contract.models.ChatBlock.Text(id = "t1", text = composed)
-            ),
-            createdAt = 1000L,
-            completedAt = 1000L,
-            parentMessageId = null,
-            model = null,
-            agent = null,
-            isStreaming = false,
-            error = null
-        )
-        val restored = xyz.mederi.ui.restoreInputFromMessage(msg, "fallback")
-        assertEquals("请修改这段配置", restored.instruction, "主指令应剥离大段文本标签积分还原")
-        assertEquals(1, restored.pastedTexts.size)
-        assertEquals(pastedBody, restored.pastedTexts[0].text)
-        assertEquals(1, restored.pastedTexts[0].index, "附件 index 应重新从 1 编号")
-        assertEquals(1, restored.images.size)
-        assertEquals("截图.png", restored.images[0].name)
-        assertEquals("image/png", restored.images[0].mimeType)
-        assertTrue(restored.images[0].bytes.contentEquals(imgBytes), "图片 bytes 应从 data: URL base64 解码还原")
-        assertEquals(dataUrl, restored.images[0].base64DataUrl)
-
-        // 真实纯文本消息：主指令即全文、无附件
-        val plain = xyz.mederi.ui.restoreInputFromMessage(null, "just text")
-        assertEquals("just text", plain.instruction)
-        assertTrue(plain.pastedTexts.isEmpty())
-        assertTrue(plain.images.isEmpty())
-
-        // 带有 user_intervention 的消息回退（标签应完全剥离，还原为普通用户指令）
-        val interventionFallback = """
-            <user_intervention>
-            [System Note: The user submitted the following guidance while you were executing tools. Incorporate this guidance into your ongoing task without restarting from scratch]:
-            任务卡死了，你重调一下
-            </user_intervention>
-        """.trimIndent()
-        val restoredIntervention = xyz.mederi.ui.restoreInputFromMessage(null, interventionFallback)
-        println("[Test-Log] restoredIntervention instruction: '${restoredIntervention.instruction}'")
-        assertEquals("任务卡死了，你重调一下", restoredIntervention.instruction, "回退到引导消息时，标签必须完全剥离")
-    }
-
-    @Test
     fun testSnapshotReducerTodoUpdatedReplacesStatelessly() {
         val initialSnap = testSnapshot("conv_todo")
         val event = xyz.mederi.core.contract.models.CoreEvent(
@@ -443,7 +373,7 @@ class SharedLogicDesktopTest {
             cost = xyz.mederi.core.contract.models.CostSummary(0.0)
         )
 
-        // 1. QUESTION_REQUESTED -> status 变为 WaitingUser，TurnStatus 派生为 WaitingAnswer
+        // 1. QUESTION_REQUESTED -> status 变为 WaitingUser
         val questionEvent = xyz.mederi.core.contract.models.CoreEvent(
             type = xyz.mederi.core.contract.models.CoreEventType.QUESTION_REQUESTED,
             sessionId = "conv_q",
@@ -455,7 +385,6 @@ class SharedLogicDesktopTest {
         val waitingSnap = xyz.mederi.core.contract.SnapshotReducer.apply(initialSnap, questionEvent)
         assertEquals(xyz.mederi.core.contract.models.ConversationStatus.WaitingUser, waitingSnap.conversation.status)
         assertNotNull(waitingSnap.pendingQuestion)
-        assertEquals(xyz.mederi.ui.TurnStatus.WaitingAnswer, xyz.mederi.ui.deriveTurnStatus(waitingSnap))
 
         // 2. QUESTION_RESOLVED -> status 恢复为 Working
         val resolveEvent = xyz.mederi.core.contract.models.CoreEvent(
@@ -558,7 +487,6 @@ class SharedLogicDesktopTest {
         val waitingSnap = xyz.mederi.core.contract.SnapshotReducer.apply(initialSnap, planEvent)
         assertEquals(xyz.mederi.core.contract.models.ConversationStatus.WaitingUser, waitingSnap.conversation.status)
         assertNotNull(waitingSnap.pendingPlanApproval)
-        assertEquals(xyz.mederi.ui.TurnStatus.WaitingAnswer, xyz.mederi.ui.deriveTurnStatus(waitingSnap))
 
         // 2. PLAN_APPROVAL_RESOLVED -> status 恢复为 Working
         val resolvePlanEvent = xyz.mederi.core.contract.models.CoreEvent(
@@ -682,28 +610,12 @@ class SharedLogicDesktopTest {
         assertTrue(!afterDelta.errorIsStreamInterrupted, "MESSAGE_DELTA 后应复位断流标记")
     }
 
-    /**
-     * ask_user 挂起内联化：Running + pendingQuestion 非空 → computeChatItems 在 ask 工具行位置
-     * 改发内联 ChatListItem.QuestionCard（不再发该工具的 ToolCalls 行）；
-     * 回答后（Completed + pendingQuestion 清空）→ 工具行回归 ToolCalls，无 QuestionCard。
-     */
-    /**
-     * 有工具调用的轮次（存在 WorkTraceCard）时，所有推理一律收进 WorkTraceBlock，
-     * 外部只保留最终回复正文（"只有最终 message 不在 WorkTraceCard 里"）。
-     * 最后一个工具调用之后的总结前推理同样进卡，不再作为顶层 deliverable。
-     */
-    /**
-     * 回归测试：活跃 assistant 流式输出、轮次无工具调用、仅有真实 Reasoning 时，
-     * computeChatItems 不得同时产生"空文本占位思考条 + 真实推理条"两个 Reasoning。
-     * 历史 bug：占位思考条条件（isActiveAssistant && !turnHasFirstItem）未检查 deliverableItems，
-     * 导致占位条与真实推理重复渲染两个"思考中..."。
-     */
     @Test
     fun testRetryHintCountdownParsing() {
         val now = 1000000L
         val retryAt = now + 4000L
         val hintStr = "2/11|Inference exceeds tpm/rpm limit|$retryAt"
-        val parsed = xyz.mederi.ui.parseRetryHint(hintStr)
+        val parsed = xyz.mederi.ui.common.parseRetryHint(hintStr)
         assertNotNull(parsed)
         val remainingSec = ((parsed.retryAtMillis!! - now + 999) / 1000).coerceAtLeast(0L)
         assertEquals("2", parsed.attempt)
@@ -717,7 +629,7 @@ class SharedLogicDesktopTest {
     fun testParseRetryHintNoThirdSegment() {
         // 无第三段（delayMs 缺失，SnapshotReducer 不拼 retryAt）→ retryAtMillis == null
         val hintStr = "2/11|限流"
-        val parsed = xyz.mederi.ui.parseRetryHint(hintStr)
+        val parsed = xyz.mederi.ui.common.parseRetryHint(hintStr)
         assertNotNull(parsed, "hint 应成功解析")
         assertEquals("2", parsed.attempt)
         assertEquals("11", parsed.max)
@@ -729,7 +641,7 @@ class SharedLogicDesktopTest {
     fun testParseRetryHintServerMsgWithPipe() {
         // 右向左解析：末段是数字 → retryAt，中间是 serverMsg（可含 |）
         val hintStr = "1/3|msg with | pipe|1700000000000"
-        val parsed = xyz.mederi.ui.parseRetryHint(hintStr)
+        val parsed = xyz.mederi.ui.common.parseRetryHint(hintStr)
         assertNotNull(parsed)
         assertEquals("1", parsed.attempt)
         assertEquals("3", parsed.max)
@@ -826,44 +738,44 @@ class SharedLogicDesktopTest {
      */
     @Test
     fun testToolActionClassificationAndGrouping() {
-        val kindCmd = xyz.mederi.ui.chat.classifyToolAction("run_command")
-        val kindRead = xyz.mederi.ui.chat.classifyToolAction("read_file")
-        val kindEdit = xyz.mederi.ui.chat.classifyToolAction("edit_file")
-        val kindSearch = xyz.mederi.ui.chat.classifyToolAction("grep_search")
-        val kindList = xyz.mederi.ui.chat.classifyToolAction("list_dir")
+        val kindCmd = xyz.mederi.ui.common.classifyToolAction("run_command")
+        val kindRead = xyz.mederi.ui.common.classifyToolAction("read_file")
+        val kindEdit = xyz.mederi.ui.common.classifyToolAction("edit_file")
+        val kindSearch = xyz.mederi.ui.common.classifyToolAction("grep_search")
+        val kindList = xyz.mederi.ui.common.classifyToolAction("list_dir")
 
-        assertEquals(xyz.mederi.ui.chat.ToolActionKind.COMMAND, kindCmd)
-        assertEquals(xyz.mederi.ui.chat.ToolActionKind.READ, kindRead)
-        assertEquals(xyz.mederi.ui.chat.ToolActionKind.EDIT, kindEdit)
-        assertEquals(xyz.mederi.ui.chat.ToolActionKind.SEARCH, kindSearch)
-        assertEquals(xyz.mederi.ui.chat.ToolActionKind.LIST, kindList)
+        assertEquals(xyz.mederi.ui.common.ToolActionKind.COMMAND, kindCmd)
+        assertEquals(xyz.mederi.ui.common.ToolActionKind.READ, kindRead)
+        assertEquals(xyz.mederi.ui.common.ToolActionKind.EDIT, kindEdit)
+        assertEquals(xyz.mederi.ui.common.ToolActionKind.SEARCH, kindSearch)
+        assertEquals(xyz.mederi.ui.common.ToolActionKind.LIST, kindList)
 
         val calls = listOf(
             xyz.mederi.core.contract.models.ToolCallUi(id = "c1", name = "run_command", target = "git status", state = xyz.mederi.core.contract.models.ToolCallState.Completed(mapOf("command" to "git status"), "clean")),
             xyz.mederi.core.contract.models.ToolCallUi(id = "c2", name = "run_command", target = "git diff", state = xyz.mederi.core.contract.models.ToolCallState.Completed(mapOf("command" to "git diff"), "")),
             xyz.mederi.core.contract.models.ToolCallUi(id = "c3", name = "read_file", target = "AGENTS.md", state = xyz.mederi.core.contract.models.ToolCallState.Completed(mapOf("path" to "AGENTS.md"), "# Agents")),
-            xyz.mederi.core.contract.models.ToolCallUi(id = "c4", name = "read_file", target = "Workspace.kt", state = xyz.mederi.core.contract.models.ToolCallState.Completed(mapOf("path" to "Workspace.kt"), "class Workspace")),
+            xyz.mederi.core.contract.models.ToolCallUi(id = "c4", name = "read_file", target = "ArWorkspaceViewModel.kt", state = xyz.mederi.core.contract.models.ToolCallState.Completed(mapOf("path" to "ArWorkspaceViewModel.kt"), "class ArWorkspaceViewModel")),
             xyz.mederi.core.contract.models.ToolCallUi(id = "c5", name = "edit_file", target = "Theme.kt", state = xyz.mederi.core.contract.models.ToolCallState.Completed(mapOf("path" to "Theme.kt"), "ok")),
         )
 
-        val groups = xyz.mederi.ui.chat.groupToolCallsByAction(calls)
+        val groups = xyz.mederi.ui.common.groupToolCallsByAction(calls)
         xyz.mederi.ui.DebugLog.info("TEST", "groupToolCallsByAction produced ${groups.size} groups: ${groups.map { "${it.kind}(${it.calls.size})" }}")
 
         // 规范：toolcall 绝不跨条目汇总，每个工具调用必须作为独立项展示
         assertEquals(5, groups.size)
-        assertEquals(xyz.mederi.ui.chat.ToolActionKind.COMMAND, groups[0].kind)
+        assertEquals(xyz.mederi.ui.common.ToolActionKind.COMMAND, groups[0].kind)
         assertEquals(1, groups[0].calls.size)
         assertEquals("c1", groups[0].calls[0].id)
-        assertEquals(xyz.mederi.ui.chat.ToolActionKind.COMMAND, groups[1].kind)
+        assertEquals(xyz.mederi.ui.common.ToolActionKind.COMMAND, groups[1].kind)
         assertEquals(1, groups[1].calls.size)
         assertEquals("c2", groups[1].calls[0].id)
-        assertEquals(xyz.mederi.ui.chat.ToolActionKind.READ, groups[2].kind)
+        assertEquals(xyz.mederi.ui.common.ToolActionKind.READ, groups[2].kind)
         assertEquals(1, groups[2].calls.size)
         assertEquals("c3", groups[2].calls[0].id)
-        assertEquals(xyz.mederi.ui.chat.ToolActionKind.READ, groups[3].kind)
+        assertEquals(xyz.mederi.ui.common.ToolActionKind.READ, groups[3].kind)
         assertEquals(1, groups[3].calls.size)
         assertEquals("c4", groups[3].calls[0].id)
-        assertEquals(xyz.mederi.ui.chat.ToolActionKind.EDIT, groups[4].kind)
+        assertEquals(xyz.mederi.ui.common.ToolActionKind.EDIT, groups[4].kind)
         assertEquals(1, groups[4].calls.size)
         assertEquals("c5", groups[4].calls[0].id)
     }
@@ -875,28 +787,28 @@ class SharedLogicDesktopTest {
      */
     @Test
     fun testToolActionKindTodoAndClassification() {
-        assertEquals(xyz.mederi.ui.chat.ToolActionKind.TODO, xyz.mederi.ui.chat.classifyToolAction("update_todo"))
-        assertEquals(xyz.mederi.ui.chat.ToolActionKind.TODO, xyz.mederi.ui.chat.classifyToolAction("session_todo"))
+        assertEquals(xyz.mederi.ui.common.ToolActionKind.TODO, xyz.mederi.ui.common.classifyToolAction("update_todo"))
+        assertEquals(xyz.mederi.ui.common.ToolActionKind.TODO, xyz.mederi.ui.common.classifyToolAction("session_todo"))
     }
 
     @Test
     fun testToolActionAskAndTaskDisambiguation() {
-        val resultVerifySubtask = xyz.mederi.ui.chat.classifyToolAction("verify_subtask")
-        val resultSubtask = xyz.mederi.ui.chat.classifyToolAction("subtask")
-        val resultAskUser = xyz.mederi.ui.chat.classifyToolAction("ask_user")
-        val resultAskQuestion = xyz.mederi.ui.chat.classifyToolAction("ask_question")
-        val resultAsk = xyz.mederi.ui.chat.classifyToolAction("ask")
+        val resultVerifySubtask = xyz.mederi.ui.common.classifyToolAction("verify_subtask")
+        val resultSubtask = xyz.mederi.ui.common.classifyToolAction("subtask")
+        val resultAskUser = xyz.mederi.ui.common.classifyToolAction("ask_user")
+        val resultAskQuestion = xyz.mederi.ui.common.classifyToolAction("ask_question")
+        val resultAsk = xyz.mederi.ui.common.classifyToolAction("ask")
         println("[LOG-VERIFY-FIXED] classifyToolAction('verify_subtask') = $resultVerifySubtask")
         println("[LOG-VERIFY-FIXED] classifyToolAction('subtask') = $resultSubtask")
         println("[LOG-VERIFY-FIXED] classifyToolAction('ask_user') = $resultAskUser")
         println("[LOG-VERIFY-FIXED] classifyToolAction('ask_question') = $resultAskQuestion")
         println("[LOG-VERIFY-FIXED] classifyToolAction('ask') = $resultAsk")
 
-        assertEquals(xyz.mederi.ui.chat.ToolActionKind.VERIFY, resultVerifySubtask)
-        assertEquals(xyz.mederi.ui.chat.ToolActionKind.OTHER, resultSubtask)
-        assertEquals(xyz.mederi.ui.chat.ToolActionKind.ASK, resultAskUser)
-        assertEquals(xyz.mederi.ui.chat.ToolActionKind.ASK, resultAskQuestion)
-        assertEquals(xyz.mederi.ui.chat.ToolActionKind.ASK, resultAsk)
+        assertEquals(xyz.mederi.ui.common.ToolActionKind.VERIFY, resultVerifySubtask)
+        assertEquals(xyz.mederi.ui.common.ToolActionKind.OTHER, resultSubtask)
+        assertEquals(xyz.mederi.ui.common.ToolActionKind.ASK, resultAskUser)
+        assertEquals(xyz.mederi.ui.common.ToolActionKind.ASK, resultAskQuestion)
+        assertEquals(xyz.mederi.ui.common.ToolActionKind.ASK, resultAsk)
     }
 
     @Test
@@ -1186,7 +1098,7 @@ class SharedLogicDesktopTest {
         // 1. 单问题单答案
         val singleInput = mapOf("questions" to """[{"id":"q1","prompt":"是否提交改动？","options":["是","否"]}]""")
         val singleOutput = """{"answers":[{"questionId":"q1","answers":["是"]}]}"""
-        val items1 = xyz.mederi.ui.components.parseAskItems(singleInput, singleOutput)
+        val items1 = xyz.mederi.ui.common.parseAskItems(singleInput, singleOutput)
         assertEquals(1, items1.size)
         assertEquals("是否提交改动？", items1[0].prompt)
         assertEquals("是", items1[0].answer)
@@ -1197,7 +1109,7 @@ class SharedLogicDesktopTest {
             "questions" to """[{"id":"q1","prompt":"范围？"},{"id":"q2","prompt":"附加操作？"}]"""
         )
         val multiOutput = """{"answers":[{"questionId":"q1","answers":["全选"]}, {"questionId":"q2","answers":["测试","提交"]}]}"""
-        val items2 = xyz.mederi.ui.components.parseAskItems(multiInput, multiOutput)
+        val items2 = xyz.mederi.ui.common.parseAskItems(multiInput, multiOutput)
         assertEquals(2, items2.size)
         assertEquals("范围？", items2[0].prompt)
         assertEquals("全选", items2[0].answer)
@@ -1206,14 +1118,14 @@ class SharedLogicDesktopTest {
 
         // 3. 用户拒绝回答
         val declinedOutput = "User declined to answer the questions."
-        val items3 = xyz.mederi.ui.components.parseAskItems(singleInput, declinedOutput)
+        val items3 = xyz.mederi.ui.common.parseAskItems(singleInput, declinedOutput)
         assertEquals(1, items3.size)
         assertEquals("是否提交改动？", items3[0].prompt)
         assertNull(items3[0].answer)
         assertTrue(items3[0].isDeclined)
 
         // 4. 等待回答中（output 为 null）
-        val pendingItems = xyz.mederi.ui.components.parseAskItems(singleInput, null)
+        val pendingItems = xyz.mederi.ui.common.parseAskItems(singleInput, null)
         assertEquals(1, pendingItems.size)
         assertEquals("是否提交改动？", pendingItems[0].prompt)
         assertNull(pendingItems[0].answer)
@@ -1228,13 +1140,13 @@ class SharedLogicDesktopTest {
             state = ToolCallState.Running(mapOf("action" to "SPAWN_RESEARCHER", "task" to "research tech")),
             target = "research tech"
         )
-        val groups = xyz.mederi.ui.chat.groupToolCallsByAction(listOf(call))
+        val groups = xyz.mederi.ui.common.groupToolCallsByAction(listOf(call))
         assertEquals(1, groups.size)
         // SPAWN_RESEARCHER 现归 SUBAGENT_RESEARCH 分类（ToolActions.classifyToolAction 已改，断言对齐）
-        assertEquals(xyz.mederi.ui.chat.ToolActionKind.SUBAGENT_RESEARCH, groups.first().kind)
+        assertEquals(xyz.mederi.ui.common.ToolActionKind.SUBAGENT_RESEARCH, groups.first().kind)
 
         val isGroupRunning = true
-        val isSubagentPreparing = groups.first().kind == xyz.mederi.ui.chat.ToolActionKind.SUBAGENT_RESEARCH && isGroupRunning
+        val isSubagentPreparing = groups.first().kind == xyz.mederi.ui.common.ToolActionKind.SUBAGENT_RESEARCH && isGroupRunning
         val canExpand = !isSubagentPreparing
         assertFalse(canExpand, "子agent准备中状态不可展开")
     }
@@ -1266,34 +1178,6 @@ class SharedLogicDesktopTest {
         assertFalse(isPlanPending(inProgressReq), "IN_PROGRESS 状态（已派发子Agent）绝不可重新激活待审批态")
         assertFalse(isPlanPending(completedReq), "COMPLETED 状态绝不可重新激活待审批态")
         assertFalse(isPlanPending(approvedReq), "APPROVED 状态绝不可重新激活待审批态")
-    }
-
-    /** 错误简报按 ErrorCategory 查十类资源键，供应商原文与 HTTP 状态码原样透传。 */
-    @Test
-    fun testCoreErrorBriefUsesCategoryResources() {
-        val expectedKeys = mapOf(
-            "NETWORK" to Res.string.error_brief_network,
-            "API" to Res.string.error_brief_api,
-            "AUTH" to Res.string.error_brief_auth,
-            "RATE_LIMIT" to Res.string.error_brief_rate_limit,
-            "CONFIG" to Res.string.error_brief_config,
-            "SERIALIZATION" to Res.string.error_brief_serialization,
-            "STATE" to Res.string.error_brief_state,
-            "TOOL" to Res.string.error_brief_tool,
-            "CANCELLED" to Res.string.error_brief_cancelled,
-            "INTERNAL" to Res.string.error_brief_internal,
-        )
-        assertEquals(10, expectedKeys.size)
-        expectedKeys.forEach { (category, key) ->
-            val brief = WorkspaceViewModel.coreErrorBrief("[$category] Insufficient Balance (HTTP 429)")
-            assertNotNull(brief)
-            assertEquals(key, brief.key, "category=$category 应命中对应 error_brief_* 资源键")
-            assertEquals(listOf("Insufficient Balance (HTTP 429)"), brief.args, "供应商原文与 HTTP 状态码必须原样透传")
-        }
-        assertEquals(null, WorkspaceViewModel.coreErrorBrief(null))
-        val fallback = WorkspaceViewModel.coreErrorBrief("[ENV] Rate limit exhausted after retries")
-        assertNotNull(fallback)
-        assertEquals(Res.string.err_generic, fallback.key)
     }
 
 }

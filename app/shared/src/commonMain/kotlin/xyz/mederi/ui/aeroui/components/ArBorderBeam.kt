@@ -6,7 +6,6 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.border
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -38,11 +37,9 @@ private const val AR_BORDER_BEAM_LENGTH_FRACTION = 0.35f
  * AeroUI 运行中轮廓转光：沿 [shape] 外框 360° 环绕旋转的一束拖尾光带（约 2.4s 一圈）。
  *
  * - [enabled] = false：零开销直通（不创建循环动画、不额外绘制），静态边框留给宿主容器；
- * - [reducedMotion] = true：不创建无限循环，只画一圈静态强调边框；
  * - 默认状态：sweep 渐变被裁到边框环内，随旋转角绕轮廓运动。
  *
- * 实现与旧 UI 退役的 `borderBeam` 同源（sweep 渐变 + 边框环裁剪 + rotate），但独立在
- * ArUI 组件目录内，不改动旧 UI 的 `WorkingAnimations` 统一动效策略。
+ * 独立在 ArUI 组件目录内实现（sweep 渐变 + 边框环裁剪 + rotate）。
  */
 @Composable
 internal fun Modifier.arBorderBeam(
@@ -50,13 +47,11 @@ internal fun Modifier.arBorderBeam(
     shape: Shape,
     primaryColor: Color,
     secondaryColor: Color,
-    reducedMotion: Boolean = false,
     durationMillis: Int = AR_BORDER_BEAM_DURATION_MILLIS,
     strokeWidth: Dp = 1.5.dp,
     beamLengthFraction: Float = AR_BORDER_BEAM_LENGTH_FRACTION,
 ): Modifier {
     if (!enabled) return this
-    if (reducedMotion) return border(strokeWidth, primaryColor.copy(alpha = 0.55f), shape)
 
     val transition = rememberInfiniteTransition(label = "ar-border-beam")
     val angle by transition.animateFloat(

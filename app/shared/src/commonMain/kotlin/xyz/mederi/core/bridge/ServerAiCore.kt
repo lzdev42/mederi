@@ -848,10 +848,16 @@ class ServerAiCore(
         )
     }
 
-    override suspend fun resolveQuestion(conversationId: String, questionId: String, answers: List<List<String>>): Result<Unit> = runCatching {
+    override suspend fun resolveQuestion(
+        conversationId: String,
+        questionId: String,
+        answers: List<List<String>>,
+        declined: Boolean,
+        declineReason: String?
+    ): Result<Unit> = runCatching {
         httpCall(
             "/v1/sessions/$conversationId/questions/$questionId",
-            requestBody = xyz.mederi.core.contract.dto.ResolveQuestionInput(answers)
+            requestBody = xyz.mederi.core.contract.dto.ResolveQuestionInput(answers, declined, declineReason)
         )
     }
 
@@ -862,6 +868,19 @@ class ServerAiCore(
     ): Result<Unit> = runCatching {
         httpCall(
             "/v1/sessions/$conversationId/plans/$planId/approve",
+            requestBody = xyz.mederi.core.contract.dto.ResolvePlanApprovalInput(
+                approved = approved
+            )
+        )
+    }
+
+    override suspend fun resolvePlanVoidRequest(
+        conversationId: String,
+        planId: String,
+        approved: Boolean
+    ): Result<Unit> = runCatching {
+        httpCall(
+            "/v1/sessions/$conversationId/plans/$planId/void-request",
             requestBody = xyz.mederi.core.contract.dto.ResolvePlanApprovalInput(
                 approved = approved
             )
@@ -998,12 +1017,13 @@ class ServerAiCore(
     // MCP Server 管理（遥控 REST 桥）
     // ------------------------------------------------------------------
 
-    override suspend fun listMcpServers(): Result<List<McpServerItem>> = runCatching {
-        httpGet("/v1/mcp/servers")
+    override suspend fun listMcpServers(projectId: String?): Result<List<McpServerItem>> = runCatching {
+        val query = projectId?.let { "?projectId=${it.encodeURLParameter()}" }.orEmpty()
+        httpGet("/v1/mcp/servers$query")
     }
 
-    override suspend fun setMcpServerEnabled(name: String, enabled: Boolean): Result<Unit> = runCatching {
-        httpCall("/v1/mcp/servers/${name.encodeURLParameter()}/enabled", requestBody = SetMcpServerEnabledInput(enabled))
+    override suspend fun setMcpServerEnabledForProject(projectId: String, name: String, enabled: Boolean): Result<Unit> = runCatching {
+        httpCall("/v1/mcp/servers/${name.encodeURLParameter()}/enabled", requestBody = SetMcpServerEnabledInput(projectId, enabled))
     }
 
     override suspend fun installMcpServer(json: String): Result<Unit> = runCatching {
@@ -1048,6 +1068,10 @@ class ServerAiCore(
 
     override suspend fun uninstallSkill(name: String): Result<Unit> = runCatching {
         httpCall("/v1/skills/${name.encodeURLParameter()}", method = HttpMethod.Delete)
+    }
+
+    override suspend fun syncSkills(): Result<Unit> = runCatching {
+        httpCall("/v1/skills/sync", method = HttpMethod.Post)
     }
 
     override suspend fun listActiveSkills(conversationId: String): Result<List<SkillItem>> = runCatching {
@@ -1190,13 +1214,12 @@ class ServerAiCore(
         httpGet<List<WorkspaceOperation>>("/v1/projects/${projectId.encodeURLParameter()}/workspace-operations")
     }
 
-    override suspend fun setConversationArchived(sessionId: String, archived: Boolean, requestId: String): Result<WorkspaceOperation> = runCatching {
-        val op = httpSend<WorkspaceOperation>(
+    override suspend fun setConversationArchived(sessionId: String, archived: Boolean, requestId: String): Result<Unit> = runCatching {
+        httpCall(
             "/v1/sessions/${sessionId.encodeURLParameter()}/archive",
             requestBody = SetConversationArchivedInput(archived, requestId)
         )
         refreshProjects()
-        op
     }
 
     override suspend fun setConversationPinned(sessionId: String, pinned: Boolean): Result<Conversation> = runCatching {
@@ -1206,10 +1229,6 @@ class ServerAiCore(
         )
         refreshProjects()
         conv
-    }
-
-    override suspend fun listArchivedConversations(projectId: String): Result<List<Conversation>> = runCatching {
-        httpGet<List<Conversation>>("/v1/projects/${projectId.encodeURLParameter()}/archived-sessions")
     }
 
     override suspend fun getWorktreeSettings(): Result<WorktreeSettings> = runCatching {

@@ -3,17 +3,14 @@ package xyz.mederi.ui.aeroui
 import androidx.compose.foundation.layout.size
 import androidx.lifecycle.viewModelScope
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
-import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.compose.ui.unit.dp
 import java.io.File
 import java.util.Locale
-import javax.imageio.ImageIO
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -31,16 +28,15 @@ import xyz.mederi.plan.PlanStatus
 import xyz.mederi.plan.PlanStore
 import xyz.mederi.plan.Subtask
 import xyz.mederi.ui.aeroui.mvi.ArReaderRequest
-import xyz.mederi.ui.aeroui.mvi.ArReaderShell
 import xyz.mederi.ui.aeroui.mvi.ArWorkspaceIntent
 import xyz.mederi.ui.aeroui.theme.ArTheme
 import xyz.mederi.ui.aeroui.theme.ArThemeMode
 import xyz.mederi.ui.aeroui.viewmodel.ArWorkspaceViewModel
-import xyz.mederi.ui.aeroui.workspace.ArProjectPane
 import kotlin.test.Test
 import kotlin.test.assertTrue
 
 /**
+ * 截图相关导入已清理（截图断言删除），仅保留真宿主已读语义与观测断言。
  * 项目概览汇报已读口径契约：面板隐藏已读完成/作废、完成未读徽章、不显示状态标签（含截图），
  * 以及真宿主下「验收汇报加载成功」是标记已读的唯一触发点（摘要 / 失败均不标记）。
  * 观测写 build/plan-report-read-ui-observations.json。
@@ -132,8 +128,10 @@ class ArPlanReportReadPaneTest {
                 vm.processIntent(ArWorkspaceIntent.OpenPlanDetail(projectId, SUMMARY_PLAN_ID))
                 val summaryLoaded = runCatching {
                     withTimeout(10_000) {
-                        while (vm.uiState.value.planDetail?.planId != SUMMARY_PLAN_ID ||
-                            vm.uiState.value.planDetail?.loading != false
+                        while (vm.uiState.value.reader?.let {
+                            it.request is ArReaderRequest.PlanDocument &&
+                                it.request.planId == SUMMARY_PLAN_ID && !it.loading && it.error == null
+                        } != true
                         ) delay(10)
                         true
                     }
@@ -146,7 +144,6 @@ class ArPlanReportReadPaneTest {
                 vm.processIntent(
                     ArWorkspaceIntent.OpenReader(
                         ArReaderRequest.PlanReport(projectId, PLAN_ID, sessionId, "完成汇报加载即已读"),
-                        ArReaderShell.MODAL,
                     ),
                 )
                 val marked = runCatching {
@@ -161,7 +158,6 @@ class ArPlanReportReadPaneTest {
                 vm.processIntent(
                     ArWorkspaceIntent.OpenReader(
                         ArReaderRequest.PlanReport(projectId, MISSING_PLAN_ID, sessionId, "不存在的计划"),
-                        ArReaderShell.MODAL,
                     ),
                 )
                 val failed = runCatching {

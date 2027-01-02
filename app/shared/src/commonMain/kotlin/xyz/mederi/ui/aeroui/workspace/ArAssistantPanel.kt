@@ -23,8 +23,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -41,7 +39,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import compose.icons.FeatherIcons
@@ -124,6 +121,7 @@ import org.jetbrains.compose.resources.stringResource
 import xyz.mederi.ui.aeroui.components.ArButton
 import xyz.mederi.ui.aeroui.components.ArButtonVariant
 import xyz.mederi.ui.aeroui.components.ArIconButton
+import xyz.mederi.ui.aeroui.components.ArTextField
 import xyz.mederi.ui.aeroui.data.ArAssistantMemory
 import xyz.mederi.ui.aeroui.data.ArAssistantPersona
 import xyz.mederi.ui.aeroui.data.ArAssistantTask
@@ -133,6 +131,7 @@ import xyz.mederi.ui.aeroui.data.ArTaskExecutionLog
 import xyz.mederi.ui.aeroui.data.ArTaskStatus
 import xyz.mederi.ui.aeroui.mvi.ArAssistantPanelTab
 import xyz.mederi.ui.aeroui.mvi.ArWorkspaceIntent
+import xyz.mederi.ui.aeroui.theme.ArControlSize
 import xyz.mederi.ui.aeroui.theme.LocalArColors
 import xyz.mederi.util.TimeFormatter
 
@@ -153,7 +152,6 @@ fun ArAssistantPanel(
     credentials: List<ArCredentialItem>,
     tab: ArAssistantPanelTab,
     taskDetailId: String?,
-    reducedMotion: Boolean,
     onIntent: (ArWorkspaceIntent) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -217,8 +215,7 @@ fun ArAssistantPanel(
             AnimatedContent(
                 targetState = tab,
                 transitionSpec = {
-                    if (reducedMotion) EnterTransition.None togetherWith ExitTransition.None
-                    else fadeIn(tween(150)) togetherWith fadeOut(tween(120))
+                    fadeIn(tween(150)) togetherWith fadeOut(tween(120))
                 },
                 label = "assistant panel tab",
                 modifier = Modifier.fillMaxWidth().weight(1f),
@@ -449,8 +446,7 @@ private fun ArAssistantTaskDetail(
                 icon = FeatherIcons.ChevronLeft,
                 onClick = onBack,
                 contentDescription = stringResource(Res.string.ar_assistant_task_detail_back),
-                size = 26.dp,
-            )
+                size = ArControlSize.M)
             Spacer(modifier = Modifier.width(2.dp))
             Text(
                 text = task.title,
@@ -650,8 +646,7 @@ private fun ArAssistantIdentityTab(
                                     editing = true
                                 },
                                 contentDescription = stringResource(Res.string.ar_assistant_persona_edit),
-                                size = 24.dp,
-                            )
+                                size = ArControlSize.S)
                         }
                     }
                     Spacer(modifier = Modifier.height(6.dp))
@@ -844,8 +839,7 @@ private fun ArAssistantCredentialsTab(
                     icon = FeatherIcons.X,
                     onClick = { siteDraft = null },
                     contentDescription = stringResource(Res.string.ar_common_cancel),
-                    size = 26.dp,
-                )
+                    size = ArControlSize.M)
                 Spacer(modifier = Modifier.width(2.dp))
                 Text(
                     text = stringResource(
@@ -935,8 +929,7 @@ private fun ArAssistantCredentialsTab(
                     icon = FeatherIcons.X,
                     onClick = { credentialDraft = null },
                     contentDescription = stringResource(Res.string.ar_common_cancel),
-                    size = 26.dp,
-                )
+                    size = ArControlSize.M)
                 Spacer(modifier = Modifier.width(2.dp))
                 Text(
                     text = stringResource(
@@ -957,22 +950,14 @@ private fun ArAssistantCredentialsTab(
             ) {
                 // 归属站点（只读上下文：siteId 归属不可变更）
                 item {
-                    Column {
-                        Text(
-                            text = stringResource(Res.string.ar_assistant_credentials_site),
-                            fontSize = 10.sp,
-                            color = colors.textMuted,
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        OutlinedTextField(
-                            value = siteName,
-                            onValueChange = {},
-                            enabled = false,
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = ArAssistantPanelFieldColors(),
-                        )
-                    }
+                    ArTextField(
+                        value = siteName,
+                        onValueChange = {},
+                        modifier = Modifier.fillMaxWidth(),
+                        label = stringResource(Res.string.ar_assistant_credentials_site),
+                        size = ArControlSize.L,
+                        enabled = false,
+                    )
                 }
                 item {
                     ArAssistantPanelField(
@@ -992,23 +977,13 @@ private fun ArAssistantCredentialsTab(
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                OutlinedTextField(
+                                ArTextField(
                                     value = password,
                                     onValueChange = { password = it },
-                                    placeholder = {
-                                        Text(
-                                            stringResource(Res.string.ar_assistant_credentials_password_hint),
-                                            fontSize = 12.sp,
-                                        )
-                                    },
-                                    singleLine = true,
-                                    visualTransformation = if (passwordVisible) {
-                                        androidx.compose.ui.text.input.VisualTransformation.None
-                                    } else {
-                                        PasswordVisualTransformation()
-                                    },
                                     modifier = Modifier.weight(1f),
-                                    colors = ArAssistantPanelFieldColors(),
+                                    placeholder = stringResource(Res.string.ar_assistant_credentials_password_hint),
+                                    size = ArControlSize.L,
+                                    secret = !passwordVisible,
                                 )
                                 ArIconButton(
                                     icon = if (passwordVisible) FeatherIcons.EyeOff else FeatherIcons.Eye,
@@ -1017,8 +992,7 @@ private fun ArAssistantCredentialsTab(
                                         if (passwordVisible) Res.string.ar_assistant_credentials_hide
                                         else Res.string.ar_assistant_credentials_show
                                     ),
-                                    size = 28.dp,
-                                )
+                                    size = ArControlSize.M)
                             }
                         }
                     }
@@ -1168,8 +1142,7 @@ private fun ArAssistantCredentialsTab(
                 icon = FeatherIcons.Plus,
                 onClick = { siteDraft = SiteDraft(id = "", name = "", remark = "", isNew = true) },
                 contentDescription = stringResource(Res.string.ar_assistant_credentials_add_site),
-                size = 26.dp,
-            )
+                size = ArControlSize.M)
         }
 
         Spacer(modifier = Modifier.height(8.dp))
@@ -1330,14 +1303,14 @@ private fun ArAssistantSiteCard(
                 icon = FeatherIcons.Edit2,
                 onClick = onEditSite,
                 contentDescription = stringResource(Res.string.ar_assistant_credentials_site_form_edit),
-                size = 22.dp,
+                size = ArControlSize.S,
                 tint = colors.textMuted,
             )
             ArIconButton(
                 icon = FeatherIcons.Trash2,
                 onClick = onDeleteSite,
                 contentDescription = stringResource(Res.string.ar_assistant_credentials_delete),
-                size = 22.dp,
+                size = ArControlSize.S,
                 tint = colors.textMuted,
             )
         }
@@ -1390,7 +1363,7 @@ private fun ArAssistantCredentialRow(
                     icon = FeatherIcons.Trash2,
                     onClick = onDelete,
                     contentDescription = stringResource(Res.string.ar_assistant_credentials_delete),
-                    size = 22.dp,
+                    size = ArControlSize.S,
                     tint = colors.textMuted,
                 )
             }
@@ -1470,22 +1443,13 @@ private fun ArAssistantPanelField(
     placeholder: String,
     enabled: Boolean = true,
 ) {
-    val colors = LocalArColors.current
-    Column {
-        Text(
-            text = label,
-            fontSize = 10.sp,
-            color = colors.textMuted,
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        OutlinedTextField(
-            value = value,
-            onValueChange = onValueChange,
-            placeholder = { Text(placeholder, fontSize = 12.sp) },
-            singleLine = true,
-            enabled = enabled,
-            modifier = Modifier.fillMaxWidth(),
-            colors = ArAssistantPanelFieldColors(),
-        )
-    }
+    ArTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = Modifier.fillMaxWidth(),
+        placeholder = placeholder,
+        label = label,
+        size = ArControlSize.L,
+        enabled = enabled,
+    )
 }

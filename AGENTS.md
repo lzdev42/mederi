@@ -20,7 +20,7 @@
 | 改 apply_patch（补丁语法、模型调用格式、路径/写锁/回滚、上游升级） | `docs/apply-patch.md` |
 | 改 provider/model 同步、模型元数据字段、ModelMerge、图片能力门禁 | `docs/model-metadata.md` |
 | 桌面端 UI 开发/UI 测试/写跨平台测试 | `docs/ui-dev-workflow.md` |
-| 对话工作台 UI（设计标准、MVVM 边界与部件清单） | `docs/design/standard/README.md` + `docs/design/conversation-workspace-ui-inventory.md` |
+| UI（MVI 边界、部件与设计 token） | `docs/architecture/02-app-shared.md`（Aero UI 架构规范 / UI 组合结构两节）+ `docs/design/standard/01-tokens.md` |
 | 改手机端布局（小屏抽屉/看板列宽/屏幕方向/两模式共用对话 UI） | `docs/design/mobile/README.md`（原型 `mobile-arui-prototype.html` 同目录） |
 | 改助理模式/助理会话（挂靠/沙盒/提示词/工具面/契约/UI 切真） | `docs/design/assistant-mode-design.md`（历史方案：WORKER 角色已删除；v3 改造见看板 #req-059c1bdd） |
 | 查代码结构（类图/流程图/签名/端点/表结构） | `docs/architecture/`（见 §0） |
@@ -29,11 +29,11 @@
 
 `docs/architecture/` 是由全量代码结构化提取的架构文档（类图/结构图/流程图/时序图 + 穷尽式字段/签名清单）：
 
-- **排查问题先查这里，不要直接通读源码**：模块总览与平台注入矩阵 → `00-overview.md`；core 模块（DI/模型字段/Manager/Store/Koog 引擎/工具/Plan/Provider/MCP/事件/存储表）→ `01-core.md`；AiCore 契约与三实现、Server 路由表、AppState/VM/UI → `02-app-shared.md`；inkcompose 渲染管线 → `03-inkcompose.md`；运行时流程与时序（发消息全链路/Turn/事件聚合/Plan Loop/压缩/审批/子代理/回滚/自动改名/遥控启动）→ `04-flows.md`。
+- **排查问题先查这里，不要直接通读源码**：模块总览与平台注入矩阵 → `00-overview.md`；core 模块（DI/模型字段/Manager/Store/Koog 引擎/工具/Plan/Provider/MCP/事件/存储表）→ `01-core.md`；AiCore 契约与三实现、Server 路由表、AppState/VM/UI → `02-app-shared.md`；运行时流程与时序（发消息全链路/Turn/事件聚合/Plan Loop/压缩/审批/子代理/回滚/自动改名/遥控启动）→ `04-flows.md`。
 - **排查工作流（禁止一上来通读/全量搜索源码）**：先按问题域查对应篇章 → 用文档里的类图/流程图/签名清单定位相关类与 `文件路径` → **只打开这几个文件读相关段落**。文档能回答的问题（结构、字段、谁调谁、事件流向、端点、表结构）直接引用文档答案，不再翻源码确认；只有文档未覆盖或疑似与代码不一致的实现细节，才去读文档标注的那几个源码文件。
 - 每个类都标注了 `文件路径`；只有文档未覆盖的实现细节才去读对应源码。
 - **维护义务（硬性）：每次改动代码，按需同步更新 `docs/architecture/`**，保持文档与代码一致——过时文档比没有文档更误导。改动完成前自检：这次改动是否触碰下列任一项？是 → 更新对应文档：
-  - 新增/删除/重命名 **模块、类、接口、方法签名、DTO 字段、枚举值、工具、端点、事件、数据库表/列** → 更新对应篇章（core→`01-core.md`，契约/UI/VM/server→`02-app-shared.md`，inkcompose→`03-inkcompose.md`，总览/平台注入矩阵→`00-overview.md`）；
+  - 新增/删除/重命名 **模块、类、接口、方法签名、DTO 字段、枚举值、工具、端点、事件、数据库表/列** → 更新对应篇章（core→`01-core.md`，契约/UI/VM/server→`02-app-shared.md`，总览/平台注入矩阵→`00-overview.md`）；
   - **运行时行为/调用链/流程变化**（新增交互流程、改 sendMessage/turn/压缩/审批/子代理/回滚等链路、新增人机交互挂起点）→ 更新 `04-flows.md` 的流程图/时序图/状态机；
   - 改 `.sq` schema → 同步 `01-core.md` 存储节；改 Server/ServerAiCore 路由 → 同步 `02-app-shared.md` 路由表（契约四处同步本来就要做，文档顺带）；
   - 纯实现细节修复（内部算法微调、不改对外结构的 bug fix）→ 可不更新；拿不准就更新对应段落，宁多勿漏。
@@ -61,12 +61,12 @@ desktop 可在 desktop interface 之外**再起一个 server interface 实例**�
 
 ## 2. KMP 优先原则（硬性义务）
 
-**跨平台模块（`app:shared`、`inkcompose`）的所有代码必须按 KMP 跨平台能力规划与开发。`core` 与 `server` 是 JVM-only（见下），不在此列。**
+**跨平台模块（`app:shared`）的所有代码必须按 KMP 跨平台能力规划与开发。`core` 与 `server` 是 JVM-only（见下），不在此列。**
 
 - 模块一律用 `kotlinMultiplatform`（KMP）插件声明，目标平台 = jvm / android / iosArm64+iosSimulatorArm64 / **wasmJs**（不要 js 目标）
 - 平台相关实现一律走 `expect/actual` + 分层 source set（commonMain / jvmMain / androidMain / iosMain / wasmJsMain）
 - 通用逻辑必须放 `commonMain`；**只有在某个能力没有 KMP 替代品时才允许 JVM 专属代码**，且只能放对应平台源集，不得进 commonMain
-- 有 KMP 替代品的标准库 API 一律用替代品（仅适用于 `app:shared` / `inkcompose`），例如：
+- 有 KMP 替代品的标准库 API 一律用替代品（仅适用于 `app:shared`），例如：
   - `java.time` → `kotlinx-datetime`
   - `java.io.File` → okio（FileSystem）或注入的文件抽象
   - `java.util.UUID` → `kotlin.uuid.Uuid`（或 `kotlinx-uuid`）
@@ -75,7 +75,7 @@ desktop 可在 desktop interface 之外**再起一个 server interface 实例**�
 - 数据库访问（SQLDelight）本身即 KMP：`.sq` 放 `commonMain/sqldelight`，driver 按平台注入
 - **core 是 JVM-only 宿主引擎（by design，非临时）**：core 的实现（Koog / SQLite JDBC / java.io / ProcessBuilder / 信号）是 JVM 侧逻辑，只在 desktop / server 进程里跑；ios/android/wasm 是 server interface 的遥端，经 `ServerAiCore` REST 访问 core，**从不直连、也无需把 core 编译到这些平台**。core 用 KMP 插件 + commonMain/jvmMain 分层仅是源集组织，不代表跨平台能力——commonMain 里出现的 `java.*` 是历史遗留错位（无其他目标编译，故未暴露），新增 core 代码按 JVM 写即可，不必套 KMP 替代品。
 - **server 模块是 JVM-only 无头启动器**：Ktor 服务端无 KMP 替代品。REST/SSE 路由与 `object Server` 在 app:shared jvmMain（`server/Server.kt`），每个 endpoint 转调 `MederiAiCore`、不写业务逻辑；`server/` 模块只有 `Application.kt` 薄壳（建 `MederiAiCore` + 挂同一套 `serverModule()`）。
-- **判断标准**：写跨平台模块（`app:shared` / `inkcompose`）的新代码先问"这在 iOS/wasm/Android 上跑不跑得了"，
+- **判断标准**：写跨平台模块（`app:shared`）的新代码先问"这在 iOS/wasm/Android 上跑不跑得了"，
   跑不了就找 KMP 替代品，没有才允许 JVM 专属（放对应平台源集），并在代码注释里写明理由
 
 ### 代码语言与平台规则
@@ -97,11 +97,10 @@ mederi/
 │   └── shared/             # 跨平台 UI + AiCore 契约（MederiAiCore 进程内实现 / ServerAiCore REST 客户端 / Server=server interface）
 ├── core/                   # 领域模型 + Manager + API + Koog 适配 + 存储（JVM-only 宿主引擎，by design）
 ├── server/                 # headless 启动器（JVM-only 薄壳：建 MederiAiCore + 挂 app:shared jvmMain 的 Server 路由）
-├── scripts/                # e2e 冒烟/审批/收敛测试脚本（项目测试资产，纳入版本管理）
-└── inkcompose/             # 富文本渲染库（单 KMP 模块，未来独立发布）
+└── scripts/                # e2e 冒烟/审批/收敛测试脚本（项目测试资产，纳入版本管理）
 ```
 
-inkcompose 内部结构、渲染管线、主题策略详见 `docs/architecture/03-inkcompose.md`。
+富文本渲染库 inkcompose 是本仓库之外的项目，按 Maven 依赖引入（`libs.inkcompose` = `io.github.lzdev42:inkcompose`，与 KBrowser 同引用方式），源码、测试与设计文档都在 `lzdev42/inkcompose` 仓库，本仓库不再保留其代码。
 
 ### 临时工作区约定（硬性）
 
@@ -131,9 +130,7 @@ Store 层（纯持久化，可注入）   ProviderStore / ProjectStore / Session
 ## 4. 构建与测试
 
 ```bash
-./gradlew :inkcompose:jvmTest            # 主安全网（全量测试）
-./gradlew :inkcompose:assemble           # 全平台编译打包
-./gradlew :app:shared:jvmTest            # shared 模块 jvm 测试
+./gradlew :app:shared:jvmTest            # shared 模块 jvm 测试（主安全网）
 ./gradlew :core:jvmTest                  # core 测试
 ```
 
@@ -164,13 +161,13 @@ Store 层（纯持久化，可注入）   ProviderStore / ProjectStore / Session
   默认 values/（中文）+ values-en/（英文），新增文案必须同时进两份，禁止在 Composable 硬编码用户可见文案
   （内容性数据如 AgentOption.name 除外）；未来语言预留：拉丁化满语 values-mnc-Latn/（暂不启用；传统满文竖排不适合软件 UI，不做）
 - **线程边界（AiCore 实现层，2026-11）**：core/UI 分离是模块+契约分离，协程上下文会穿透契约边界——桥层（MederiAiCore / ServerAiCore）对外返回的 Flow 一律 `flowOn(非 Main)`（JVM 源集用 `Dispatchers.IO`，commonMain 用 `Dispatchers.Default`）；suspend API 内做 O(N) 映射、JSON 编解码、文件遍历、子进程调用的一律 `withContext(非 Main)` 包裹；core 层禁止新增「非 suspend 的阻塞 IO」公开函数（文件/子进程遍历要么 suspend+IO，要么只在受控上下文内部调用）；UI 线程只做 Compose 状态写入与组合，不做数据加工。
-- **Aero UI（ArUI，包 `xyz.mederi.ui.aeroui`）架构与数据层规范（2026-12，硬性）**：严格遵循 **MVI**（宏观业务状态由单一不可变 `ArWorkspaceUiState` + sealed `ArWorkspaceIntent` + Reducer 纯函数驱动；瞬态交互如打字草稿、弹窗显隐保持局部 Composable 自治），严禁退化为多状态碎片化或方法直接平铺的松散 MVVM。ArUI 是**开发中的新功能**：ViewModel 与 View 层是真实实现（非 mock）；Fake 体系（`ArFakeRepository*` / `ArDemoFixtures`）已**整体退役**，数据层 = 真仓储直连——`ArCoreRepository` / `ArCoreSessionRepository` / `ArCoreSettingsRepository` 直接实现 `ArRepository*` 契约（无 `by` 委托），`useRealSettings` 开关一并退役（恒真构造）。未接真域（dock/runtime 子域、文档中心 CRUD、分支切换、助理任务/人设/密码）已从接口除名，ViewModel / Reducer 调用点标「实现中」并展示诚实空态——**禁止再以假数据掩盖缺数据**；已接真域清单以 `docs/architecture/02-app-shared.md` §仓储层为准，本文不复述。**读取守卫（ST9，硬性）**：VM 内每条仓储观察流与每处裸 collect 统一经 `guardedRead`（上游异常→Toast 上浮 + 退避重订阅，收集器不随上游异常死亡），非 Result suspend 读取 runCatching 后上浮——**VM 对外暴露的流永不抛、VM 内读取失败必有 Toast**（契约测试 `ArWorkspaceReadGuardTest`）。
-  - **改动边界**：只允许改 ArUI 区域（`ArCoreRepository` / `ArCoreSessionRepository` / `ArCoreSettingsRepository` 与 View 层），**禁止触碰现有 UI 与 core**——开发中的功能不得影响现有功能。接真本身必须改 `ArCoreRepository*` 适配层，不得因此碰 core 与老 UI。
+- **Aero UI（ArUI，包 `xyz.mederi.ui.aeroui`）架构与数据层规范（2026-12，硬性）**：严格遵循 **MVI**（宏观业务状态由单一不可变 `ArWorkspaceUiState` + sealed `ArWorkspaceIntent` + Reducer 纯函数驱动；瞬态交互如打字草稿、弹窗显隐保持局部 Composable 自治），严禁退化为多状态碎片化或方法直接平铺的松散 MVVM。ViewModel 与 View 层是真实实现（非 mock）；Fake 体系（`ArFakeRepository*` / `ArDemoFixtures`）已**整体退役**，数据层 = 真仓储直连——`ArCoreRepository` / `ArCoreSessionRepository` / `ArCoreSettingsRepository` 直接实现 `ArRepository*` 契约（无 `by` 委托），`useRealSettings` 开关一并退役（恒真构造）。未接真域（dock/runtime 子域、文档中心 CRUD、分支切换、助理任务/人设/密码）已从接口除名，ViewModel / Reducer 调用点标「实现中」并展示诚实空态——**禁止再以假数据掩盖缺数据**；已接真域清单以 `docs/architecture/02-app-shared.md` §仓储层为准，本文不复述。**读取守卫（ST9，硬性）**：VM 内每条仓储观察流与每处裸 collect 统一经 `guardedRead`（上游异常→Toast 上浮 + 退避重订阅，收集器不随上游异常死亡），非 Result suspend 读取 runCatching 后上浮——**VM 对外暴露的流永不抛、VM 内读取失败必有 Toast**（契约测试 `ArWorkspaceReadGuardTest`）。
+  - **改动边界**：UI 改动只落在 `xyz.mederi.ui.aeroui`（含数据层适配 `ArCoreRepository` / `ArCoreSessionRepository` / `ArCoreSettingsRepository` 与 View 层）；core 与共享层（`ui/common`、`ui/appstate`）不随 UI 需求顺手改，确需改动按 §6 契约四处同步推进。
   - **API 演进方向**：一律按 AiCore 契约四处同步现状推进（`AiCore.kt` → `MederiAiCore` → `ServerAiCore` → server 路由，见 §6）；未接真域先在 ViewModel / Reducer 标「实现中」、接口暂不定义，落真时再上契约。早期「依据 Fake 定型反改 core」「Fake 接口与真 API 同构」随 Fake 退役作废。
   - **UiState 默认值规约（硬性）**：裸构造必须永不崩且语义诚实——`currentWorkspace` 是唯一必填业务字段；字符串字段默认 `"-"`（含 `workingDirectory`），数值字段默认 `-1`/`-1L`（`usedTokens` / `maxTokens`），三态字段默认 null 并在渲染层按 `"-"` 呈现（`ArSessionOverviewPane` 的 `hasTokenData = usedTokens >= 0 && maxTokens > 0` 门控，缺数据不渲染 `-1k` / `0%` 假数值）；契约测试 `ArUiStateDefaultsContractTest` 钉死裸构造概览渲染不崩。
   - **已接真的关键口径（防回归）**：① 会话级 plan approval 写侧全字段落库（`buildPromptInput`/`persistConversationSettings` 下发 `agent = currentPlanApproval.toCoreAgentOption()`），禁止下发 `agent = null`——core `updateComposeState` 对 null 字段兜底为 AUTONOMOUS，会静默重置人工审批；② 沙盒设置读侧回填：core 模式 `sandboxes` 投影初始恒空，ViewModel 切工作区时按工作区 ID 去重拉 `getSandboxSettings` 回填（仅真实存在的工作区），成功后 `currentSandbox` 收敛 core 真值。
   - **UI 测试宿主**：一律用真实 `MederiAiCore`（临时 `user.home` / configDir，见 `ArRealHostTestSupport`），**禁止落真实 home**；不得注入假数据源或依赖 Fake 兜底。唯一例外：守卫契约测试（如 `ArWorkspaceReadGuardTest`）可用文件内受控测试替身——测「守卫机制本身」需要受控异常源（真 core 无法确定性抛异常），替身只充当异常发生器、不充当数据兜底。
-  - **回退**：Fake 体系已整体退役，旧「一键切回 Fake / 原 UI」条目作废；如需回退走 `git revert`。现有 UI 功能零破坏的约束不变。
+  - **回退**：如需回退走 `git revert`。
 
 ## 5.5 执行沙盒与审批模式
 
@@ -228,12 +225,16 @@ Store 层（纯持久化，可注入）   ProviderStore / ProjectStore / Session
 用户请求 → 主代理判断：
 ├─【纯读】问答/讨论/分析 → 主代理直接读文件回答；
 │    读不够深（跨多文件/链路长/根因未知）→ subagent(SPAWN_RESEARCHER) → 完整报告 → 据此回答
+├─【文本工作】文档/注释/规则/README/提示词文案等「交付物是给人读的文字」的改动
+│    （不限文件后缀，.kt 里的注释重写也算）→ 永不进 Plan Loop（契约用例无真实观测点，
+    机器验收纯属开销）→ 主代理直接改；量大（多文件/多处散改）→ 执行器子代理 + update_todo 跟踪，
+    验证 = 主代理通读查准确一致并如实汇报
 ├─【小改动】已知根因/简单逻辑/几行代码 → 主代理直接 apply_patch/edit_file/write_file
 │    （不建 plan、不 spawn；可用 apply_patch / edit_file / write_file）
 ├─【大任务，用户已给详细方案】用户描述即已确认方案，不重复 write_plan 审批：
 │    → update_todo 拆条目 → 逐个 ad-hoc subagent(SPAWN)（给足 briefing，见下「briefing 调查纪律」）
 │    → 每个子代理完成后 review 再继续下一条
-└─【复杂改动】方案未定 / 需工程分解 → Plan Loop：
+└─【复杂编码改动】方案未定 / 需工程分解的**代码工作** → Plan Loop：
      （理解不足先 subagent(SPAWN_RESEARCHER)）→ write_plan → 批准 → generate_spec
      → 执行路径选择（见下「执行路径选择」）：
         ├─【直接执行】极小改动（几行、无判断）→ apply_patch/edit_file/write_file + bash → verify_subtask
@@ -250,7 +251,7 @@ Store 层（纯持久化，可注入）   ProviderStore / ProjectStore / Session
       → 全部 PASS → 归档
 ```
 
-计划粒度由 AI 自主判断：大任务但用户已在对话里给了详细方案时，不必再 write_plan 重复审批（用户描述即方案）；方案未定、需要工程分解时才走 Plan Loop。拿不准时**先调研再决定**。
+计划粒度由 AI 自主判断：大任务但用户已在对话里给了详细方案时，不必再 write_plan 重复审批（用户描述即方案）；方案未定、需要工程分解的**代码工作**才走 Plan Loop。混合任务跟随其代码部分——代码任务附带的文档同步作为该计划的子任务，不单独立计划。拿不准时**先调研再决定**。
 
 ### briefing 调查纪律（硬性）
 
@@ -367,8 +368,8 @@ Server interface 实现细节（端口记忆/密码门/Cloudflare 隧道）详�
 
 - 唯一推导链 = `ReasoningMenu.resolve(modelMemoryLevel, modelLevels)`（contract/models/ReasoningMenu.kt）：
   模型记忆（AppState 持久化，用户上次为该模型选择）> 模型默认档（MEDIUM 优先，否则首档）
-- UI 显示（推理选择器）读 `WorkspaceViewModel.effectiveThinkingLevel`（内部只调 resolve，无副本状态）；
-  发送（send / rollbackMessage 的 `ChatPromptInput.thinkingLevel`）**只允许发 `effectiveThinkingLevel`**
+- UI 显示（推理选择器，`ArChatComposer` 现算）与发送（`ArWorkspaceViewModel.resolveReasoningForModel`，
+  写进 send / rollbackMessage 的 `ChatPromptInput.thinkingLevel`）**只允许发同一份解析结果**，两侧都不持有副本状态
 - **禁止**另行持有瞬态 thinkingLevel 副本、禁止在选择器/发送处各自回退（`?: levels.first()` 之类）、
   禁止用模型声明档（aiModel.reasoningLevel）冒充会话级别（`Conversation.thinkingLevel` 仅回显 core 会话诊断值）
 - 违反后果（真实事故）：瞬态值 null → 发送侧解析成 NONE 关推理 → "界面显示推理高、实际没推理"
@@ -382,4 +383,4 @@ Server interface 实现细节（端口记忆/密码门/Cloudflare 隧道）详�
 - 存储架构：双库已落地（§5.7）——config.db / data.db + 设备本地 preferences；原始消息 API（listRaw）已就绪
 - 会话自动命名：`SessionTitleService` 挂 `MederiAiCore.initialize()`（§1.5），两个 interface 都生效
 - Todo 系统：`update_todo`（sessions.todos 持久化 + `# Current Todo` 回注入 + UI TodoListCard），与 plan 子任务展示解耦（plan 子任务只走 planApprovals 投影表），已落地（详见 `docs/todo-system-plan.md`）
-- inkcompose：单 KMP 模块已接入 `app:shared`（jvmTest 全绿，四平台编译通过）
+- inkcompose：仓库内模块已退役，改为 Maven 依赖 `io.github.lzdev42:inkcompose:0.1.0`（`libs.inkcompose`），库内文案由宿主经 `LocalInkStrings` 注入（`AppEnvironment` 跟随应用语言）

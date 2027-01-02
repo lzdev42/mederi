@@ -33,7 +33,34 @@ internal class JsonRecordException(
     message: String,
     val record: String,
     val kind: JsonRecordKind,
+    val syntaxLocation: JsonSyntaxLocation? = null,
+    val exactSyntaxDetail: String? = null,
+    val redactedSyntaxDetail: String? = null,
 ) : SerializationException(message)
+
+/**
+ * 单行问题描述（仿 Foundation 的 "Unexpected character ',' around line 1, column 99."）。
+ * exact=true 给模型反馈（显示具体字符）；false 给用户报告（字符只给码位，不泄值）。
+ */
+internal fun JsonRecordException.briefProblem(exact: Boolean): String {
+    val detail = if (exact) exactSyntaxDetail else redactedSyntaxDetail
+    val loc = syntaxLocation
+    return when {
+        detail != null && loc != null -> "$detail at line ${loc.line}, column ${loc.column}"
+        detail != null -> detail
+        else -> message?.takeIf { it.isNotBlank() } ?: "invalid JSON arguments"
+    }
+}
+
+/** 首次坏参数即放弃重试：作为该次调用的工具结果回喂模型，要求它改用文字向用户说明。 */
+internal fun formatMalformedToolArgumentsNotice(toolName: String, exception: JsonRecordException): String =
+    buildString {
+        appendLine("[Harness notice — not a message from the user]")
+        appendLine("This is an automatic notice from the harness, not a message from the user.")
+        appendLine("Your '$toolName' call arguments were invalid JSON (${exception.briefProblem(exact = true)}) and were not executed.")
+        appendLine("Do not call '$toolName' again in this turn.")
+        append("Instead, reply to the user with a normal text message: say briefly what you could not do, and ask the user to answer in the next message.")
+    }
 
 internal sealed interface InboundToolArgumentsResult {
     data class Valid(val arguments: String) : InboundToolArgumentsResult
@@ -383,19 +410,27 @@ internal fun jsonRecordException(
     } else {
         JsonScanOutcome(emptySet(), truncated = false, issue = null)
     }
+    val issue = outcome.issue
     val details = buildString {
         appendLine("JSON record: ${kind.label}")
         append("Fields: ")
         append(outcome.fields.joinToString().ifEmpty { "(none read)" })
         if (outcome.issue != null || outcome.truncated) append(" (incomplete)")
-        outcome.issue?.let { issue ->
+        issue?.let {
             appendLine()
-            append("JSON syntax location: line ${issue.location.line}, column ${issue.location.column}")
+            append("JSON syntax location: line ${it.location.line}, column ${it.location.column}")
             appendLine()
-            append("Syntax detail: ${issue.redactedReason}")
+            append("Syntax detail: ${it.redactedReason}")
         }
     }
-    return JsonRecordException(message, details, kind)
+    return JsonRecordException(
+        message = message,
+        record = details,
+        kind = kind,
+        syntaxLocation = issue?.location,
+        exactSyntaxDetail = issue?.exactReason,
+        redactedSyntaxDetail = issue?.redactedReason,
+    )
 }
 
 /** 回喂给模型自纠的精简诊断（工具名、精确行列号、错误原因与修复指令，不落参数值本身）。 */

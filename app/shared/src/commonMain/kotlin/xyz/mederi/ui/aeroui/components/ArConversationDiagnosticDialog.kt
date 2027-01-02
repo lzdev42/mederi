@@ -40,8 +40,8 @@ import mederi.app.shared.generated.resources.error_report_title
 import org.jetbrains.compose.resources.stringResource
 import xyz.mederi.ui.aeroui.theme.ArDimens
 import xyz.mederi.ui.aeroui.theme.LocalArColors
-import xyz.mederi.ui.components.atoms.CopyFeedbackScope
-import xyz.mederi.ui.components.atoms.rememberCopyFeedback
+import xyz.mederi.ui.common.CopyFeedbackScope
+import xyz.mederi.ui.common.rememberCopyFeedback
 
 @Composable
 internal fun ArConversationDiagnosticDialog(

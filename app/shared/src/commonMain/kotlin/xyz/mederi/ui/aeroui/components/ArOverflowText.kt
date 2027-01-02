@@ -13,6 +13,7 @@ import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -21,6 +22,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
@@ -30,7 +32,7 @@ import xyz.mederi.ui.aeroui.theme.ArDimens
 import xyz.mederi.ui.aeroui.theme.LocalArColors
 
 /**
- * Aero 标题文字：最多 2 行、自动换行、高度自适应；2 行仍放不下时，鼠标悬停（桌面）或长按（触控）弹出气泡显示全文。
+ * Aero 标题文字：最多 3 行、自动换行、高度自适应；3 行仍放不下时，鼠标悬停（桌面）或长按（触控）弹出气泡显示全文。
  *
  * 换行优先于截断——不给标题加固定宽度上限，父布局给多宽就占多宽，放得下就完整显示。
  */
@@ -44,7 +46,7 @@ fun ArWrapTitle(
 ) {
     ArOverflowBubbleText(
         text = text,
-        maxLines = 2,
+        maxLines = 3,
         modifier = modifier,
         color = color,
         fontSize = fontSize,
@@ -96,6 +98,14 @@ private fun ArOverflowBubbleText(
     lineHeight: TextUnit,
 ) {
     var overflowed by remember(text) { mutableStateOf(false) }
+    // 换行后行距稍微放开：单行时行盒 = 字体自身行高（14sp 字 → 16dp），换行后 16dp 只比字高多 2dp、
+    // 三行挤在一起偏紧。多行时行高按 1.5× 字号给（14sp → 21sp），单行仍是字体自身行高。
+    var lineCount by remember(text) { mutableIntStateOf(1) }
+    val effectiveLineHeight = when {
+        lineHeight != TextUnit.Unspecified -> lineHeight
+        lineCount > 1 && fontSize != TextUnit.Unspecified -> fontSize * MULTI_LINE_HEIGHT_FACTOR
+        else -> TextUnit.Unspecified
+    }
 
     TooltipBox(
         positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
@@ -104,18 +114,28 @@ private fun ArOverflowBubbleText(
         tooltip = { ArTextTooltipBubble(text) },
         modifier = modifier,
     ) {
+        // style = TextStyle.Default：不继承 Material 主题的默认正文行高（24sp）。
+        // 继承会让 14sp 的标题占 24dp 行盒（字体自身只有 16dp），每行上下各多出一截空白。
+        // 行高交回字体自身，就是 CMP 默认 Text 的行高（label 默认高度）。
         Text(
             text = text,
+            style = TextStyle.Default,
             color = color,
             fontSize = fontSize,
             fontWeight = fontWeight,
-            lineHeight = lineHeight,
+            lineHeight = effectiveLineHeight,
             maxLines = maxLines,
             overflow = TextOverflow.Ellipsis,
-            onTextLayout = { overflowed = it.hasVisualOverflow },
+            onTextLayout = {
+                overflowed = it.hasVisualOverflow
+                lineCount = it.lineCount
+            },
         )
     }
 }
+
+/** 换行（>1 行）文字的行高倍数：行盒多出的空间 = 行距，单行文字不受影响（与正文 1.6 倍稿同方向）。 */
+internal const val MULTI_LINE_HEIGHT_FACTOR = 1.5f
 
 /** 全文气泡：与 ArHelpTooltip 同族外观，只承载被截断的原文，不设标题行。 */
 @Composable

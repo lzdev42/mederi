@@ -262,7 +262,7 @@ class WorkspaceManager(
         val cleanRel = projectRelativePath.trim().trim('/', '\\')
 
         if (selection.kind == WorkspaceKind.LOCAL) {
-            val localId = "ws_local_${projectId.take(16)}"
+            val localId = WorkspaceIds.localId(projectId)
             val pending = PendingWorkspaceSelection(
                 selection = selection,
                 sourceCheckoutId = root.absolutePath,
@@ -270,10 +270,11 @@ class WorkspaceManager(
             )
             val existing = workspaceStore.getWorkspace(localId)
             if (existing != null) {
+                val readyExisting = healArchivedLocalWorkspaceIfNeeded(existing)
                 if (sessionId != null) {
                     sessionStore.updateWorkspaceBinding(sessionId, workspaceId = localId, associatedWorktreeId = null)
                 }
-                return existing
+                return readyExisting
             }
 
             val repoInfo = gitDriver.discover(root.absolutePath)
@@ -780,7 +781,7 @@ class WorkspaceManager(
         // 确定目标工作区
         val targetWs: Workspace = when (targetKind) {
             WorkspaceKind.LOCAL -> {
-                val localWsId = "ws_local_${sourceWs.projectId}"
+                val localWsId = WorkspaceIds.localId(sourceWs.projectId)
                 workspaceStore.getWorkspace(localWsId)
                     ?: throw MederiWorkspaceException(WorkspaceErrorCode.WORKSPACE_MISSING, "Local workspace not found")
             }
@@ -1545,10 +1546,17 @@ class WorkspaceManager(
      * 崩溃恢复：扫描并恢复所有未完成的操作。
      */
     suspend fun scanAndRecoverPendingOperations(projectId: String? = null): List<WorkspaceOperation> {
-        val projects = if (projectId != null) listOf(projectId) else sessionStore.list().map { it.projectId }.distinct()
+        val projects = if (projectId != null) {
+            listOf(projectId)
+        } else {
+            (sessionStore.list().map { it.projectId } + (projectStore?.list()?.map { it.id } ?: emptyList())).distinct()
+        }
         val allPendingOps = mutableListOf<WorkspaceOperation>()
 
         for (pid in projects) {
+            for (ws in workspaceStore.listWorkspaces(pid)) {
+                healArchivedLocalWorkspaceIfNeeded(ws)
+            }
             val ops = workspaceStore.listOperations(pid)
             for (op in ops) {
                 if (!executingOperations.containsKey(op.id) && op.state in listOf(
@@ -1710,9 +1718,6 @@ class WorkspaceManager(
                         lastUsedAt = now
                     )
                     workspaceStore.saveWorkspace(updatedWs)
-                    if (ws.associatedSessionId != null) {
-                        sessionStore.setArchived(ws.associatedSessionId, now)
-                    }
                     val succeededOp = op.copy(state = WorkspaceOperationState.SUCCEEDED, phase = WorkspacePhase.COMPLETE, version = newVersion, updatedAt = now)
                     workspaceStore.saveOperation(succeededOp)
                     return succeededOp
@@ -1761,9 +1766,6 @@ class WorkspaceManager(
                             lastUsedAt = now
                         )
                         workspaceStore.saveWorkspace(updatedWs)
-                        if (ws.associatedSessionId != null) {
-                            sessionStore.setArchived(ws.associatedSessionId, now)
-                        }
                         val succeededOp = op.copy(state = WorkspaceOperationState.SUCCEEDED, phase = WorkspacePhase.COMPLETE, version = newVersion, updatedAt = now)
                         workspaceStore.saveOperation(succeededOp)
                         return succeededOp
@@ -1817,9 +1819,6 @@ class WorkspaceManager(
                         lastUsedAt = now
                     )
                     workspaceStore.saveWorkspace(updatedWs)
-                    if (ws.associatedSessionId != null) {
-                        sessionStore.setArchived(ws.associatedSessionId, null)
-                    }
                     val succeededOp = op.copy(state = WorkspaceOperationState.SUCCEEDED, phase = WorkspacePhase.COMPLETE, version = newVersion, updatedAt = now)
                     workspaceStore.saveOperation(succeededOp)
                     return succeededOp
@@ -2418,6 +2417,13 @@ class WorkspaceManager(
         val ws = workspaceStore.getWorkspace(workspaceId)
             ?: throw MederiNotFoundException("Workspace $workspaceId not found")
 
+        if (ws.kind == WorkspaceKind.LOCAL) {
+            throw MederiWorkspaceException(
+                WorkspaceErrorCode.INVALID_REQUEST,
+                "Local workspace ${ws.id} cannot be archived"
+            )
+        }
+
         if (ws.state == WorkspaceState.ARCHIVED) {
             val existing = workspaceStore.listOperations(ws.projectId).find { it.workspaceId == ws.id && it.kind == WorkspaceOperationKind.ARCHIVE && it.state == WorkspaceOperationState.SUCCEEDED }
             if (existing != null) return existing
@@ -2433,31 +2439,6 @@ class WorkspaceManager(
             workspaceId = ws.id,
             checkoutPath = ws.checkoutRoot
         )
-
-        if (ws.kind == WorkspaceKind.LOCAL) {
-            // LOCAL: 绝不删除目录
-            val updatedWs = ws.copy(state = WorkspaceState.ARCHIVED, lastUsedAt = now)
-            workspaceStore.saveWorkspace(updatedWs)
-            if (ws.associatedSessionId != null) {
-                sessionStore.setArchived(ws.associatedSessionId, now)
-            }
-            val op = WorkspaceOperation(
-                id = operationId,
-                projectId = ws.projectId,
-                sessionId = ws.associatedSessionId,
-                workspaceId = ws.id,
-                kind = WorkspaceOperationKind.ARCHIVE,
-                state = WorkspaceOperationState.SUCCEEDED,
-                phase = WorkspacePhase.COMPLETE,
-                idempotencyKey = idempotencyKey,
-                requestHash = requestHash,
-                operationPlan = plan,
-                createdAt = now,
-                updatedAt = now
-            )
-            workspaceStore.saveOperation(op)
-            return op
-        }
 
         // MANAGED_WORKTREE:
         val checkoutFile = File(ws.checkoutRoot)
@@ -2588,10 +2569,6 @@ class WorkspaceManager(
             )
             workspaceStore.saveWorkspace(updatedWs)
 
-            if (ws.associatedSessionId != null) {
-                sessionStore.setArchived(ws.associatedSessionId, now)
-            }
-
             val op = WorkspaceOperation(
                 id = operationId,
                 projectId = ws.projectId,
@@ -2624,6 +2601,33 @@ class WorkspaceManager(
 
         if (ws.state != WorkspaceState.ARCHIVED) {
             throw MederiWorkspaceException(WorkspaceErrorCode.INVALID_REQUEST, "Workspace $workspaceId is not archived (current state: ${ws.state})")
+        }
+
+        if (ws.kind == WorkspaceKind.LOCAL) {
+            // 兼容自愈历史版本错误归档的 LOCAL 工作区：本地目录从未删除，直接置回 READY
+            val healed = healArchivedLocalWorkspaceIfNeeded(ws)
+            val now = Instant.now().toString()
+            val op = WorkspaceOperation(
+                id = "op_rest_${UUID.randomUUID().toString().take(12)}",
+                projectId = healed.projectId,
+                sessionId = healed.associatedSessionId,
+                workspaceId = healed.id,
+                kind = WorkspaceOperationKind.RESTORE,
+                state = WorkspaceOperationState.SUCCEEDED,
+                phase = WorkspacePhase.COMPLETE,
+                idempotencyKey = "RESTORE:${input.requestId}",
+                requestHash = "${healed.id}:local_restore",
+                operationPlan = WorkspaceOperationPlan.RestorePlan(
+                    requestHash = "${healed.id}:local_restore",
+                    workspaceId = healed.id,
+                    snapshotId = healed.lastSnapshotId ?: "",
+                    targetCheckoutPath = healed.checkoutRoot
+                ),
+                createdAt = now,
+                updatedAt = now
+            )
+            workspaceStore.saveOperation(op)
+            return op
         }
 
         val snapshotId = ws.lastSnapshotId
@@ -2693,10 +2697,6 @@ class WorkspaceManager(
             )
             workspaceStore.saveWorkspace(updatedWs)
 
-            if (ws.associatedSessionId != null) {
-                sessionStore.setArchived(ws.associatedSessionId, null)
-            }
-
             val op = WorkspaceOperation(
                 id = operationId,
                 projectId = ws.projectId,
@@ -2718,52 +2718,66 @@ class WorkspaceManager(
     }
 
     /**
-     * 会话归档/解除归档操作。
+     * LOCAL 工作区由项目下所有本地会话共享，绝不应停留在 ARCHIVED 状态；
+     * 若发现历史版本遗留的 ARCHIVED 状态，自动恢复为 READY。
+     */
+    private suspend fun healArchivedLocalWorkspaceIfNeeded(ws: Workspace): Workspace {
+        if (ws.kind != WorkspaceKind.LOCAL || ws.state != WorkspaceState.ARCHIVED) return ws
+        val now = Instant.now().toString()
+        val healed = ws.copy(
+            state = WorkspaceState.READY,
+            generation = ws.generation + 1,
+            lastUsedAt = now
+        )
+        workspaceStore.saveWorkspace(healed)
+        return healed
+    }
+
+    /**
+     * 会话归档/解除归档操作：只写 session.archivedAt。
+     * 仅当会话独占 MANAGED_WORKTREE 时才级联归档/恢复工作区；LOCAL 一律不动工作区状态。
      */
     suspend fun setConversationArchived(
         sessionId: String,
         archived: Boolean,
         requestId: String
-    ): WorkspaceOperation {
+    ) {
         val session = sessionStore.get(sessionId)
             ?: throw MederiNotFoundException("Session $sessionId not found")
 
+        val now = Instant.now().toString()
         val wsId = session.workspaceId
-            ?: throw MederiWorkspaceException(WorkspaceErrorCode.WORKSPACE_MISSING, "Session has no workspace")
+        if (wsId == null) {
+            sessionStore.setArchived(sessionId, if (archived) now else null)
+            return
+        }
+
         val ws = workspaceStore.getWorkspace(wsId)
             ?: throw MederiWorkspaceException(WorkspaceErrorCode.WORKSPACE_MISSING, "Workspace $wsId not found")
 
-        return if (archived) {
-            val op = archiveWorkspace(ws.id, ArchiveWorkspaceInput(requestId = requestId))
-            sessionStore.setArchived(sessionId, Instant.now().toString())
-            op
-        } else {
-            val op = if (ws.state == WorkspaceState.ARCHIVED) {
-                restoreWorkspace(ws.id, RestoreWorkspaceInput(requestId = requestId))
-            } else {
-                val now = Instant.now().toString()
-                WorkspaceOperation(
-                    id = "op_unarch_${UUID.randomUUID().toString().take(12)}",
-                    projectId = session.projectId,
-                    sessionId = session.id,
-                    workspaceId = ws.id,
-                    kind = WorkspaceOperationKind.RESTORE,
-                    state = WorkspaceOperationState.SUCCEEDED,
-                    phase = WorkspacePhase.COMPLETE,
-                    idempotencyKey = "UNARCHIVE:$requestId",
-                    requestHash = "${session.id}:unarchive",
-                    operationPlan = WorkspaceOperationPlan.RestorePlan(
-                        requestHash = "${session.id}:unarchive",
-                        workspaceId = ws.id,
-                        snapshotId = ws.lastSnapshotId ?: "",
-                        targetCheckoutPath = ws.checkoutRoot
-                    ),
-                    createdAt = now,
-                    updatedAt = now
-                )
+        // LOCAL 工作区由项目下所有本地会话共享，归档/恢复单个对话只修改会话归档态，不归档共享工作区
+        if (ws.kind == WorkspaceKind.LOCAL) {
+            healArchivedLocalWorkspaceIfNeeded(ws)
+            sessionStore.setArchived(sessionId, if (archived) now else null)
+            return
+        }
+
+        if (archived) {
+            val hasOtherActiveSession = sessionStore.list().any {
+                it.projectId == session.projectId &&
+                    it.id != session.id &&
+                    it.archivedAt == null &&
+                    it.workspaceId == ws.id
             }
+            sessionStore.setArchived(sessionId, now)
+            if (!hasOtherActiveSession) {
+                archiveWorkspace(ws.id, ArchiveWorkspaceInput(requestId = requestId))
+            }
+        } else {
             sessionStore.setArchived(sessionId, null)
-            op
+            if (ws.state == WorkspaceState.ARCHIVED) {
+                restoreWorkspace(ws.id, RestoreWorkspaceInput(requestId = requestId))
+            }
         }
     }
 
@@ -2779,6 +2793,8 @@ class WorkspaceManager(
 
     /**
      * 限额管理：清理超额受管副本。
+     * 回收只动 worktree 磁盘与状态，绑定对话不随之归档（setArchived 反向耦合已删除）；
+     * 用户重新发消息时由 resolve 的 READY 检查报错引导恢复。
      */
     suspend fun enforceQuota(projectId: String): List<WorkspaceOperation> {
         val settings = getWorktreeSettings()
@@ -2825,7 +2841,6 @@ class WorkspaceManager(
             WorkspaceKind.LOCAL -> {
                 val caps = mutableSetOf(WorkspaceCapability.OPEN_FILES, WorkspaceCapability.OPEN_TERMINAL)
                 if (repo.isGit) caps.add(WorkspaceCapability.HANDOFF)
-                if (ws.associatedSessionId != null) caps.add(WorkspaceCapability.ARCHIVE)
                 if (ws.pendingSelection?.environmentId != null) caps.add(WorkspaceCapability.RUN_ACTION)
                 caps
             }

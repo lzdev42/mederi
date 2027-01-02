@@ -23,5 +23,7 @@ data class McpServerItem(
     val summary: String = "",
     val status: McpServerStatus = McpServerStatus.UNCHECKED,
     val toolCount: Int? = null,
-    val lastError: String? = null
+    val lastError: String? = null,
+    /** 连接失败后自动停用（全局生效）；重新检测成功后恢复。 */
+    val unavailable: Boolean = false
 )

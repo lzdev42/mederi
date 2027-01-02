@@ -137,7 +137,7 @@ class AgentTools(
         argsType = typeToken<SkillNameArgs>(),
         name = ToolName.LOAD_SKILL.value,
         description = "Activate an installed skill. The skill's full SKILL.md workflow is mounted into " +
-            "the system prompt under '# Active Skill Workflows' on the next turn (not into conversation " +
+            "the system prompt under '# Active Skill Workflows' from your next request (not into conversation " +
             "history); it stays active for the session until unload_skill. Idempotent: activating an " +
             "already-active skill is a no-op. An empty name (or '?') lists installed skills. Returns " +
             "the activation result or the skill list."
@@ -188,7 +188,7 @@ class AgentTools(
                 )
             )
             return "Skill '${info.name}' activated. Its full workflow will be in your system prompt " +
-                "under '# Active Skill Workflows' on the next turn. Active skills: $current"
+                "under '# Active Skill Workflows' from your next request. Active skills: $current"
         }
     }
 
@@ -196,7 +196,9 @@ class AgentTools(
         argsType = typeToken<SkillNameArgs>(),
         name = ToolName.UNLOAD_SKILL.value,
         description = "Deactivate a previously activated skill: its workflow is removed from your " +
-            "system prompt on the next turn. Idempotent (unloading a non-active skill is a no-op)."
+            "system prompt from your next request. Call it when the skill's work is fully done " +
+            "(including verification) — not for pauses, since load/unload each rebuild the prompt cache. " +
+            "Idempotent (unloading a non-active skill is a no-op)."
     ) {
         override suspend fun execute(args: SkillNameArgs): String {
             if (sessionStore == null) {
@@ -222,7 +224,7 @@ class AgentTools(
                     timestamp = java.time.Instant.now().toString()
                 )
             )
-            return "Skill '$name' deactivated. Active skills: $current"
+            return "Skill '$name' deactivated; its workflow leaves your system prompt from your next request. Active skills: $current"
         }
     }
 
@@ -290,25 +292,28 @@ class AgentTools(
 
     @Serializable
     data class AskUserResult(
-        @LLMDescription("All of the answers, one entry per question asked.")
-        val answers: List<AskUserAnswer>
+        @LLMDescription("All of the answers, one entry per question asked; empty when declined.") val answers: List<AskUserAnswer> = emptyList(),
+        @LLMDescription("true = the user declined to answer the questions.") val declined: Boolean = false,
+        @LLMDescription("The reason the user gave for declining; null when none.") val declineReason: String? = null,
     )
 
     @Serializable
     data class AskUserQuestionArg(
-        @LLMDescription("Question ID, unique.")
+        @LLMDescription("Required. Unique identifier of this question within the call; echoed back as questionId in the result.")
         val id: String,
-        @LLMDescription("Question text.")
+        @LLMDescription("Required. The question text shown to the user.")
         val prompt: String,
-        @LLMDescription("Array of strings. Put the label and its rationale in the same string. Use an empty array for free-text input.")
+        @LLMDescription("Array of selectable answer strings (default empty). Each entry holds one option label together with its rationale in the same string. An empty array means the user answers with free text.")
         val options: List<String> = emptyList(),
-        @LLMDescription("true = allow selecting multiple answers.")
-        val multiSelect: Boolean = false
+        @LLMDescription("true = the user may select several options; false (default) = single choice.")
+        val multiSelect: Boolean = false,
+        @LLMDescription("Required. Detailed explanation of this question for the human reader: background, context, why the question is asked. Rendered as Markdown. Pass an empty string when there is nothing to add; omitting the field fails the call.")
+        val description: String
     )
 
     @Serializable
     data class AskUserArgs(
-        @LLMDescription("Questions to ask the user. May contain multiple.")
+        @LLMDescription("Required. JSON array of one or more question objects. Pass the array directly, not as a quoted JSON string.")
         val questions: List<AskUserQuestionArg>
     )
 
@@ -316,11 +321,20 @@ class AgentTools(
         argsType = typeToken<AskUserArgs>(),
         name = ToolName.ASK_USER.value,
         description = "Suspend the turn and ask the user questions; returns their answers when submitted. " +
-            "Parameters: questions — a list, each item has id (unique string), prompt, options (list of " +
-            "strings; empty list = free-text input), multiSelect (default false). " +
-            "Returns JSON {answers: [{questionId, answers: [..]}]} in question order (multiple values " +
-            "when multiSelect), or 'User declined to answer the questions.' when the user declines. " +
-            "Suspends until the user responds; a declined or abandoned request does not fail the turn."
+            "Arguments: questions — required JSON array of one or more question objects, each with " +
+            "id (required, unique within the call), prompt (required, the question text shown to the user), " +
+            "options (array of strings, default empty; each string holds one option label and its rationale " +
+            "together; an empty array means the user answers with free text), multiSelect (boolean, default " +
+            "false; true = the user may select several options), description (required on every question, may " +
+            "be an empty string: detailed explanation of the question for the human reader — background, " +
+            "context, why it is asked; rendered as Markdown; omitting it fails the call). " +
+            "Returns JSON {\"answers\":[{\"questionId\":\"...\",\"answers\":[\"...\"]}],\"declined\":false," +
+            "\"declineReason\":null} — answers has one entry per question, in the same order as questions, each " +
+            "entry carrying the user's selected option strings, or the typed text for a free-text question " +
+            "(several entries when multiSelect). When the user declines it returns " +
+            "{\"answers\":[],\"declined\":true,\"declineReason\":\"<reason>\"} (declineReason is null when no " +
+            "reason was given). Suspends until the user responds; a declined or abandoned request does not " +
+            "fail the turn."
     ) {
         override suspend fun execute(args: AskUserArgs): String {
             if (questionRequester == null) {
@@ -332,21 +346,26 @@ class AgentTools(
                     id = q.id,
                     prompt = q.prompt,
                     options = q.options,
-                    multiSelect = q.multiSelect
+                    multiSelect = q.multiSelect,
+                    description = q.description
                 )
             }
 
             val result = questionRequester.request(questions)
 
+            val json = Json { encodeDefaults = true }
             return if (result.rejected) {
-                "User declined to answer the questions."
+                json.encodeToString(
+                    AskUserResult.serializer(),
+                    AskUserResult(declined = true, declineReason = result.reason?.takeIf { it.isNotBlank() })
+                )
             } else {
                 val askUserResult = AskUserResult(
                     answers = result.answers.mapIndexed { i, ans ->
                         AskUserAnswer(questionId = args.questions[i].id, answers = ans)
                     }
                 )
-                Json.encodeToString(AskUserResult.serializer(), askUserResult)
+                json.encodeToString(AskUserResult.serializer(), askUserResult)
             }
         }
     }

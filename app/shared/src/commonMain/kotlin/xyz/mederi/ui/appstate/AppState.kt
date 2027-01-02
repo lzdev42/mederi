@@ -29,7 +29,7 @@ import xyz.mederi.core.contract.TerminalManager
 import xyz.mederi.core.contract.models.*
 import xyz.mederi.core.contract.preferences.PreferencesStore
 import xyz.mederi.ui.DebugLog
-import xyz.mederi.ui.UiMessage
+import xyz.mederi.ui.common.UiMessage
 import xyz.mederi.theme.AppLanguage
 import xyz.mederi.theme.AppThemeMode
 import mederi.app.shared.generated.resources.Res
@@ -131,10 +131,10 @@ class AppState(
     var terminalManager: TerminalManager? = null
 
     /** 宿主启动后注入；null = 当前端不渲染内置浏览器（遥控/wasm 端为 null，见 canRenderJcef） */
-    var uiBrowserHost: xyz.mederi.ui.browser.UiBrowserHost? by mutableStateOf(null)
+    var uiBrowserHost: xyz.mederi.ui.common.UiBrowserHost? by mutableStateOf(null)
 
-    /** 宿主启动后注入；null = 当前端无本地文件树（遥控端文件不在本地）。供 WorkspaceViewModel.openFile 读文本。 */
-    var fileTreeProvider: xyz.mederi.ui.host.ProjectFileTreeProvider? = null
+    /** 宿主启动后注入；null = 当前端无本地文件树（遥控端文件不在本地）。供本地文件文本读取使用。 */
+    var fileTreeProvider: xyz.mederi.ui.common.ProjectFileTreeProvider? = null
 
     /** 是否可渲染内置 JCEF 浏览器（仅 desktop + 已注入宿主时为 true；遥控端/wasm 恒 false） */
     val canRenderJcef: Boolean get() = uiBrowserHost != null
@@ -146,7 +146,6 @@ class AppState(
     val mcpStore: McpStore = McpStore(aiCore, scope)
 
     /** 项目执行权限的共享表现投影：输入区与项目设置不可各存配置副本。 */
-    internal val projectPermissionStore = ProjectPermissionStore(aiCore, scope)
 
 
 
@@ -165,10 +164,6 @@ class AppState(
     private val _language = MutableStateFlow(AppLanguage.SYSTEM)
     val language: StateFlow<AppLanguage> = _language.asStateFlow()
 
-    /** 动效是设备本地偏好，不随远端Core或会话同步。 */
-    private val _reducedMotion = MutableStateFlow(false)
-    val reducedMotion: StateFlow<Boolean> = _reducedMotion.asStateFlow()
-
     /** 左侧边栏是否常驻固定（false = 自动隐藏，鼠标悬浮/把手呼出；true = 常驻分栏） */
     private val _leftSidebarPinned = MutableStateFlow(false)
     val leftSidebarPinned: StateFlow<Boolean> = _leftSidebarPinned.asStateFlow()
@@ -176,6 +171,14 @@ class AppState(
     /** 左侧边栏宽度（大屏拖拽改宽，设备本地偏好，默认 245dp） */
     private val _leftSidebarWidth = MutableStateFlow(245)
     val leftSidebarWidth: StateFlow<Int> = _leftSidebarWidth.asStateFlow()
+
+    /** ArUI 左侧手风琴是否被用户手动收起（设备级偏好，默认 false = 未收起） */
+    private val _arLeftSidebarCollapsed = MutableStateFlow(false)
+    val arLeftSidebarCollapsed: StateFlow<Boolean> = _arLeftSidebarCollapsed.asStateFlow()
+
+    /** ArUI 右侧手风琴是否被用户手动收起（设备级偏好，默认 false = 未收起） */
+    private val _arRightSidebarCollapsed = MutableStateFlow(false)
+    val arRightSidebarCollapsed: StateFlow<Boolean> = _arRightSidebarCollapsed.asStateFlow()
 
     /** 远程遥控开关状态（desktop 内嵌 server）；启停执行由 [remoteControl] hooks 完成 */
     private val _remoteControlEnabled = MutableStateFlow(false)
@@ -325,15 +328,20 @@ class AppState(
         persist("app.language", value) { it.name }
     }
 
-    fun setReducedMotion(value: Boolean) {
-        _reducedMotion.value = value
-        persist("ui.motion.reduced", value) { it.toString() }
-    }
-
     /** 切换左侧边栏常驻固定状态（写状态 + 持久化） */
     fun setLeftSidebarPinned(value: Boolean) {
         _leftSidebarPinned.value = value
         persist("ui.sidebar.pinned", value) { it.toString() }
+    }
+
+    fun setArLeftSidebarCollapsed(value: Boolean) {
+        _arLeftSidebarCollapsed.value = value
+        persist("ui.aeroui.leftSidebarCollapsed", value) { it.toString() }
+    }
+
+    fun setArRightSidebarCollapsed(value: Boolean) {
+        _arRightSidebarCollapsed.value = value
+        persist("ui.aeroui.rightSidebarCollapsed", value) { it.toString() }
     }
 
     /** 设置左侧边栏宽度（钳制 200-500，写状态 + 持久化） */
@@ -566,8 +574,7 @@ class AppState(
 
     fun selectModel(m: ModelOption?) {
         // selectedModel 为当前活跃会话设置的内存镜像，不入偏好文件：
-        // attach 时由 WorkspaceViewModel.applySessionSettings 设置，用户改选择器时由
-        // WorkspaceViewModel 同名方法写库前先调此处。
+        // 由会话设置同步，写库前先调此处。
         _selectedModel.value = m
     }
 
@@ -575,8 +582,7 @@ class AppState(
 
     fun setModelReasoningLevel(modelId: String, level: String?) {
         // 推理档位为当前活跃会话设置的内存镜像（effectiveThinkingLevel 唯一推导链输入）：
-        // attach 时由 WorkspaceViewModel.applySessionSettings 设置，用户改选择器时由
-        // WorkspaceViewModel 同名方法写库前先调此处。
+        // 由会话设置同步，写库前先调此处。
         _modelReasoningLevels.update { current ->
             if (level != null) current + (modelId to level) else current - modelId
         }
@@ -594,8 +600,7 @@ class AppState(
 
     fun selectAgent(id: String?) {
         // selectedAgentId 为当前活跃会话设置的内存镜像，不入偏好文件：
-        // attach 时由 WorkspaceViewModel.applySessionSettings 设置，用户改选择器时由
-        // WorkspaceViewModel 同名方法写库前先调此处。
+        // 由会话设置同步，写库前先调此处。
         DebugLog.info("AppState", "selectAgent: requestedId=$id, oldAgentId=${_selectedAgentId.value}")
         _selectedAgentId.value = id
     }
@@ -615,11 +620,12 @@ class AppState(
     // ───── D. 启动 hydration ─────
 
     suspend fun hydrate() {
-        _reducedMotion.value = preferences.getBoolean("ui.motion.reduced", false)
         _theme.value = AppThemeMode.fromString(preferences.getString("app.theme"))
         _language.value = AppLanguage.fromString(preferences.getString("app.language"))
         _leftSidebarPinned.value = preferences.getBoolean("ui.sidebar.pinned", false)
         _leftSidebarWidth.value = preferences.getString("ui.sidebar.width")?.toIntOrNull() ?: 245
+        _arLeftSidebarCollapsed.value = preferences.getBoolean("ui.aeroui.leftSidebarCollapsed", false)
+        _arRightSidebarCollapsed.value = preferences.getBoolean("ui.aeroui.rightSidebarCollapsed", false)
 
         _remoteControlPassword.value = preferences.getString("remote.password")
         _remotePort.value = preferences.getString("remote.port")?.toIntOrNull() ?: 8081

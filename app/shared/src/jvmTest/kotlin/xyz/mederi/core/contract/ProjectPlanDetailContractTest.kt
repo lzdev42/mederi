@@ -1,16 +1,12 @@
 package xyz.mederi.core.contract
 
 import androidx.compose.ui.test.ExperimentalTestApi
-import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.lifecycle.viewModelScope
-import androidx.compose.ui.graphics.toAwtImage
 import java.io.File
-import java.util.Locale
-import javax.imageio.ImageIO
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -20,9 +16,6 @@ import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import mederi.app.shared.generated.resources.Res
-import mederi.app.shared.generated.resources.ar_plan_detail_summary
-import org.jetbrains.compose.resources.getString
 import xyz.mederi.domain.model.AgentMode
 import xyz.mederi.plan.CaseKind
 import xyz.mederi.plan.ContractCase
@@ -33,19 +26,21 @@ import xyz.mederi.plan.Subtask
 import xyz.mederi.plan.SubtaskStatus
 import xyz.mederi.ui.aeroui.mvi.ArWorkspaceIntent
 import xyz.mederi.ui.aeroui.ArWorkspaceItem
+import xyz.mederi.ui.aeroui.components.ArReaderDrawer
+import xyz.mederi.ui.aeroui.mvi.ArReaderRequest
 import xyz.mederi.ui.aeroui.theme.ArTheme
 import xyz.mederi.ui.aeroui.theme.ArThemeMode
 import xyz.mederi.ui.aeroui.viewmodel.ArWorkspaceViewModel
 import xyz.mederi.ui.aeroui.withArRealHost
-import xyz.mederi.ui.aeroui.components.ArPlanDetailDialog
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
  * ST6a 契约：真 MederiAiCore + 临时 home/configDir/workingDirectory（[withArRealHost]），
- * 计划用 kotlinx `Plan.serializer()` 真落盘；验证存量 MANUAL 用例只读解码、ArUI 人话汇报不再有签认入口。
- * 观测写 build/plan-detail-observations.json，截图写 build/reports/arui-plan-detail/。
+ * 计划用 kotlinx `Plan.serializer()` 真落盘；验证存量 MANUAL 用例只读解码、
+ * 计划入口打开全文阅读抽屉（计划详情弹窗已退役）。
+ * 观测写 build/plan-detail-observations.json。
  */
 @OptIn(ExperimentalTestApi::class)
 class ProjectPlanDetailContractTest {
@@ -80,12 +75,7 @@ class ProjectPlanDetailContractTest {
     }
 
     @Test
-    fun legacyManualCaseDetailIsReadOnlyAfterSignoffRetirement() = runBlocking {
-        // 全程固定中文 locale：摘要文案由 VM 在读取详情时按当时 locale 生成，若中途才切换，
-        // 已生成的 summaryLine 与后续 UI 断言会错位（CI runner 默认 en）。
-        val previousLocale = Locale.getDefault()
-        Locale.setDefault(Locale.SIMPLIFIED_CHINESE)
-        try {
+    fun legacyManualCaseDetailOpensPlanDocumentDrawer() = runBlocking {
         withArRealHost { host ->
             val projectId = host.createProject("PlanDetail")
             val sessionId = host.createConversation(projectId)
@@ -142,45 +132,41 @@ class ProjectPlanDetailContractTest {
                 vm.processIntent(ArWorkspaceIntent.SelectWorkspace(projectId))
                 until { vm.uiState.value.currentWorkspace.id == projectId }
 
-                // 2) VM 读取详情 → 人话汇报（2026-12-12 签认退役，确认项恒为 0）
+                // 2) 计划入口 → 统一全文阅读抽屉（会话与标题由计划列表解析）
                 vm.processIntent(ArWorkspaceIntent.OpenPlanDetail(projectId, PLAN_ID))
-                until { vm.uiState.value.planDetail?.loading == false }
-                val detailUi = requireNotNull(vm.uiState.value.planDetail)
-                val legacySignoffSummary = getString(Res.string.ar_plan_detail_summary, "0/1", "1")
-                val expectedSummary = getString(Res.string.ar_plan_detail_summary, "0/1", "0")
-                record("ST6A_ARUI_NO_SIGNOFF", if (detailUi.summaryLine != legacySignoffSummary) "1" else "0")
-                val summaryOk = detailUi.summaryLine == expectedSummary
-                record("ST6A_HUMAN_SUMMARY", if (summaryOk) "1" else "0")
-                assertTrue(summaryOk, "人话汇报应含完成数与零确认项：${detailUi.summaryLine}")
+                until {
+                    vm.uiState.value.reader?.let {
+                        it.request is ArReaderRequest.PlanDocument &&
+                            it.request.planId == PLAN_ID && !it.loading && it.error == null
+                    } == true
+                }
+                val readerState = requireNotNull(vm.uiState.value.reader)
+                val request = readerState.request as ArReaderRequest.PlanDocument
+                val drawerOk = request.sessionId == sessionId &&
+                    request.title == plan.title && !readerState.markdown.isNullOrBlank()
+                record("ST6A_DETAIL_OPENS_DRAWER", if (drawerOk) "1" else "0")
+                assertTrue(drawerOk, "计划入口应打开带真会话与正文的全文抽屉")
 
-            // 3) 截图设施（真数据投影，无假数据源）：只读详情卡
+                // 3) 截图落盘与文案断言删除：改为抽屉节点存在性断言（真数据投影，无假数据源）
                 runComposeUiTest {
                     setContent {
                         ArTheme(ArThemeMode.DARK) {
-                            ArPlanDetailDialog(
-                                detail = detailUi,
+                            ArReaderDrawer(
+                                reader = readerState,
                                 onClose = {},
-                                onOpenFull = {},
+                                onRetry = {},
                             )
                         }
                     }
                     waitForIdle()
-                    onNodeWithText(expectedSummary).assertIsDisplayed()
-                    val dir = File("build/reports/arui-plan-detail").apply { mkdirs() }
-                    ImageIO.write(
-                        onNodeWithTag("ar-plan-detail-dialog").captureToImage().toAwtImage(),
-                        "png",
-                        File(dir, "plan-detail.png"),
-                    )
+                    onNodeWithTag("ar-reader-drawer").assertExists()
+                    onAllNodesWithTag("ar-reader-drawer").assertCountEquals(1)
                 }
 
             } finally {
                 stateJob.cancel()
                 vm.viewModelScope.cancel()
             }
-        }
-        } finally {
-            Locale.setDefault(previousLocale)
         }
     }
 }

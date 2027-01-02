@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>ArUI 视觉重设计提案 · v2</title>
+<style>
+  /* ───── 设计令牌：三层表面 + 一条强调色 + 三级文字 ───── */
+  :root {
+    --canvas: #0b0d0e;
+    --panel: #111416;
+    --panel-2: #161a1c;
+    --float: #1b2023;
+    --hover: rgba(255,255,255,.045);
+    --active: rgba(255,255,255,.07);
+    --line: rgba(255,255,255,.055);
+    --line-strong: rgba(255,255,255,.10);
+    --text: #e9edeb;
+    --text-2: #a3ada8;
+    --text-3: #6f7a75;
+    --accent: #8fbca8;
+    --accent-strong: #aad4c2;
+    --accent-soft: rgba(143,188,168,.13);
+    --amber: #d6b170;
+    --radius-panel: 14px;
+    --radius-ctl: 9px;
+    --font: -apple-system, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+    --mono: "SF Mono", ui-monospace, Menlo, monospace;
+  }
+  :root[data-theme="light"] {
+    --canvas: #f4f5f3;
+    --panel: #fbfbfa;
+    --panel-2: #ffffff;
+    --float: #ffffff;
+    --hover: rgba(0,0,0,.035);
+    --active: rgba(0,0,0,.055);
+    --line: rgba(0,0,0,.07);
+    --line-strong: rgba(0,0,0,.12);
+    --text: #1c2022;
+    --text-2: #58625d;
+    --text-3: #8a938e;
+    --accent: #3f7a63;
+    --accent-strong: #2f6a54;
+    --accent-soft: rgba(63,122,99,.10);
+    --amber: #96702c;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--canvas);
+    color: var(--text);
+    font: 13px/1.5 var(--font);
+    -webkit-font-smoothing: antialiased;
+  }
+  .app { display: grid; grid-template-columns: 288px minmax(0,1fr) 336px; height: 100vh; }
+
+  /* ───── 左栏：安静的文字层级，无边框列表 ───── */
+  .rail { display: flex; flex-direction: column; background: var(--panel); border-right: 1px solid var(--line); min-height: 0; }
+  .rail-head { display: flex; align-items: center; padding: 20px 16px 8px; gap: 8px; }
+  .tabs { display: flex; gap: 18px; }
+  .tab { position: relative; font-size: 13px; color: var(--text-3); padding: 2px 0 6px; cursor: pointer; }
+  .tab:hover { color: var(--text-2); }
+  .tab.on { color: var(--text); font-weight: 600; }
+  .tab.on::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; border-radius: 2px; background: var(--accent); }
+  .icon-btn { margin-left: auto; width: 30px; height: 30px; border: 0; border-radius: 8px; background: transparent; color: var(--text-3); cursor: pointer; display: grid; place-items: center; }
+  .icon-btn:hover { background: var(--hover); color: var(--text-2); }
+  .new-btn { margin: 12px 14px 10px; height: 36px; border: 0; border-radius: var(--radius-ctl); background: var(--active); color: var(--text); font: 500 12.5px var(--font); cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 7px; }
+  .new-btn:hover { background: var(--hover); color: var(--accent-strong); }
+
+  .groups { flex: 1; overflow: auto; padding: 2px 8px 8px; }
+  .group-head { display: flex; align-items: center; gap: 6px; padding: 10px 8px 6px; color: var(--text-2); font-size: 12.5px; font-weight: 600; cursor: pointer; }
+  .group-head .cnt { margin-left: auto; font: 11px var(--mono); color: var(--text-3); }
+  .sessions { position: relative; margin-left: 12px; padding-left: 8px; }
+  .sessions::before { content: ""; position: absolute; left: 0; top: 4px; bottom: 6px; width: 1px; background: var(--line); }
+  .srow { position: relative; display: flex; align-items: center; gap: 8px; padding: 7px 8px; border-radius: 8px; cursor: pointer; color: var(--text-2); }
+  .srow:hover { background: var(--hover); }
+  .srow.on { background: var(--active); color: var(--text); }
+  .srow.on::before { content: ""; position: absolute; left: -9px; top: 7px; bottom: 7px; width: 2px; border-radius: 2px; background: var(--accent); }
+  .srow .t { flex: 1; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .srow .time { font-size: 11px; color: var(--text-3); }
+  .srow .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+
+  .rail-foot { border-top: 1px solid var(--line); padding: 10px 14px 12px; display: flex; align-items: center; gap: 6px; }
+  .foot-label { display: flex; align-items: center; gap: 7px; color: var(--text-2); font-size: 12.5px; padding: 6px 8px; border-radius: 8px; cursor: pointer; }
+  .foot-label:hover { background: var(--hover); color: var(--text); }
+  .foot-icons { margin-left: auto; display: flex; gap: 2px; }
+
+  /* ───── 中列：对话流（正文直接排版，不做“卡片套卡片”） ───── */
+  .center { display: flex; flex-direction: column; min-height: 0; background: var(--canvas); }
+  .stream { flex: 1; overflow: auto; padding: 28px 0 12px; }
+  .col { width: min(700px, calc(100% - 48px)); margin: 0 auto; }
+  .msg-user { display: flex; justify-content: flex-end; margin: 0 0 22px; }
+  .bubble { max-width: 82%; padding: 10px 14px; border-radius: 14px 14px 4px 14px; background: var(--panel-2); color: var(--text); font-size: 13px; line-height: 1.6; }
+  .prose { font-size: 13.5px; line-height: 1.75; color: #cfd6d2; }
+  :root[data-theme="light"] .prose { color: #333b37; }
+  .prose h3 { font-size: 13.5px; font-weight: 600; color: var(--text); margin: 18px 0 6px; }
+  .prose p { margin: 0 0 10px; }
+  .prose li { margin: 4px 0; }
+  .prose ul { margin: 0 0 10px; padding-left: 18px; }
+  .code { margin: 10px 0 14px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); overflow: hidden; }
+  .code-head { display: flex; align-items: center; justify-content: space-between; padding: 7px 12px; font: 11px var(--mono); color: var(--text-3); border-bottom: 1px solid var(--line); }
+  .code pre { margin: 0; padding: 12px 14px; font: 12px/1.65 var(--mono); color: var(--text-2); overflow-x: auto; }
+  .code .k { color: var(--accent); }
+  .thread { margin: 14px 0; padding-left: 14px; border-left: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; }
+  .trow { display: flex; align-items: center; gap: 8px; color: var(--text-3); font-size: 12px; }
+  .trow .chk { color: var(--accent); }
+  .trow .muts { margin-left: auto; font: 11px var(--mono); color: var(--text-3); }
+  .artifacts { margin-top: 18px; }
+  .art-head { display: flex; align-items: center; gap: 8px; color: var(--text-2); font-size: 12px; padding: 6px 0 8px; }
+  .art-head .n { font: 11px var(--mono); color: var(--text-3); margin-left: auto; }
+  .art-row { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 10px; }
+  .art-row:hover { background: var(--hover); }
+  .badge { font-size: 10.5px; padding: 2px 7px; border-radius: 6px; background: var(--accent-soft); color: var(--accent-strong); }
+  .art-row .ttl { flex: 1; font-size: 12.5px; color: var(--text); }
+
+  /* ───── 输入区 + 底栏（dock bar：左侧资源读数） ───── */
+  .composer-wrap { padding: 0 0 10px; }
+  .composer { width: min(700px, calc(100% - 48px)); margin: 0 auto; background: var(--panel-2); border: 1px solid var(--line); border-radius: 16px; padding: 12px 14px 10px; box-shadow: 0 6px 20px rgba(0,0,0,.20); }
+  :root[data-theme="light"] .composer { box-shadow: 0 6px 18px rgba(20,30,26,.07); }
+  .composer:focus-within { border-color: var(--line-strong); }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+  .chip { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--text-2); padding: 3px 9px; border-radius: 999px; cursor: pointer; }
+  .chip:hover { background: var(--hover); color: var(--text); }
+  .chip .c { color: var(--text-3); }
+  .input-area { min-height: 46px; font-size: 13px; color: var(--text-2); outline: none; line-height: 1.6; }
+  .composer-foot { display: flex; align-items: center; gap: 6px; padding-top: 4px; }
+  .composer-foot .spacer { flex: 1; }
+  .send { width: 30px; height: 30px; border-radius: 9px; border: 0; background: var(--accent); color: #0c1210; display: grid; place-items: center; cursor: pointer; }
+
+  .dockbar { display: flex; align-items: center; gap: 14px; width: min(700px, calc(100% - 48px)); margin: 0 auto; padding: 6px 14px 8px; color: var(--text-3); }
+  .res { display: flex; align-items: center; gap: 8px; font: 11px var(--mono); color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .res b { font-weight: 500; color: var(--text-2); }
+  .dock-tools { margin-left: auto; display: flex; gap: 2px; }
+  .tool-btn { display: inline-flex; align-items: center; gap: 5px; border: 0; background: transparent; color: var(--text-3); font: 12px var(--font); padding: 5px 9px; border-radius: 8px; cursor: pointer; }
+  .tool-btn:hover { background: var(--hover); color: var(--text-2); }
+
+  /* ───── 右栏：无卡片的安静列表 ───── */
+  .side { display: flex; flex-direction: column; background: var(--panel); border-left: 1px solid var(--line); min-height: 0; }
+  .side-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 18px 4px; color: var(--text-3); font-size: 11px; }
+  .side-head .crumb { font: 11px var(--mono); letter-spacing: .04em; }
+  .side-body { flex: 1; overflow: auto; padding: 6px 10px 16px; }
+  .ws { padding: 10px 8px 12px; }
+  .ws .lbl { font-size: 10.5px; letter-spacing: .08em; color: var(--text-3); }
+  .ws .name { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 13px; font-weight: 600; color: var(--text); }
+  .ws .path { margin-top: 2px; font: 11px var(--mono); color: var(--text-3); }
+  .sect { padding: 12px 8px 6px; border-top: 1px solid var(--line); margin-top: 8px; }
+  .sect .eyebrow { font-size: 10.5px; letter-spacing: .08em; color: var(--text-3); }
+  .sect .title { margin-top: 4px; font-size: 12.5px; font-weight: 600; color: var(--text); display: flex; align-items: baseline; }
+  .sect .title .cnt { margin-left: auto; font: 11.5px var(--mono); color: var(--text-2); }
+  .bar { height: 3px; border-radius: 3px; background: var(--line); margin: 8px 0 10px; overflow: hidden; display: flex; }
+  .bar i { display: block; height: 100%; }
+  .enter { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 10px; cursor: pointer; }
+  .enter:hover { background: var(--hover); }
+  .enter .ticon { width: 28px; height: 28px; border-radius: 8px; background: var(--accent-soft); color: var(--accent-strong); display: grid; place-items: center; font-size: 13px; }
+  .enter .ttl { font-size: 12.5px; color: var(--text); }
+  .enter .sub { font-size: 11px; color: var(--text-3); margin-top: 1px; }
+  .enter .chev { margin-left: auto; color: var(--text-3); }
+
+  .kv { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 9px; cursor: default; }
+  .kv:hover { background: var(--hover); }
+  .kv .k { font-size: 12.5px; color: var(--text-2); }
+  .kv .v { margin-left: auto; font: 11.5px var(--mono); color: var(--text-3); }
+  .kv .v b { font-weight: 500; color: var(--text-2); }
+  .swatch { width: 6px; height: 6px; border-radius: 50%; }
+
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-thumb { background: rgba(255,255,255,.06); border: 3px solid transparent; background-clip: content-box; border-radius: 8px; }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <!-- 左栏 -->
+  <aside class="rail">
+    <header class="rail-head">
+      <div class="tabs">
+        <div class="tab" onclick="pickTab(this)">助理</div>
+        <div class="tab on" onclick="pickTab(this)">工作</div>
+      </div>
+      <button class="icon-btn" title="收起左栏" aria-label="收起左栏">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+      </button>
+    </header>
+
+    <button class="new-btn">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+      新建会话
+    </button>
+
+    <div class="groups">
+      <div class="group-head">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+        mederi <span class="cnt">285</span>
+      </div>
+      <div class="sessions">
+        <div class="srow on"><span class="t">左侧会话列表与右侧概览 UI 重构</span><span class="time">14 分钟前</span></div>
+        <div class="srow"><span class="t">流式连接中断回复不完整</span><span class="time">5 小时前</span></div>
+        <div class="srow"><span class="t">了解报告的具体用途</span><span class="time">1 天前</span></div>
+        <div class="srow"><span class="t">UI 控件统一与通知卡片优化</span><span class="time">1 天前</span></div>
+        <div class="srow"><span class="t">整理通用 UI 组件目录</span><span class="time">1 天前</span></div>
+        <div class="srow"><span class="dot"></span><span class="t">提交代码并创建 backup 分支</span><span class="time">1 天前</span></div>
+        <div class="srow"><span class="t">运行中命令扫光提示</span><span class="time">1 天前</span></div>
+        <div class="srow"><span class="t">K 浏览器对接及展示逻辑优化</span><span class="time">1 天前</span></div>
+        <div class="srow"><span class="t">测试浏览器打开网页</span><span class="time">1 天前</span></div>
+        <div class="srow"><span class="t">英文提交未提交代码</span><span class="time">1 天前</span></div>
+        <div class="srow"><span class="dot"></span><span class="t">设计修改·首页原型需求</span><span class="time">1 天前</span></div>
+        <div class="srow"><span class="t">OpenAI API 参数缺失报错</span><span class="time">1 天前</span></div>
+      </div>
+    </div>
+
+    <!-- 底部：只留 设置 + 两个图标（资源摘要已搬去对话列 dock bar 左侧） -->
+    <footer class="rail-foot">
+      <div class="foot-label">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        设置
+      </div>
+      <div class="foot-icons">
+        <button class="icon-btn" title="首页" aria-label="首页">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+        </button>
+        <button class="icon-btn" id="themeBtn" title="切换主题" aria-label="切换主题" onclick="toggleTheme()">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
+    </footer>
+  </aside>
+
+  <!-- 中列 -->
+  <main class="center">
+    <div class="stream">
+      <div class="col">
+        <div class="msg-user"><div class="bubble">布局对了，就是感觉，UI 视觉效果上，还是不好。另外，系统资源消耗放到这个位置，不是你现在放的位置。</div></div>
+
+        <article class="prose">
+          <p>已完成这次改动，四项契约观测全部通过：</p>
+          <ul>
+            <li>顶栏整条移除，项目 / 会话下拉与它们的二次确认弹窗一并退场；</li>
+            <li>设置、首页、主题、通知、告警迁到左栏底部；资源读数放对话列底栏左侧；</li>
+            <li>问询卡选项加高到 36dp、内容垂直居中、长选项最多 3 行换行；</li>
+            <li>固定 2 行上限放宽到 3 行。</li>
+          </ul>
+          <h3>验证</h3>
+          <p>真宿主 + 真界面渲染的契约测试逐项通过，全量 674 用例 0 失败。</p>
+
+          <div class="code">
+            <div class="code-head"><span>bash · 全量回归</span><span>复制</span></div>
+            <pre>$ ./gradlew :app:shared:jvmTest --rerun
+<span class="k">BUILD SUCCESSFUL</span> · 674 tests · 0 failed</pre>
+          </div>
+
+          <div class="thread">
+            <div class="trow"><span class="chk">✓</span> 左栏底部 footer 组件 + 首页 / 工作台接线 <span class="muts">+214 −40</span></div>
+            <div class="trow"><span class="chk">✓</span> 删除顶栏与旧菜单组件、清理过时测试 <span class="muts">+38 −512</span></div>
+            <div class="trow"><span class="chk">✓</span> 问询卡选项加高居中 + 3 行换行 <span class="muts">+33 −18</span></div>
+          </div>
+
+          <div class="artifacts">
+            <div class="art-head">本轮生成物 <span class="n">2</span></div>
+            <div class="art-row"><span class="badge">需求</span><span class="ttl">ArUI 删顶栏：工具迁入左栏底部 footer + 问询卡选项细节</span><span class="badge" style="background:rgba(255,255,255,.05);color:var(--text-3)">待验证</span></div>
+            <div class="art-row"><span class="badge">计划</span><span class="ttl">ArUI 删顶栏：工具迁入左栏底部 footer + 问询卡选项细节</span><span class="badge" style="background:rgba(255,255,255,.05);color:var(--text-3)">已完成</span></div>
+          </div>
+        </article>
+      </div>
+    </div>
+
+    <!-- 输入区 -->
+    <div class="composer-wrap">
+      <div class="composer">
+        <div class="chips">
+          <span class="chip">mederi <span class="c">⌄</span></span>
+          <span class="chip">main <span class="c">⌄</span></span>
+          <span class="chip" style="margin-left:auto">沙盒 · 完全访问 <span class="c">⌄</span></span>
+          <span class="chip">计划审批 · 自动 <span class="c">⌄</span></span>
+        </div>
+        <div class="input-area" contenteditable="true" spellcheck="false">说说你的想法…</div>
+        <div class="composer-foot">
+          <span class="chip">⌕ default ⌄</span>
+          <span class="chip">OpenCode Go · deepseek-v4.1-flash · 高 ⌄</span>
+          <span class="spacer"></span>
+          <span class="chip">展开</span>
+          <button class="send" aria-label="发送">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 底栏：系统资源读数放这里（左），工具在右 -->
+    <div class="dockbar">
+      <span class="res" title="版本 · 平台 · 物理内存 · JVM 堆">
+        v0.1.0-alpha · macOS x86_64 · 内存 <b>1.2 GB</b> · JVM 堆 <b>412/2048 MB</b>
+      </span>
+      <div class="dock-tools">
+        <button class="tool-btn">资源</button>
+        <button class="tool-btn">终端</button>
+        <button class="tool-btn">浏览器</button>
+      </div>
+    </div>
+  </main>
+
+  <!-- 右栏 -->
+  <aside class="side">
+    <header class="side-head"><span class="crumb" style="color:var(--text-3)">SESSION</span><span class="crumb">会话概览</span></header>
+    <div class="side-body">
+      <div class="ws">
+        <div class="lbl">WORKSPACE</div>
+        <div class="name">mederi</div>
+        <div class="path">⌂ /Users/liuzhe/Projects/mederi</div>
+      </div>
+
+      <div class="sect">
+        <div class="eyebrow">TASKS</div>
+        <div class="title">需求概览 <span class="cnt">113 条</span></div>
+        <div class="bar"><i style="width:42%;background:var(--accent)"></i><i style="width:18%;background:var(--amber)"></i><i style="width:22%;background:#5d6d66"></i></div>
+        <div class="enter">
+          <div class="ticon">▤</div>
+          <div><div class="ttl">进入项目中心</div><div class="sub">泳道 · 状态</div></div>
+          <div class="chev">›</div>
+        </div>
+      </div>
+
+      <div class="sect">
+        <div class="eyebrow">SESSION</div>
+        <div class="kv"><span class="k">上下文占用</span><span class="v"><b>143k</b> / 14%</span></div>
+        <div class="kv"><span class="k">用量</span><span class="v"><b>1224</b> 次 · 命中 <b>91%</b></span></div>
+        <div class="kv"><span class="k">本会话计划</span><span class="v"><b>4</b></span></div>
+        <div class="kv"><span class="k">子 Agent</span><span class="v"><b>0</b> 运行中</span></div>
+        <div class="kv"><span class="k">后台任务</span><span class="v"><b>0</b> 个</span></div>
+        <div class="kv"><span class="k">会话文档</span><span class="v"><b>0</b> 篇</span></div>
+        <div class="kv"><span class="k">Todo 待办</span><span class="v"><b>2/2</b></span></div>
+        <div class="kv"><span class="k">MCP 服务</span><span class="v"><b>2/3</b> 启用</span></div>
+        <div class="kv"><span class="k">Skill 技能清单</span><span class="v"><b>6</b> 项</span></div>
+        <div class="kv"><span class="k">原始消息与审计</span><span class="v"><b>1858</b> 条</span></div>
+      </div>
+    </div>
+  </aside>
+</div>
+
+<script>
+  function pickTab(el) {
+    el.parentElement.querySelectorAll('.tab').forEach(t => t.classList.remove('on'));
+    el.classList.add('on');
+  }
+  function toggleTheme() {
+    const r = document.documentElement;
+    r.dataset.theme = r.dataset.theme === 'dark' ? 'light' : 'dark';
+  }
+  document.querySelectorAll('.srow').forEach(row => row.addEventListener('click', () => {
+    document.querySelectorAll('.srow').forEach(r => r.classList.remove('on'));
+    row.classList.add('on');
+  }));
+</script>
+</body>
+</html>

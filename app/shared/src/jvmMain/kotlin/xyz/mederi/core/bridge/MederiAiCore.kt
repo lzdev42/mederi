@@ -6,6 +6,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -44,7 +45,6 @@ import xyz.mederi.core.contract.models.ChatGptAuthState
 import xyz.mederi.core.contract.models.ChatGptUsage
 import xyz.mederi.core.contract.models.CHATGPT_USAGE_API_UNAVAILABLE
 import xyz.mederi.core.contract.AiCore
-import xyz.mederi.core.contract.PendingInteractionTracker
 import xyz.mederi.core.contract.SandboxStatusInfo
 import xyz.mederi.core.contract.withPendingInteractionStatus
 import xyz.mederi.core.contract.models.ExecutionApprovalRequest
@@ -181,7 +181,8 @@ internal fun isRequirementsRelevantEvent(type: EventType): Boolean =
 internal fun isProjectPlansRelevantEvent(type: EventType): Boolean = when (type) {
     EventType.PLAN_PROGRESS,
     EventType.PLAN_APPROVAL_REQUESTED,
-    EventType.PLAN_APPROVAL_RESOLVED -> true
+    EventType.PLAN_APPROVAL_RESOLVED,
+    EventType.PLAN_VOID_REQUESTED -> true
     else -> false
 }
 
@@ -212,6 +213,22 @@ internal fun joinApiKeyNames(
     )
 }
 
+/** core 域模型 PendingQuestion → 契约 QuestionRequest（只做字段映射，不补默认值）。 */
+internal fun xyz.mederi.question.PendingQuestion.toContract(conversationId: String): QuestionRequest =
+    QuestionRequest(
+        id = questionId,
+        conversationId = conversationId,
+        questions = questions.map { q ->
+            QuestionRequest.Question(
+                id = q.id,
+                prompt = q.prompt,
+                description = q.description,
+                options = q.options,
+                multiSelect = q.multiSelect,
+            )
+        },
+    )
+
 /**
  * 基于真实 Mederi core 的 [AiCore] 实现。
  *
@@ -226,8 +243,12 @@ class MederiAiCore(
     private val dispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val retryMinDelayMs: Long? = null,
     private val retryMaxDelayMs: Long? = null,
-    private val officialSkillSources: List<xyz.mederi.skills.OfficialSkillSource>? = null,
-    private val cdnSkillFetcher: xyz.mederi.skills.ConditionalFileFetcher? = null,
+    private val builtinSkillSource: xyz.mederi.skills.OfficialSkillSource? = null,
+    /**
+     * 测试传 true：初始化不做启动期网络同步（内置 skill 同步 + models.dev 模型目录拉取），测试不出网。
+     * 生产不传（照常同步）。
+     */
+    private val disableStartupNetwork: Boolean = false,
 ) : AiCore {
 
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -335,7 +356,8 @@ class MederiAiCore(
 
     /** 会话自动命名服务（首条消息发出后生成标题），随 initialize 挂载事件流；依赖 mederi（lateinit），lazy 推迟到 start() 时构造 */
     private val autotitleService by lazy {
-        SessionTitleService(mederi, onRenamed = { refreshProjects() }, preferredApiKeyId = lastApiKeyIdByProvider::get)
+        // scope 用桥层 scope：shutdown() 时一并取消，避免关库后事件收集继续访问数据库
+        SessionTitleService(mederi, scope = scope, onRenamed = { refreshProjects() }, preferredApiKeyId = lastApiKeyIdByProvider::get)
     }
 
     /**
@@ -410,8 +432,6 @@ class MederiAiCore(
                 request.toolName, request.command, request.paths, request.cwd, request.access, request.reason)
         }
 
-    private val pendingInteractions = PendingInteractionTracker()
-
     // modelId -> providerId，用于 Conversation.modelProvider 回填
     private var modelToProvider: Map<String, String> = emptyMap()
 
@@ -443,24 +463,21 @@ class MederiAiCore(
                 userAgent = AppInfo.userAgent
                 // 自动压缩阈值：UI 拖拽写入 MutableStateFlow，core 压缩判定读此 lambda
                 compactionThresholdPercent = { _compactionThresholdPercent.value }
-                // 测试传空清单关闭官方同步（不触网）；null 沿用 core 默认来源
-                this@MederiAiCore.officialSkillSources?.let { officialSkillSources = it }
-                this@MederiAiCore.cdnSkillFetcher?.let { cdnSkillFetcher = it }
-            }
-            // 官方 skill 同步：最多等 3s，超时后任务继续在后台跑（不取消、不阻塞 readiness）。
-            // 纯内存模式 core 侧 officialSkills 为 null，syncOfficialSkills 是 no-op。
-            val officialSyncJob = scope.launch(Dispatchers.IO) {
-                runCatching { mederi.syncOfficialSkills() }
-                    .onFailure { DebugLog.error("AiCore", "官方 skill 同步失败: ${it.message}", it) }
-            }
-            withTimeoutOrNull(3_000) { officialSyncJob.join() }
-            // CDN 逐文件同步：独立后台任务，不参与 3s readiness 等待；空清单 = 测试关闭官方同步（含 CDN）。
-            if (officialSkillSources?.isEmpty() != true) {
-                scope.launch(Dispatchers.IO) {
-                    runCatching { mederi.syncCdnSkills() }
-                        .onFailure { DebugLog.error("AiCore", "CDN skill 同步失败: ${it.message}", it) }
+                // disableStartupNetwork = true（测试）：关闭内置 skill 同步（不触网）；
+                // 否则可覆写 builtinSkillSource；默认沿用 core 默认仓库
+                if (disableStartupNetwork) {
+                    builtinSkillSource = null
+                } else {
+                    this@MederiAiCore.builtinSkillSource?.let { builtinSkillSource = it }
                 }
             }
+            // 内置技能同步：最多等 3s，超时后任务继续在后台跑（不取消、不阻塞 readiness）。
+            // 纯内存模式 core 侧 builtinSkills 为 null，syncBuiltinSkills 是 no-op。
+            val builtinSyncJob = scope.launch(Dispatchers.IO) {
+                runCatching { mederi.syncBuiltinSkills() }
+                    .onFailure { DebugLog.error("AiCore", "内置技能同步失败: ${it.message}", it) }
+            }
+            withTimeoutOrNull(3_000) { builtinSyncJob.join() }
             // 崩溃窗口对账（文件/索引已写但消息正文未替换）：后台执行，失败只记日志，
             // 绝不阻塞 readiness 或用户新消息。先迁移存量 DocumentRef 为紧凑标签，再补做物化；
             // 纯内存模式 materializer / restore 为 null，直接跳过。
@@ -485,8 +502,9 @@ class MederiAiCore(
             runCatching { mederi.settingsStore.get(COMPACTION_THRESHOLD_KEY)?.toIntOrNull() }
                 .getOrNull()?.let { _compactionThresholdPercent.value = it.coerceIn(1, 100) }
             _isReady.value = true
-            // models.dev 元数据目录：启动立即拉取 + 每小时静默刷新（纯内存，不阻塞启动）
-            mederi.modelCatalog.start()
+            // models.dev 元数据目录：启动立即拉取 + 每小时静默刷新（纯内存，不阻塞启动）。
+            // 测试（disableStartupNetwork）跳过：测试 JVM 内每个宿主实例都拉一次完整目录会耗尽堆。
+            if (!disableStartupNetwork) mederi.modelCatalog.start()
             // 后台刷新内置 Google 供应商的模型列表（不阻塞启动）
             autoRefreshBuiltinGoogleModels()
             // 存量模型元数据回填已移除（2026-09 机制翻转）：系统永不自动纠正存量数据，
@@ -520,6 +538,9 @@ class MederiAiCore(
             runCatching { mederi.dataDatabaseManager?.drainAndClose(2000) }
                 .onFailure { DebugLog.error("AiCore", "shutdown drain failed: ${it.message}") }
         }
+        // 关闭后停掉桥层后台协程（事件收集 / 会话自动命名等）：数据库已关，它们再访问
+        // 只会把 SQLITE_CANTOPEN 抛成 uncaught exception（测试里会污染后续用例）。
+        scope.cancel()
     }
 
     /**
@@ -528,7 +549,6 @@ class MederiAiCore(
     private fun startSessionStatusSync() {
         scope.launch {
             mederi.sessions.events().collect { event ->
-                pendingInteractions.accept(MederiModelMapper.toCoreEvent(event))
                 // 子代理运行中跟踪：STARTED 记入集合并置 Working；终态移出集合，
                 // 集合清空且主 turn 不活跃时才回 Idle（主 turn 运行中由 SESSION_UPDATED/MESSAGE_COMPLETED 驱动状态）。
                 when (event.type) {
@@ -590,10 +610,14 @@ class MederiAiCore(
                             ConversationStatus.Working else ConversationStatus.Idle
                     else -> null
                 }
-                if (pendingInteractions.isWaiting(event.sessionId)) {
-                    updateConversationStatus(event.sessionId, ConversationStatus.WaitingUser)
-                } else if (newStatus != null) {
-                    updateConversationStatus(event.sessionId, newStatus)
+                if (newStatus != null) {
+                    // 等待用户以 core 内存真值为准（挂起提问 / 待批计划 / 待批执行批准），
+                    // 不再依赖事件逐条对齐的内存登记表：事件丢失也不会把会话永久钉在 WaitingUser。
+                    val waiting = isWaitingOnUser(event.sessionId)
+                    updateConversationStatus(
+                        event.sessionId,
+                        if (waiting) ConversationStatus.WaitingUser else newStatus,
+                    )
                 }
                 // 终态错误内存注册表：MESSAGE_ERROR 与带断流警告的 MESSAGE_COMPLETED 写入，
                 // 正常 MESSAGE_COMPLETED 与新 turn SESSION_UPDATED 清除（跨 re-attach 水合用）
@@ -1032,23 +1056,18 @@ class MederiAiCore(
         val plans = store.listBySession(conversationId)
         val pending = plans.firstOrNull { it.status == xyz.mederi.plan.PlanStatus.PENDING_APPROVAL }
             ?.toApprovalRequest(store)
-        return MederiEventAggregator.PlanApprovalHydration(pending, plans.map { it.toApprovalRequest(store) })
+        val voidRequests = plans.filter { it.voidRequestStatus != null }.distinctBy { it.id }.map { plan ->
+            xyz.mederi.core.contract.models.PlanVoidRequest(
+                planId = plan.id,
+                conversationId = plan.sessionId,
+                title = plan.title,
+                reason = plan.voidReason.orEmpty(),
+                status = plan.voidRequestStatus!!.name,
+                version = plan.version,
+            )
+        }
+        return MederiEventAggregator.PlanApprovalHydration(pending, plans.map { it.toApprovalRequest(store) }, voidRequests)
     }
-
-    /** core 域模型 PendingQuestion → 契约 QuestionRequest（只做字段映射，不补默认值）。 */
-    private fun xyz.mederi.question.PendingQuestion.toContract(conversationId: String): QuestionRequest =
-        QuestionRequest(
-            id = questionId,
-            conversationId = conversationId,
-            questions = questions.map { q ->
-                QuestionRequest.Question(
-                    id = q.id,
-                    prompt = q.prompt,
-                    options = q.options,
-                    multiSelect = q.multiSelect,
-                )
-            },
-        )
 
     /** 生产装配 [MederiEventAggregator.buildInitialSnapshot]：observe 首帧与 getSnapshot 共用同一实现。 */
     private suspend fun buildInitialSnapshot(conversationId: String): ConversationSnapshot {
@@ -1425,10 +1444,12 @@ class MederiAiCore(
     override suspend fun resolveQuestion(
         conversationId: String,
         questionId: String,
-        answers: List<List<String>>
+        answers: List<List<String>>,
+        declined: Boolean,
+        declineReason: String?
     ): Result<Unit> = runCatching {
-        DebugLog.event("AiCore", "resolveQuestion conversationId=$conversationId questionId=$questionId answers=${answers.size}")
-        mederi.sessions.resolveQuestion(conversationId, questionId, answers)
+        DebugLog.event("AiCore", "resolveQuestion conversationId=$conversationId questionId=$questionId answers=${answers.size} declined=$declined")
+        mederi.sessions.resolveQuestion(conversationId, questionId, answers, declined, declineReason)
     }
 
     override suspend fun getPlanAcceptanceReport(conversationId: String, planId: String): Result<String> = runCatching {
@@ -1520,6 +1541,7 @@ class MederiAiCore(
                     },
                     sessionId = plan.sessionId,
                     reportRead = plan.id in readReports,
+                    voidRequestPending = plan.hasPendingVoidRequest,
                 ) to plan.kanbanCardId
             }
             .sortedByDescending { it.first.updatedAt }
@@ -1704,6 +1726,14 @@ class MederiAiCore(
         runCatching { mederi.sessions.resolvePlanApproval(conversationId, planId, approved) }
     }
 
+    override suspend fun resolvePlanVoidRequest(
+        conversationId: String,
+        planId: String,
+        approved: Boolean
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching { mederi.sessions.resolvePlanVoidRequest(conversationId, planId, approved) }
+    }
+
     override suspend fun updateConversationSettings(
         conversationId: String,
         input: UpdateConversationSettingsInput
@@ -1733,21 +1763,25 @@ class MederiAiCore(
         // _projects 投影原地刷新：draftText / 模型 / Agent / API Key / 推理档写库不触发终态事件，
         // 不会走到 refreshProjects（全量 sessions.list() 重读）——只 patch 对应会话的配置字段，
         // 让草稿 / 设置改动实时回流 UI；status / updatedAt 等不动，避免覆盖并发流式驱动的状态。
-        _projects.update { projects ->
-            projects.map { project ->
-                if (project.conversations.none { it.id == conversationId }) project else {
-                    project.copy(
-                        conversations = project.conversations.map { conv ->
-                            if (conv.id != conversationId) conv else conv.copy(
-                                modelId = input.model?.id,
-                                modelProvider = input.model?.provider,
-                                agent = agentMode.name,
-                                apiKeyId = input.apiKeyId,
-                                thinkingLevel = reasoningLevel?.name,
-                                draftText = input.draftText,
-                            )
-                        }
-                    )
+        // 与 refreshProjects 同锁（stateMutex）：整表重读若在写库前读到旧值、却在本 patch 之后才落回
+        // _projects，会把刚写的草稿/设置冲回旧值且无人再刷新（丢更新）。
+        stateMutex.withLock {
+            _projects.update { projects ->
+                projects.map { project ->
+                    if (project.conversations.none { it.id == conversationId }) project else {
+                        project.copy(
+                            conversations = project.conversations.map { conv ->
+                                if (conv.id != conversationId) conv else conv.copy(
+                                    modelId = input.model?.id,
+                                    modelProvider = input.model?.provider,
+                                    agent = agentMode.name,
+                                    apiKeyId = input.apiKeyId,
+                                    thinkingLevel = reasoningLevel?.name,
+                                    draftText = input.draftText,
+                                )
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -2208,6 +2242,10 @@ class MederiAiCore(
         refreshProjectsLocked()
     }
 
+    /** 会话是否正等待用户：core 内存真值（挂起提问 / 待批计划 / 待批执行批准），不依赖事件送达。 */
+    private suspend fun isWaitingOnUser(sessionId: String): Boolean =
+        mederi.sessions.isWaitingOnUser(sessionId)
+
     private suspend fun refreshProjects() = stateMutex.withLock {
         refreshProjectsLocked()
     }
@@ -2229,8 +2267,7 @@ class MederiAiCore(
                     .withRuntimeLiveness(
                         // 整表重读会把 DB 真值带回（阶段交付后为 Idle），子代理仍在跑时必须叠加 Working，
                         // 否则 startSessionStatusSync 内存 patch 被冲掉、活跃会话误报闲置
-                        isWaitingUser = pendingInteractions.isWaiting(session.id) ||
-                            mederi.sandbox.pendingApprovals(session.id).isNotEmpty(),
+                        isWaitingUser = isWaitingOnUser(session.id),
                         hasRunningSubagents = hasRunningSubagents(session.id),
                     )
             }
@@ -2283,17 +2320,18 @@ class MederiAiCore(
         return mederi.models.get(modelId)
     }
 
-    override suspend fun listMcpServers(): Result<List<McpServerItem>> = runCatching {
+    override suspend fun listMcpServers(projectId: String?): Result<List<McpServerItem>> = runCatching {
         if (!::mederi.isInitialized) {
             xyz.mederi.ui.DebugLog.info("MCP", "listMcpServers: mederi not initialized yet, waiting for isReady...")
             _isReady.first { it }
         }
         val rawList = mederi.mcpServers.list()
+        val disabled = projectId?.let { mederi.mcpServers.listProjectDisabled(it) }.orEmpty()
         xyz.mederi.ui.DebugLog.info("MCP", "listMcpServers: fetched ${rawList.size} servers from mederi.mcpServers")
         rawList.map {
             McpServerItem(
                 name = it.name,
-                enabled = it.enabled,
+                enabled = !it.unavailable && it.name !in disabled,
                 kind = it.kind,
                 summary = it.summary,
                 status = when (it.status) {
@@ -2302,13 +2340,14 @@ class MederiAiCore(
                     else -> McpServerStatus.UNCHECKED
                 },
                 toolCount = it.toolCount,
-                lastError = it.lastError
+                lastError = it.lastError,
+                unavailable = it.unavailable
             )
         }
     }
 
-    override suspend fun setMcpServerEnabled(name: String, enabled: Boolean): Result<Unit> = runCatching {
-        mederi.mcpServers.setEnabled(name, enabled)
+    override suspend fun setMcpServerEnabledForProject(projectId: String, name: String, enabled: Boolean): Result<Unit> = runCatching {
+        mederi.mcpServers.setProjectEnabled(projectId, name, enabled)
     }
 
     override suspend fun installMcpServer(json: String): Result<Unit> = runCatching {
@@ -2382,6 +2421,14 @@ class MederiAiCore(
             _isReady.first { it }
         }
         mederi.skills.setEnabled(name, enabled)
+    }
+
+    override suspend fun syncSkills(): Result<Unit> = runCatching {
+        if (!::mederi.isInitialized) {
+            _isReady.first { it }
+        }
+        // 单通道：skills.json 清单比对 + 整包替换；失败内部隔离（清单拉不到沿用本地，zip 失败保留本地）。
+        mederi.syncBuiltinSkills()
     }
 
     override suspend fun uninstallSkill(name: String): Result<Unit> = runCatching {
@@ -2673,11 +2720,10 @@ class MederiAiCore(
         mederi.workspaceManager.listWorkspaceOperations(projectId).map { it.toContract() }
     }
 
-    override suspend fun setConversationArchived(sessionId: String, archived: Boolean, requestId: String): Result<xyz.mederi.core.contract.models.WorkspaceOperation> = runCatching {
+    override suspend fun setConversationArchived(sessionId: String, archived: Boolean, requestId: String): Result<Unit> = runCatching {
         if (!::mederi.isInitialized) _isReady.first { it }
-        val op = mederi.workspaceManager.setConversationArchived(sessionId, archived, requestId).toContract()
+        mederi.workspaceManager.setConversationArchived(sessionId, archived, requestId)
         refreshProjects()
-        op
     }
 
     override suspend fun setConversationPinned(sessionId: String, pinned: Boolean): Result<Conversation> = runCatching {
@@ -2685,13 +2731,6 @@ class MederiAiCore(
         val session = mederi.workspaceManager.setConversationPinned(sessionId, pinned)
         refreshProjects()
         MederiModelMapper.toConversation(session, providerId = modelToProvider[session.aiModel?.id])
-    }
-
-    override suspend fun listArchivedConversations(projectId: String): Result<List<Conversation>> = runCatching {
-        if (!::mederi.isInitialized) _isReady.first { it }
-        mederi.sessions.list()
-            .filter { it.projectId == projectId && it.archivedAt != null }
-            .map { MederiModelMapper.toConversation(it, providerId = modelToProvider[it.aiModel?.id]) }
     }
 
     override suspend fun getWorktreeSettings(): Result<xyz.mederi.core.contract.models.WorktreeSettings> = runCatching {

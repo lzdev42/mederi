@@ -1,7 +1,6 @@
 package xyz.mederi.ui.aeroui.tools
 
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -52,8 +51,8 @@ import xyz.mederi.ui.aeroui.mvi.ArWorkspaceIntent
 import xyz.mederi.ui.aeroui.theme.ArDimens
 import xyz.mederi.ui.aeroui.theme.LocalArColors
 import xyz.mederi.ui.appstate.LocalAppState
-import xyz.mederi.ui.components.atoms.CopyFeedbackScope
-import xyz.mederi.ui.components.atoms.rememberCopyFeedback
+import xyz.mederi.ui.common.CopyFeedbackScope
+import xyz.mederi.ui.common.rememberCopyFeedback
 import xyz.mederi.theme.LocalMederiColors
 
 private sealed interface ArDockPaneContent {
@@ -66,7 +65,6 @@ private sealed interface ArDockPaneContent {
 internal fun ArDockToolPane(
     dock: ArDockUiState,
     sessionId: String,
-    reducedMotion: Boolean,
     onIntent: (ArWorkspaceIntent) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -149,7 +147,7 @@ internal fun ArDockToolPane(
             Crossfade(
                 targetState = content,
                 modifier = Modifier.fillMaxWidth().weight(1f),
-                animationSpec = if (reducedMotion) snap() else tween(180),
+                animationSpec = tween(180),
                 label = "dock tool content",
             ) { shown ->
                 when (shown) {

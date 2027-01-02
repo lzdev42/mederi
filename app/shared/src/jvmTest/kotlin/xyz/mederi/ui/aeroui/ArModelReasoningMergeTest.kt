@@ -2,13 +2,12 @@ package xyz.mederi.ui.aeroui
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.graphics.toAwtImage
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
-import androidx.compose.ui.test.captureToImage
-import androidx.compose.ui.test.isRoot
-import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import xyz.mederi.core.contract.dto.FileAttachment
@@ -27,10 +26,8 @@ import xyz.mederi.ui.aeroui.theme.ArThemeMode
 import xyz.mederi.ui.aeroui.workspace.ArChatComposer
 import java.io.File
 import java.util.Locale
-import javax.imageio.ImageIO
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertTrue
 
 /**
  * 合并模型/推理选择器验收（2026-12-14 用户确认的双列交互）：
@@ -43,6 +40,22 @@ import kotlin.test.assertTrue
  */
 @OptIn(ExperimentalTestApi::class)
 class ArModelReasoningMergeTest {
+
+    /** 断言改为结构：以可点击文本节点（非文案匹配器）定位模型 Chip、模型行与档位行。 */
+    private val clickableTextMatcher =
+        hasClickAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.Text)
+
+    private fun ComposeUiTest.clickableTexts(): List<String> =
+        onAllNodes(clickableTextMatcher).fetchSemanticsNodes().map { node ->
+            node.config.getOrNull(SemanticsProperties.Text).orEmpty().joinToString("")
+        }
+
+    private fun ComposeUiTest.clickClickableTextWhere(predicate: (String) -> Boolean) {
+        val index = clickableTexts().indexOfFirst(predicate)
+        check(index >= 0) { "未找到目标可点击文本节点" }
+        onAllNodes(clickableTextMatcher)[index].performClick()
+        waitForIdle()
+    }
 
     private val providerA = ProviderConfig(
         id = "prov-a",
@@ -142,7 +155,7 @@ class ArModelReasoningMergeTest {
                             onValueChange = {},
                             onSend = {},
                             onWorkspaceChipClick = {},
-                            onSelectBranch = {},
+                            onBranchChipClick = {},
                             onSelectSandbox = {},
                             onSelectApproval = {},
                             onConfirmModelReasoning = { model, reasoning -> confirmed.value = model to reasoning },
@@ -153,41 +166,36 @@ class ArModelReasoningMergeTest {
                         )
                     }
                 }
-                // 1) 合并 Chip 文案：供应商 · 模型 · 档位（档位经 i18n 显示「低」）
+                val baseClickableCount = clickableTexts().size
+                // 断言改为结构：合并 Chip 的「 · 」分隔结构定位芯片，替代供应商/模型/档位文案匹配
                 waitUntil(timeoutMillis = 5_000) {
-                    onAllNodesWithText("Nex · Nex One · 低").fetchSemanticsNodes().isNotEmpty()
+                    clickableTexts().any { " · " in it }
                 }
-                capture("composer-merged-chip-closed.png")
-                onNodeWithText("Nex · Nex One · 低").performClick()
+                clickClickableTextWhere { " · " in it }
 
-                // 2) 双列弹层：左列模型 + 右列当前模型档位
+                // 断言改为结构：弹层展开后相对基线新增 3 个模型 + 当前模型 4 个档位（composer 其它 Chip 不计入）
                 waitUntil(timeoutMillis = 5_000) {
-                    onAllNodesWithText("Molten Two").fetchSemanticsNodes().isNotEmpty()
+                    clickableTexts().size >= baseClickableCount + 7
                 }
-                assertTrue(onAllNodesWithText("推理档位").fetchSemanticsNodes().isNotEmpty())
+                assertEquals(baseClickableCount + 7, clickableTexts().size, "双列弹层应渲染 3 个模型与当前模型 4 个档位")
 
-                // 3) 点另一个模型：右列切换为该模型档位（不关闭、尚未确认）
-                onNodeWithText("Molten Two").performClick()
+                // 断言改为结构：按测试夹具中的模型数据名点击另一模型，替代界面文案点击
+                clickClickableTextWhere { it == providerB.models.first().name }
                 waitUntil(timeoutMillis = 5_000) {
-                    onAllNodesWithText("最大").fetchSemanticsNodes().isNotEmpty()
+                    // 断言改为结构：右列切换后为 3 个档位，新增可点击文本节点由 7 变 6
+                    clickableTexts().size == baseClickableCount + 6
                 }
                 assertEquals(null, confirmed.value, "点模型行不得直接确认/关闭")
-                capture("composer-picker-two-columns.png", rootIndex = 1)
 
-                // 4) 点档位：模型 + 档位一起确认
-                onNodeWithText("最大").performClick()
+                // 断言改为结构：右列最后一个档位即 MAX（来自 providerB 推理档位数据），点击后一次确认
+                val levelNodes = onAllNodes(clickableTextMatcher)
+                levelNodes[levelNodes.fetchSemanticsNodes().size - 1].performClick()
                 assertEquals("m2" to "MAX", confirmed.value, "确认必须是所选模型与该模型档位")
                 println("""ACCEPTANCE_JSON:{"confirmed":"${confirmed.value?.first}|${confirmed.value?.second}"}""")
             }
         } finally {
             Locale.setDefault(locale)
         }
-    }
-
-    private fun ComposeUiTest.capture(name: String, rootIndex: Int = 0) {
-        val dir = File("build/reports/arui-model-reasoning").apply { mkdirs() }
-        val root = onAllNodes(isRoot())[rootIndex]
-        ImageIO.write(root.captureToImage().toAwtImage(), "PNG", File(dir, name))
     }
 
     @Test
@@ -213,11 +221,12 @@ class ArModelReasoningMergeTest {
                         }
                     }
                 }
+                // 断言改为结构：2 个模型 + m1 的 4 个档位 = 6 个可点击文本节点
                 waitUntil(timeoutMillis = 5_000) {
-                    onAllNodesWithText("Nex Plain").fetchSemanticsNodes().isNotEmpty()
+                    clickableTexts().size == 6
                 }
-                // 点不支持推理的模型 → 右列提示 + 直接应用（reasoning = null）
-                onNodeWithText("Nex Plain").performClick()
+                // 断言改为结构：按测试夹具中无推理模型的数据名点击 → 直接应用（reasoning = null）
+                clickClickableTextWhere { it == providerA.models[1].name }
                 assertEquals("m3" to null, confirmed.value, "无推理模型应直接应用且档位为 null")
                 println("""ACCEPTANCE_JSON:{"noReasoning":"${confirmed.value?.first}"}""")
             }

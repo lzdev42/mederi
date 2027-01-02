@@ -2,8 +2,6 @@ package xyz.mederi.core.contract.dto
 
 import kotlinx.serialization.Serializable
 import xyz.mederi.core.contract.models.*
-import xyz.mederi.ui.RightDockPanel
-import xyz.mederi.ui.browser.BrowserAutomationUiState
 
 /**
  * 会话全量运行时状态（唯一真理源）。
@@ -25,15 +23,13 @@ data class ConversationState(
     /** 仅 Core 当前存活申请，可同时存在多个主/子代理申请。 */
     val pendingExecutionApprovals: List<ExecutionApprovalRequest> = emptyList(),
     val planApprovals: List<PlanApprovalRequest> = emptyList(),
+    /** 本会话全部作废请求（待批 + 已批准 + 已拒绝），按 planId 去重；与草案审批卡分离。 */
+    val planVoidRequests: List<PlanVoidRequest> = emptyList(),
     val todos: List<TodoItem> = emptyList(),
     /** 当前会话的子代理列表（SUBAGENT_* 事件流聚合，或 Core listSubagentsForSession 初始水合）。 */
     val subagents: List<SubagentState> = emptyList(),
-    /** 当前会话右侧 Dock 展开面板状态（DIFF / ARTIFACTS / TERMINAL / BROWSER，null 表示折叠收起）。 */
-    val activeDockPanel: RightDockPanel? = null,
-    /** 当前会话右侧子代理对话面板打开的 agentId（null 表示收起）。会话级隔离，对齐 activeDockPanel。 */
+    /** 当前会话右侧子代理对话面板打开的 agentId（null 表示收起）。会话级隔离。 */
     val activeSubagentPanelAgentId: String? = null,
-    /** 当前会话关联的浏览器自动化流程状态（BROWSER_TASK_* 事件驱动）。 */
-    val browserAutomation: BrowserAutomationUiState? = null,
     val childConversations: List<Conversation> = emptyList(),
     val errorMessage: String? = null,
     /** 收到非错误结束响应的会话模型步骤，含子代理。旧历史以已保存响应回填。 */

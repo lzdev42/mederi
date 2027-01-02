@@ -23,8 +23,6 @@ Build rilis dipublikasikan sebagai artefak terpisah:
 ## Build & Tes
 
 ```bash
-./gradlew :inkcompose:jvmTest     # jaring pengujian utama
-./gradlew :inkcompose:assemble    # build semua target
 ./gradlew :app:shared:jvmTest     # tes modul shared
 ./gradlew :core:jvmTest           # tes core
 ```

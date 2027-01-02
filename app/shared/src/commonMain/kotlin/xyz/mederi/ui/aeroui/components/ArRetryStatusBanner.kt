@@ -35,12 +35,13 @@ import mederi.app.shared.generated.resources.status_retrying_progress
 import org.jetbrains.compose.resources.stringResource
 import xyz.mederi.currentTimeMillis
 import xyz.mederi.ui.aeroui.theme.ArDimens
+import xyz.mederi.ui.aeroui.theme.ArType
 import xyz.mederi.ui.aeroui.theme.LocalArColors
-import xyz.mederi.ui.parseRetryHint
+import xyz.mederi.ui.common.parseRetryHint
 
 /**
  * 会话流底部重试状态横幅（ST4）：core 限流/供应商重试过程提示（[TurnStatus.Retrying] 同语义，
- * statusHint 原始串）在输入框上方展示——替代老 UI 的 StatusBar 位置。
+ * statusHint 原始串）在输入框上方展示。
  *
  * 左 [FeatherIcons.RefreshCw]（14.dp，amber）；主行 `status_retrying_progress`（第 N 次）+
  * 有倒计时时 `status_retry_in`（X 秒后重试，retryAtMillis 每秒重算，到点归零不再显示）；
@@ -100,13 +101,13 @@ fun ArRetryStatusBanner(
             ) {
                 Text(
                     text = stringResource(Res.string.status_retrying_progress, retryHint.attempt),
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = ArType.Footnote),
                     color = colors.textPrimary,
                 )
                 if (remainingSeconds > 0) {
                     Text(
                         text = stringResource(Res.string.status_retry_in, remainingSeconds),
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = ArType.Footnote),
                         color = colors.textSecondary,
                     )
                 }
@@ -114,9 +115,9 @@ fun ArRetryStatusBanner(
             retryHint.serverMsg?.let { serverMsg ->
                 Text(
                     text = serverMsg,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = ArType.Footnote),
                     color = colors.textSecondary,
-                    maxLines = 2,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
             }

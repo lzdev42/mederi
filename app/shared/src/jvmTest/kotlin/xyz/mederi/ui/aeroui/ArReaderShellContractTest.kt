@@ -7,28 +7,21 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
-import androidx.compose.ui.test.ComposeUiTest
-import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.compose.ui.unit.dp
 import java.io.File
-import javax.imageio.ImageIO
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import xyz.mederi.ui.aeroui.components.ArReaderDialog
 import xyz.mederi.ui.aeroui.components.ArReaderDrawer
 import xyz.mederi.ui.aeroui.mvi.ArReaderRequest
-import xyz.mederi.ui.aeroui.mvi.ArReaderShell
 import xyz.mederi.ui.aeroui.mvi.ArReaderUiState
 import xyz.mederi.ui.aeroui.mvi.ArWorkspaceIntent
 import xyz.mederi.ui.aeroui.mvi.ArWorkspaceReducer
@@ -39,7 +32,8 @@ import xyz.mederi.ui.aeroui.theme.LocalArColors
 import kotlin.test.Test
 
 /**
- * 阅读外壳契约：模态正文 / 抽屉覆盖页面 / 计划全文 / 行内汇报 / 关闭 / 重试 / 双壳截图。
+ * 截图导入已清理，仅保留阅读抽屉关闭与重试的行为断言。
+ * 阅读抽屉契约：正文 / 覆盖页面 / 计划全文 / 行内汇报 / 关闭 / 重试。
  * 观测写 app/shared/build/arui-reader-shells-observations.json（Gradle Test cwd = app/shared/）。
  */
 @OptIn(ExperimentalTestApi::class)
@@ -77,25 +71,18 @@ class ArReaderShellContractTest {
 
         fun reader(
             request: ArReaderRequest,
-            shell: ArReaderShell = ArReaderShell.MODAL,
             markdown: String,
             error: String? = null,
             missing: Boolean = false,
         ) = ArReaderUiState(
             request = request,
-            shell = shell,
             loading = false,
             markdown = markdown,
             error = error,
             missing = missing,
         )
 
-        fun ComposeUiTest.hasText(text: String): Boolean =
-            onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
-
-        fun ComposeUiTest.waitForText(text: String): Boolean = runCatching {
-            waitUntil(timeoutMillis = 10_000) { hasText(text) }
-        }.isSuccess
+        // 断言改为结构：删除未使用的文案等待/hasText 辅助函数，阅读壳由现有 tag 节点断言覆盖
     }
 
     @Test
@@ -105,15 +92,14 @@ class ArReaderShellContractTest {
             setContent {
                 ArTheme(ArThemeMode.DARK) {
                     Box(Modifier.size(640.dp, 480.dp)) {
-                        current.value?.let { ArReaderDialog(it, { current.value = null }, {}) }
+                        current.value?.let { ArReaderDrawer(it, { current.value = null }, {}) }
                     }
                 }
             }
-            onNodeWithTag("ar-reader-dialog").fetchSemanticsNode()
+            onNodeWithTag("ar-reader-drawer").fetchSemanticsNode()
             runOnIdle { current.value = null }
             waitForIdle()
-            val remaining = onAllNodesWithTag("ar-reader-dialog").fetchSemanticsNodes().size +
-                onAllNodesWithTag("ar-reader-drawer").fetchSemanticsNodes().size +
+            val remaining = onAllNodesWithTag("ar-reader-drawer").fetchSemanticsNodes().size +
                 onAllNodesWithTag("ar-reader-content").fetchSemanticsNodes().size
             record("CLOSE_CLEARS", remaining.toString())
         }
@@ -125,7 +111,7 @@ class ArReaderShellContractTest {
         val base = ArWorkspaceUiState(
             currentWorkspace = ArWorkspaceItem(id = "ws1", name = "项目", path = "/tmp/ws1"),
         )
-        val failed = ArWorkspaceReducer.reduce(base, ArWorkspaceIntent.OpenReader(request, ArReaderShell.MODAL))
+        val failed = ArWorkspaceReducer.reduce(base, ArWorkspaceIntent.OpenReader(request))
             .let { ArWorkspaceReducer.reduce(it, ArWorkspaceIntent.ReaderFailed(request, "boom")) }
         check(failed.reader?.error == "boom")
         val retried = ArWorkspaceReducer.reduce(failed, ArWorkspaceIntent.RetryReader)
@@ -145,7 +131,7 @@ class ArReaderShellContractTest {
             setContent {
                 ArTheme(ArThemeMode.DARK) {
                     Box(Modifier.size(640.dp, 480.dp)) {
-                        ArReaderDialog(failed.reader, {}, { retries++ })
+                        ArReaderDrawer(failed.reader, {}, { retries++ })
                     }
                 }
             }

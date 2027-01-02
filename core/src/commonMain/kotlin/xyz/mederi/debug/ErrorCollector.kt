@@ -2,6 +2,8 @@ package xyz.mederi.debug
 
 import ai.koog.http.client.KoogHttpClientException
 import ai.koog.prompt.streaming.IncompleteStreamException
+import xyz.mederi.infrastructure.koog.JsonRecordException
+import xyz.mederi.infrastructure.koog.briefProblem
 import xyz.mederi.config.MederiIdentity
 import java.net.SocketException
 import java.net.SocketTimeoutException
@@ -702,7 +704,8 @@ object ErrorCollector {
         streamElapsedMs: Long?,
         streamCharsReceived: Long?,
         innermost: Throwable,
-        stackTrace: String
+        stackTrace: String,
+        throwable: Throwable
     ): List<String> = buildList {
         when (diag.failureMode) {
             FailureMode.HTTP_ERROR -> {
@@ -726,6 +729,12 @@ object ErrorCollector {
             FailureMode.CANCELLED -> add("Cancelled by user")
             FailureMode.UNKNOWN -> Unit
         }
+        // JSON 解析失败：报告只补一行「错在哪 + 期望什么」，仿 Foundation 的一句话定位，
+        // 不带栈/字段全集/原文片段（JsonRecordException 不保留参数值，此处只取脱敏摘要）。
+        generateSequence(throwable) { it.cause }.take(MAX_CAUSE_DEPTH)
+            .filterIsInstance<JsonRecordException>()
+            .firstOrNull()
+            ?.let { add("JSON error (${it.kind.label}): ${it.briefProblem(exact = false)}") }
         val firstFrame = stackTrace.lineSequence().firstOrNull { it.isNotBlank() }?.trim()
         add(firstFrame?.let { "Last project frame: $it" } ?: "no project frames (network-level error)")
         if (context.phase.isNotBlank()) add("Phase: ${context.phase}")
@@ -772,7 +781,7 @@ object ErrorCollector {
             singleLineFact(innermost.message, stripClientWrapper = true)?.let { append(": $it") }
         }
         val facts = factsForMode(
-            diag, serverMessage, context, streamElapsedMs, streamCharsReceived, innermost, stackTrace
+            diag, serverMessage, context, streamElapsedMs, streamCharsReceived, innermost, stackTrace, throwable
         )
         return buildString {
             appendLine(headerLine(severity, category, diag.failureMode))

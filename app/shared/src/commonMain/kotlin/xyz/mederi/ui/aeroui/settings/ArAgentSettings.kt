@@ -44,7 +44,7 @@ import xyz.mederi.ui.aeroui.components.ArButtonVariant
 import xyz.mederi.ui.aeroui.components.ArIconButton
 import xyz.mederi.ui.aeroui.theme.ArDimens
 import xyz.mederi.ui.aeroui.theme.LocalArColors
-import xyz.mederi.ui.components.formatReasoningLevelLabel
+import xyz.mederi.ui.common.formatReasoningLevelLabel
 
 @Composable
 internal fun ArAgentSettings(

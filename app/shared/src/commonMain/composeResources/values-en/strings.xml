@@ -31,7 +31,6 @@
     <string name="tool_action_other_many">Called %1$d tools</string>
     <string name="tool_action_verify_one">Verified subtask</string>
     <string name="tool_action_verify_many">Verified %1$d subtasks</string>
-    <string name="tool_action_failed_suffix">(failed)</string>
     <string name="tool_action_run_target">Ran command %1$s</string>
     <string name="tool_action_run_running">Running a command…</string>
     <string name="tool_action_run_running_target">Running command %1$s</string>
@@ -88,6 +87,7 @@
     <string name="tool_action_verify_running_target">Verifying subtask %1$s…</string>
     <string name="tool_detail_report">REPORT</string>
     <string name="worktrace_summary_title">Work</string>
+    <string name="worktrace_summary_active">Working</string>
     <string name="arui_timeline_tool_count">%1$d tool calls</string>
     <string name="arui_timeline_tool_pending">Pending</string>
     <string name="worktrace_steps_count">%1$d steps</string>
@@ -108,6 +108,7 @@
     <string name="footer_completed">Completed %1$s</string>
     <string name="copy">Copy</string>
     <string name="copy_done">Copied</string>
+    <string name="copy_failed">Copy failed, please select and copy manually</string>
     <string name="chat_copy_last_message">Copy Last Message</string>
     <string name="chat_copy_full_turn">Copy Full Content</string>
     <string name="close">Close</string>
@@ -118,12 +119,18 @@
     <string name="attachment_lines">%1$d lines</string>
     <string name="attachment_chars_unit">chars</string>
     <string name="question_title">Question %1$d/%2$d</string>
+    <string name="question_description">Details</string>
     <string name="question_free_input_tag">free input</string>
     <string name="question_multi_tag">multi-select</string>
     <string name="question_single_tag">single choice</string>
     <string name="question_input_placeholder">Type your answer...</string>
     <string name="question_custom_placeholder">Custom answer...</string>
     <string name="question_cancel">Cancel</string>
+    <string name="question_decline">Decline</string>
+    <string name="question_decline_reason_title">Enter a decline reason</string>
+    <string name="question_decline_reason_placeholder">Write your reason...</string>
+    <string name="question_decline_reason_back">Back</string>
+    <string name="question_decline_reason_submit">Submit</string>
     <string name="question_prev">Back</string>
     <string name="question_next">Next</string>
     <string name="question_submit">Submit answers</string>
@@ -637,7 +644,7 @@
     <string name="term_title">Terminal</string>
     <string name="term_unavailable">Local terminal unavailable</string>
     <string name="term_unavailable_hint">This frontend is remote; remote terminal support is coming in a later version</string>
-    <!-- Workspace error messages (WorkspaceViewModel, UiMessage) -->
+    <!-- Workspace error messages (ArWorkspaceViewModel, UiMessage) -->
     <string name="err_select_project_or_conversation">Select a project or conversation first</string>
     <string name="err_engine_not_ready">Engine is not ready yet</string>
     <string name="err_select_model_first">Select a model in the input first</string>
@@ -905,10 +912,6 @@
     <string name="skill_download_url">Download URL</string>
     <string name="skill_url_placeholder">https://example.com/skills/my-skill.zip</string>
     <string name="mcp_configuration_json">MCP configuration JSON</string>
-    <string name="settings_motion_title">Interface motion</string>
-    <string name="settings_motion_desc">Reduced motion turns off continuous animations and transitions. Task status and counts remain visible. This setting applies only to this device.</string>
-    <string name="settings_motion_standard">Standard motion</string>
-    <string name="settings_motion_reduced">Reduced motion</string>
     <string name="settings_sandbox_load_failed">Could not read sandbox status: %1$s</string>
     <string name="settings_sandbox_retry">Reload</string>
     <string name="settings_sandbox_shell">Shell: %1$s</string>
@@ -1108,9 +1111,6 @@
     <string name="ar_agents_assistant_only">Only used for assistant-mode task execution</string>
     <string name="ar_agents_key_missing">Key no longer valid (was %1$s)</string>
     <string name="ar_settings_topbar_home">Go to home</string>
-    <string name="ar_settings_topbar_primary_chat">Main chat</string>
-    <string name="ar_settings_topbar_main_session">Main session</string>
-    <string name="ar_settings_topbar_new_session">New session</string>
     <string name="ar_settings_topbar_assistant">Assistant</string>
     <string name="ar_settings_topbar_work">Work</string>
     <string name="ar_settings_provider_keys_count">%1$d keys</string>
@@ -1132,8 +1132,6 @@
     <string name="ar_settings_current_project">Project to configure</string>
     <string name="ar_settings_theme">Theme</string>
     <string name="ar_settings_theme_hint">Choose the color theme for this device.</string>
-    <string name="ar_settings_motion_level">Motion level</string>
-    <string name="ar_settings_motion_hint">Reduce continuous animation and transitions.</string>
     <string name="ar_settings_display_language">Display language</string>
     <string name="ar_plan_subtask_count">%1$d subtasks</string>
     <string name="ar_overview_plans_title">Plans and steps</string>
@@ -1158,6 +1156,7 @@
     <string name="ar_overview_view_spec">Spec</string>
     <string name="ar_overview_view_report">Report</string>
     <string name="ar_workspace_create_title">New Workspace</string>
+    <string name="ar_workspace_pick_dir_title">Choose workspace directory</string>
     <string name="ar_workspace_name_placeholder">Workspace name</string>
     <string name="ar_workspace_dir_placeholder">Project directory path (e.g. ~/Projects/demo)</string>
     <string name="ar_workspace_create_submit">Create</string>
@@ -1177,14 +1176,19 @@
     <string name="ar_menu_delete">Delete</string>
     <string name="ar_menu_rename">Rename</string>
     <string name="ar_more_actions">More actions</string>
-    <string name="ar_delete_workspace_title">Delete project</string>
-    <string name="ar_delete_workspace_message">Delete project "%1$s"? All sessions in this project will also be deleted. This cannot be undone.</string>
-    <string name="ar_delete_session_title">Delete session</string>
-    <string name="ar_delete_session_message">Delete session "%1$s"? This cannot be undone.</string>
     <string name="ar_session_untitled">Untitled session</string>
     <!-- Exit confirmation when closing the window -->
     <string name="app_close_confirm_title">Confirm exit</string>
     <string name="app_close_confirm_message">Exit Mederi? Unfinished tasks will be interrupted.</string>
     <string name="app_close_confirm_exit">Exit</string>
+    <!-- Work-mode left session list + right overview upgrade -->
+    <string name="ar_left_new_session">New session</string>
+    <string name="ar_session_recent_title">[%1$s] %2$s</string>
+    <string name="ar_left_sessions_title">Sessions</string>
+    <string name="ar_left_sessions_empty">No sessions yet</string>
+    <string name="ar_overview_workspace_eyebrow">WORKSPACE</string>
+    <string name="ar_overview_tasks_eyebrow">TASKS</string>
+    <string name="ar_overview_session_plans_title">Session plans</string>
+    <string name="ar_overview_session_plans_empty">No plans for this session</string>
 </resources>
 

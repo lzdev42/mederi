@@ -61,6 +61,7 @@ object ToolFactory {
         ToolName.GENERATE_SPEC,
         ToolName.WRITE_LOG,
         ToolName.CONVERGE_PLAN,
+        ToolName.VOID_PLAN,
         ToolName.QUERY_PLANS
     )
     // subagent 单一入口：封装原 spawn_agent/spawn_researcher/agent_status/stop_agent/wait_agent（action 分流）
@@ -255,7 +256,8 @@ object ToolFactory {
                     ToolName.WRITE_PLAN to { planTools.WritePlanTool() },
                     ToolName.GENERATE_SPEC to { planTools.GenerateSpecTool() },
                     ToolName.WRITE_LOG to { planTools.WriteLogTool() },
-                    ToolName.CONVERGE_PLAN to { planTools.ConvergePlanTool() }
+                    ToolName.CONVERGE_PLAN to { planTools.ConvergePlanTool() },
+                    ToolName.VOID_PLAN to { planTools.VoidPlanTool() }
                 )
             }
             // 存储不可用但角色本应有计划能力：保留工具名/schema，执行一律返回错误结果。

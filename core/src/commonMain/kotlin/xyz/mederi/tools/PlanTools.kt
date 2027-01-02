@@ -26,6 +26,7 @@ import xyz.mederi.plan.PlannedChange
 import xyz.mederi.plan.SpecChange
 import xyz.mederi.plan.Subtask
 import xyz.mederi.plan.SubtaskStatus
+import xyz.mederi.plan.VoidRequestStatus
 import xyz.mederi.store.SessionStore
 import java.time.Instant
 import java.time.ZoneOffset
@@ -222,6 +223,8 @@ class PlanTools(
         val dependsOn: List<Int> = emptyList(),
         @LLMDescription("Whether this can run in parallel with other subtasks.")
         val parallelizable: Boolean = false,
+        @LLMDescription("Indices of FAILED subtasks this remediation subtask covers (0-based). Only fill this on remediation subtasks appended via converge_plan; ordinary subtasks leave it empty. Distinct from dependsOn, which is execution order.")
+        val remediates: List<Int> = emptyList(),
         @LLMDescription("Optional. Subtask-level technical appendix for reviewers/controllers: current logic, code evidence, root cause, fix preview (pseudo-code or real code), business logic. High information density — no full source dumps, only key code lines + core contradiction + key pseudocode. Leave empty for simple subtasks (new files, mechanical changes). This is the argument version (why), distinct from spec (how).")
         val appendix: String? = null,
     )
@@ -361,6 +364,7 @@ class PlanTools(
         },
         dependsOn = st.dependsOn,
         parallelizable = st.parallelizable,
+        remediates = st.remediates,
         appendix = st.appendix
     )
 
@@ -591,7 +595,7 @@ class PlanTools(
      * PLAN_PROGRESS 事件：驱动 UI planApprovals 投影表。
      * 四类发射点（create/spawn/verify/converge）经由本函数统一发出，不发各自手拼 payload。
      */
-    private suspend fun emitPlanProgress(plan: Plan, action: String) {
+    private suspend fun emitPlanProgress(plan: Plan, action: String, reason: String? = null) {
         val subtasksJson = encodeSubtasksWire(plan.subtasks)
         eventBus.emit(MederiEvent(
             type = EventType.PLAN_PROGRESS,
@@ -601,7 +605,8 @@ class PlanTools(
                 "action" to action,
                 "subtasks" to subtasksJson,
                 "version" to plan.version.toString(),
-            ) + if (action == "created") buildMap {
+            ) + (if (!reason.isNullOrBlank()) mapOf("reason" to reason) else emptyMap()) +
+                if (action == "created") buildMap {
                 put("title", plan.title)
                 put("summary", plan.summary)
                 put("planPath", planStore.getPlanAbsolutePath(plan.id).orEmpty())
@@ -627,6 +632,8 @@ class PlanTools(
             "Append-only: existing subtasks keep their indices; new ones are added at the end. " +
             "Parameters: planId, remediationSubtasks (>=1, same shape as write_plan subtasks incl. " +
             "cases + checkCommand), revisionSummary (required, one line). " +
+            "Remediation subtasks should declare the indices of the FAILED subtasks they cover via " +
+            "remediates (distinct from dependsOn, which is execution order). " +
             "The revision increments the plan version; in APPROVAL mode the plan returns to " +
             "PENDING_APPROVAL for re-approval, in AUTONOMOUS mode it is approved immediately. " +
             "Returns the appended subtask index range. Errors: plan not found, wrong session, " +
@@ -684,6 +691,72 @@ class PlanTools(
             return "Converged: ${args.remediationSubtasks.size} remediation subtasks appended " +
                 "(indices $nextIndex..${nextIndex + newSubtasks.size - 1}). " +
                 "Use subagent(SPAWN, planId=..., subtaskIndex=...) to execute."
+        }
+    }
+
+    @Serializable
+    data class VoidPlanArgs(
+        @LLMDescription("REQUIRED: ID of this session's non-terminal plan to void (from write_plan / query_plans).")
+        val planId: String,
+        @LLMDescription("REQUIRED: one sentence explaining why the plan is voided (superseded / obsolete / bound kanban card terminal / duplicate). Recorded on the voided plan.")
+        val reason: String,
+    )
+
+    /**
+     * 作废本会话非终态计划：AUTONOMOUS 立即生效留痕；APPROVAL 持久挂起待批
+     * （voidReason 落盘 + PLAN_VOID_REQUESTED 事件，不复用 PENDING_APPROVAL 以免被 approveDraft 误消费）。
+     */
+    inner class VoidPlanTool : SimpleTool<VoidPlanArgs>(
+        argsType = typeToken<VoidPlanArgs>(),
+        name = ToolName.VOID_PLAN.value,
+        description = "Void a non-terminal plan that is no longer valid (superseded by another plan, " +
+            "obsolete, bound to a kanban card already in terminal status, or created as a duplicate). " +
+            "Parameters: planId (required, this session's plan), reason (required, ONE sentence explaining why; " +
+            "recorded on the voided plan). " +
+            "In AUTONOMOUS mode the void takes effect immediately: status VOIDED, archived under plans-voided/, " +
+            "reason and voidedAt recorded, plus a PLAN_PROGRESS(voided) event with the reason. " +
+            "In APPROVAL mode the void does NOT take effect yet: the reason is persisted as pending and a " +
+            "PLAN_VOID_REQUESTED event awaits user approval; the plan keeps its current status until resolved. " +
+            "Errors: plan not found, plan does not belong to the current session, blank reason, terminal status " +
+            "(COMPLETED / VOIDED)."
+    ) {
+        override suspend fun execute(args: VoidPlanArgs): String {
+            val plan = planStore.load(args.planId)
+                ?: return "Error: Plan not found: ${args.planId}"
+            if (plan.sessionId != sessionId)
+                return "Error: this plan does not belong to the current session."
+            if (args.reason.isBlank())
+                return "Error: reason is required — one sentence explaining why this plan is voided."
+            if (plan.isTerminal)
+                return "Error: Cannot void plan — status is ${plan.status}."
+            val reason = args.reason.trim()
+
+            if (agentMode == AgentMode.AUTONOMOUS) {
+                val voided = planStore.voidPlanById(plan.id, reason)
+                    ?: return "Error: Cannot void plan — status is ${plan.status}."
+                emitPlanProgress(voided, "voided", reason)
+                notebook.append("## ${Instant.now()} — Plan voided: ${voided.id} (${voided.title}) — $reason")
+                return "Plan voided: ${voided.id} (${voided.title}). Reason: $reason"
+            }
+
+            // APPROVAL：不复用 PENDING_APPROVAL（会与草案审批混淆、被 approveDraft 误消费），
+            // 仅把待批作废理由落盘，发 PLAN_VOID_REQUESTED；用户批准后由 TurnExecutor.resolveVoidRequest 生效。
+            val updated = planStore.updatePlan(plan.id) { current ->
+                if (current.sessionId != sessionId || current.isTerminal) null
+                else current.copy(voidReason = reason, voidRequestStatus = VoidRequestStatus.PENDING)
+            } ?: return "Error: Cannot void plan — status is ${plan.status}."
+            eventBus.emit(MederiEvent(
+                type = EventType.PLAN_VOID_REQUESTED,
+                sessionId = sessionId,
+                payload = mapOf(
+                    "planId" to updated.id,
+                    "reason" to reason,
+                    "awaitingApproval" to "true",
+                ),
+                timestamp = Instant.now().toString()
+            ))
+            return "Void requested for plan ${updated.id} (${updated.title}) — awaiting user approval. " +
+                "Reason: $reason. The plan remains ${updated.status} until the user resolves the request."
         }
     }
 

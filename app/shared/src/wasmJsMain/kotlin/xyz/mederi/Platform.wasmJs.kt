@@ -12,8 +12,6 @@ actual val isMacPlatform: Boolean = false
 
 actual val isWindowsPlatform: Boolean = false
 
-actual val isDomTextInput: Boolean = true
-
 // 无磁盘，setBaseDirectory 为 no-op；actual 仅用于编译齐全。
 internal actual fun mermaidCacheDirUnder(workingDir: String): String = workingDir + "/cache/mermaid"
 

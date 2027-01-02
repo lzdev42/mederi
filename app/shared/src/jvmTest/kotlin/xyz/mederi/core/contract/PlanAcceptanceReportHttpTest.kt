@@ -81,7 +81,7 @@ class PlanAcceptanceReportHttpTest {
         try {
             val config = File(root, "config")
             val projectDir = File(root, "project").apply { mkdir() }
-            val core = MederiAiCore(config.path)
+            val core = MederiAiCore(config.path, disableStartupNetwork = true)
             core.initialize().getOrThrow()
             val project = core.createProject(CreateProjectInput("Acceptance", projectDir.path)).getOrThrow()
             val conversation = core.createConversation(project.id).getOrThrow()

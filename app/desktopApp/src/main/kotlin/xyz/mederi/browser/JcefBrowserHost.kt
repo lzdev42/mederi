@@ -34,7 +34,7 @@ import kotlinx.coroutines.launch
 import xyz.kbrowser.webview.KBWebView
 import xyz.kbrowser.webview.LoadingState
 import xyz.mederi.theme.MederiColors
-import xyz.mederi.ui.browser.UiBrowserHost
+import xyz.mederi.ui.common.UiBrowserHost
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 

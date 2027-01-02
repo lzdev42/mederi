@@ -43,7 +43,7 @@ class BoardSidePaneContractTest {
                 configDir = configRoot.absolutePath
                 workingDirectory = workingRoot.absolutePath
             }
-            val core = MederiAiCore(configRoot.absolutePath, officialSkillSources = emptyList())
+            val core = MederiAiCore(configRoot.absolutePath, disableStartupNetwork = true)
             try {
                 core.initialize().getOrThrow()
 

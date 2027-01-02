@@ -30,9 +30,9 @@ class MederiPathsGuardTest {
 
     /** key = "relDir/relFile:行号"（相对各自扫描根），value = 理由；须写明非路径用途。 */
     private val exemptedOccurrences: Map<String, String> = linkedMapOf(
-        "commonMain/kotlin/xyz/mederi/tools/ToolName.kt:99" to
+        "commonMain/kotlin/xyz/mederi/tools/ToolName.kt:102" to
             "工具枚举的 @SerialName wire 名（LLM 协议里的 browser 工具名），非磁盘目录",
-        "commonMain/kotlin/xyz/mederi/tools/ToolName.kt:100" to
+        "commonMain/kotlin/xyz/mederi/tools/ToolName.kt:103" to
             "与 @SerialName 一一对应的工具枚举 value（LLM 协议名），非磁盘目录",
         "commonMain/kotlin/xyz/mederi/browser/BrowserConstants.kt:48" to
             "事件 payload key 常量 BrowserConstants.EventPayloadKeys.BROWSER，非磁盘目录",

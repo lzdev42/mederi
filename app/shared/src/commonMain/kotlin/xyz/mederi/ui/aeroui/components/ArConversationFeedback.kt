@@ -24,6 +24,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
@@ -50,8 +51,8 @@ import mederi.app.shared.generated.resources.errorboard_detail_report
 import org.jetbrains.compose.resources.stringResource
 import xyz.mederi.ui.aeroui.theme.ArDimens
 import xyz.mederi.ui.aeroui.theme.LocalArColors
-import xyz.mederi.ui.components.atoms.CopyFeedbackScope
-import xyz.mederi.ui.components.atoms.rememberCopyFeedback
+import xyz.mederi.ui.common.CopyFeedbackScope
+import xyz.mederi.ui.common.rememberCopyFeedback
 
 @Immutable
 data class ArConversationFeedback(
@@ -74,7 +75,7 @@ internal fun ArConversationFeedbackBar(
     val summary = feedback.summary.ifBlank { stringResource(Res.string.error_report_fallback_summary) }
 
     ArSurface(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().testTag("ar-conversation-feedback-bar"),
         shape = RoundedCornerShape(ArDimens.RadiusMd),
         color = colors.bgSurface,
     ) {

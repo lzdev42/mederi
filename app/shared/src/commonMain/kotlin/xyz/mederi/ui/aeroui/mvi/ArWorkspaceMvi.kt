@@ -11,12 +11,14 @@ import xyz.mederi.core.contract.models.ReasoningMenu
 import xyz.mederi.core.contract.models.ProjectPlanItem
 import xyz.mederi.core.contract.models.ProjectDocCenterItem
 import xyz.mederi.core.contract.models.ProviderConfig
+import xyz.mederi.core.contract.models.RecoveryStrategy
 import xyz.mederi.core.contract.models.SubagentConfigItem
 import xyz.mederi.core.contract.models.SubagentGlobalSettings
 import xyz.mederi.core.contract.models.SubagentState
 import xyz.mederi.core.contract.models.UpdateSubagentConfigInput
 import xyz.mederi.core.contract.models.UpdateSubagentGlobalSettingsInput
 import xyz.mederi.core.contract.models.UsageStatistics
+import xyz.mederi.core.contract.models.WorkspaceKind
 import xyz.mederi.ui.aeroui.ArAgentJob
 import xyz.mederi.ui.aeroui.ArArtifactItem
 import xyz.mederi.ui.aeroui.ArAppMode
@@ -26,6 +28,7 @@ import xyz.mederi.ui.aeroui.ArDocCategory
 import xyz.mederi.ui.aeroui.ArDocumentItem
 import xyz.mederi.ui.aeroui.ArDocumentRef
 import xyz.mederi.ui.aeroui.ArInstallStage
+import xyz.mederi.ui.aeroui.ArMcpEditDraft
 import xyz.mederi.ui.aeroui.ArMcpItem
 import xyz.mederi.ui.aeroui.ArPlanOverviewItem
 import xyz.mederi.ui.aeroui.ArRawMessageItem
@@ -95,7 +98,7 @@ data class ArWorkspaceUiState(
     val rollbackDrafts: Map<String, ArRollbackDraft> = emptyMap(),
     val dock: ArDockUiState = ArDockUiState(),
     val interactions: ArInteractionUiState = ArInteractionUiState(),
-    /** 阅读外壳唯一真理源（模态/抽屉共用）；null = 未打开。 */
+    /** 阅读抽屉唯一真理源；null = 未打开。 */
     val reader: ArReaderUiState? = null,
     /** 当前工作区需求看板项列表 */
     val requirements: List<ArRequirementItem> = emptyList(),
@@ -115,14 +118,12 @@ data class ArWorkspaceUiState(
     val subagentPanelAgentId: String? = null,
     /** 子代理面板数据切片（完整 SubagentState + 主对话管线投影时间线；VM 流驱动，按 sessionId+agentId 双匹配防陈旧） */
     val subagentPanel: ArSubagentPanel? = null,
-    /** 会话子代理设置弹窗（概览子 Agent 行齿轮打开；null = 关闭）。语义对齐旧 UI SessionAgentSettingsDialog。 */
+    /** 会话子代理设置弹窗（概览子 Agent 行齿轮打开；null = 关闭）。 */
     val sessionAgentDialog: ArSessionAgentDialogState? = null,
     /** 助理模式会话列表（主聊与旁聊），由 observeAssistantSessions collector 填充 */
     val assistantSessions: List<ArSessionItem> = emptyList(),
     /** 跨项目全量工作会话（按 updatedAt 倒序，条目携带 projectName；「全部会话」弹窗数据源） */
     val allWorkSessions: List<ArSessionItem> = emptyList(),
-    /** 首页「最近会话」（[allWorkSessions] 前 3 条，纯派生不另存原始输入） */
-    val recentSessions: List<ArSessionItem> = emptyList(),
 
     /** 助理模式右侧三 Tab 面板：当前 Tab / 打开中的任务详情 ID（null = 列表态） */
     val assistantPanelTab: ArAssistantPanelTab = ArAssistantPanelTab.TASKS,
@@ -141,11 +142,15 @@ data class ArWorkspaceUiState(
     val workingDirectory: String? = "-",
     /** 旧版单根布局残留提示（桌面宿主探测 ~/.mederi 下 data/ 等目录；遥控端恒 false） */
     val legacyDataDirectoryHint: Boolean = false,
+    /** 托管工作区（worktree）子状态；全部默认值，裸构造不崩 */
+    val worktree: ArWorktreeUiState = ArWorktreeUiState(),
     /** 首页独立对话列表（保留向后兼容字段） */
     val chats: List<ArChatItem> = emptyList(),
 
     /** 顶栏交互模式：CHAT 对话 vs AGENT 任务工程 */
     val appMode: ArAppMode = ArAppMode.CHAT,
+    /** 左栏 segment 当前显示的会话列表类型（与首页标题/首发/新建会话联动，不改当前打开的会话与页面布局） */
+    val sessionListMode: ArAppMode = ArAppMode.CHAT,
     /** 当前屏幕主路由 (HOME / WORKSPACE / BOARD) */
     val activeRoute: ArScreenRoute = ArScreenRoute.HOME,
     /** 全局色彩模式 (LIGHT / DARK / BLACK，默认深色鼠尾草绿) */
@@ -174,7 +179,7 @@ data class ArWorkspaceUiState(
      * 仅在用户显式 ChangeApiKey 时写入；切模型联动 / 会话 hydrate 只读不写。
      */
     val selectedApiKeyIds: Map<String, String?> = emptyMap(),
-    val currentModel: String = "nex-n2.6",
+    val currentModel: String = "",
     val currentReasoning: String = "HIGH",
     val pendingAttachments: List<FileAttachment> = emptyList(),
     /** 待发送剪贴板图片（真实剪贴板粘贴 / 图片按钮；发送时映射为 FileAttachment，模型不支持图片时剔除放行） */
@@ -223,11 +228,6 @@ data class ArWorkspaceUiState(
     val plans: List<ArPlanOverviewItem> = emptyList(),
     /** 当前项目级计划（活跃 + 归档，status/version 为 core 原值）；无数据即空列表，不造占位条目 */
     val projectPlans: List<ProjectPlanItem> = emptyList(),
-    /**
-     * 打开的计划详情（人话汇报 + 人工签认入口）；null = 关闭。异步读取中/失败同样持有一份状态，
-     * 由弹窗渲染加载或错误，不让读取失败静默消失。
-     */
-    val planDetail: ArPlanDetailUi? = null,
     val todos: List<ArTodoItem> = emptyList(),
     val mcps: List<ArMcpItem> = emptyList(),
     val skills: List<ArSkillItem> = emptyList(),
@@ -239,6 +239,8 @@ data class ArWorkspaceUiState(
     val isAddTaskModalOpen: Boolean = false,
     val isDocCreateModalOpen: Boolean = false,
     val isCompactModalOpen: Boolean = false,
+    /** MCP 编辑草稿：非 null = 编辑弹窗打开（JSON 由 OpenMcpEdit 异步取回）；关闭即清空 */
+    val mcpEditDraft: ArMcpEditDraft? = null,
 
     /** 当前右侧滑出的抽屉目标（null 表示收起） */
     val activeDocDrawer: ArDocumentItem? = null,
@@ -314,6 +316,9 @@ data class ArWorkspaceUiState(
         get() = sessionRun?.takeIf { it.sessionId == currentSession?.id }?.run ?: ArConversationRun()
     val composerDraft: String
         get() = currentSession?.id?.let(sessionDrafts::get) ?: homeDraft
+    /** 当前阅读器的底栏动作投影（由 reader 请求 + projectPlans 纯推导）。 */
+    val readerFooter: ArReaderFooter?
+        get() = readerFooterFor(reader?.request, projectPlans)
 
     fun toSettingsScreenState(): ArSettingsScreenState = ArSettingsScreenState(
         tab = settingsTab,
@@ -348,9 +353,6 @@ sealed interface ArDocumentReaderState {
     @Immutable
     data class Error(override val document: ArDocumentRef, val message: String) : ArDocumentReaderState
 }
-
-/** 阅读外壳容器：模态居中弹窗 / 右侧抽屉。 */
-enum class ArReaderShell { MODAL, DRAWER }
 
 /**
  * 统一阅读请求：四类正文（计划全文 / 验收汇报 / 项目文档 / 行内 Markdown）。
@@ -414,31 +416,65 @@ sealed interface ArReaderRequest {
 @Immutable
 data class ArReaderUiState(
     val request: ArReaderRequest,
-    val shell: ArReaderShell,
     val loading: Boolean = true,
     val markdown: String? = null,
     val error: String? = null,
     val missing: Boolean = false,
 )
 
-/** 计划详情的只读人话投影（所有面向用户的句子在 VM 经 composeResources 组装，UI 只渲染）。 */
+/** 阅读器底栏种类：待批准决策 / 执行中进度 / 已完成验收报告 / 无动作。 */
+enum class ArReaderFooterKind(val wire: String) {
+    APPROVE("approve"),
+    PROGRESS("progress"),
+    REPORT("report"),
+    NONE("none"),
+}
+
+/** 计划全文阅读器的底栏动作投影（所有字段来自真计划，UI 只渲染）。 */
 @Immutable
-data class ArPlanDetailUi(
-    val planId: String,
+data class ArReaderFooter(
+    val kind: ArReaderFooterKind,
     val projectId: String,
-    /** 签认提交必须用计划自身的 sessionId，不能用 UI 当前会话。 */
-    val sessionId: String = "",
-    val title: String = "",
-    /** Core 计划摘要原文，仅供「查看计划全文」与调试定位，不在汇报中冒充人话结论。 */
-    val summary: String = "",
-    val version: Int = 0,
-    val status: String = "",
-    /** 人话汇报一句话：已完成 X/Y 项（2026-12-12 签认退役，确认项恒为 0）。 */
-    val summaryLine: String = "",
-    val completedLines: List<String> = emptyList(),
-    val loading: Boolean = true,
-    val loadError: String? = null,
+    val planId: String,
+    val sessionId: String,
+    val title: String,
+    val completedSubtasks: Int = 0,
+    val totalSubtasks: Int = 0,
+    /** 待批准时的决策 key：会话取计划自身 sessionId，请求取计划 ID。 */
+    val decisionKey: ArInteractionKey? = null,
 )
+
+/** 计划状态 → 底栏种类（纯函数）。 */
+fun arReaderFooterKindForStatus(status: String): ArReaderFooterKind = when (status.trim().uppercase()) {
+    "PENDING_APPROVAL" -> ArReaderFooterKind.APPROVE
+    "IN_PROGRESS" -> ArReaderFooterKind.PROGRESS
+    "COMPLETED" -> ArReaderFooterKind.REPORT
+    else -> ArReaderFooterKind.NONE
+}
+
+/**
+ * 阅读请求 + 项目计划列表 → 底栏投影。
+ * 只对 [ArReaderRequest.PlanDocument] 生效（验收报告/文档/行内 Markdown 一律 null）；计划列表里找不到也 null。
+ */
+fun readerFooterFor(request: ArReaderRequest?, projectPlans: List<ProjectPlanItem>): ArReaderFooter? {
+    val doc = request as? ArReaderRequest.PlanDocument ?: return null
+    val plan = projectPlans.firstOrNull { it.id == doc.planId } ?: return null
+    val kind = arReaderFooterKindForStatus(plan.status)
+    return ArReaderFooter(
+        kind = kind,
+        projectId = doc.projectId,
+        planId = plan.id,
+        sessionId = plan.sessionId.ifBlank { doc.sessionId },
+        title = plan.title.ifBlank { doc.title },
+        completedSubtasks = plan.subtasks.count {
+            it.status.equals("COMPLETED", ignoreCase = true) || it.status.equals("DONE", ignoreCase = true)
+        },
+        totalSubtasks = plan.subtasks.size,
+        decisionKey = if (kind == ArReaderFooterKind.APPROVE) {
+            ArInteractionKey(conversationId = plan.sessionId, requestId = plan.id)
+        } else null,
+    )
+}
 
 @Immutable
 data class ArSessionTimeline(val sessionId: String, val items: List<ArTimelineItem>)
@@ -452,7 +488,7 @@ data class ArSubagentPanel(
     val timeline: List<ArTimelineItem>,
 )
 
-/** 会话子代理设置弹窗状态（对齐旧 UI AgentSettingsUiState 会话版语义）。 */
+/** 会话子代理设置弹窗状态（会话版）。 */
 data class ArSessionAgentDialogState(
     /** 固定捕获打开时的会话 ID：异步回读不会写入另一会话的编辑器 */
     val sessionId: String,
@@ -544,7 +580,11 @@ sealed interface ArWorkspaceIntent {
     data class SubmitDockCommand(val command: String) : ArWorkspaceIntent
     data class TimelineReceived(val timeline: ArSessionTimeline) : ArWorkspaceIntent
     data class AnswerQuestion(val key: ArInteractionKey, val answers: List<List<String>>) : ArWorkspaceIntent
+    /** 待答卡点「拒绝」→ 填原因 → 提交：带原因拒绝这次提问。 */
+    data class DeclineQuestion(val key: ArInteractionKey, val reason: String) : ArWorkspaceIntent
     data class DecidePlan(val key: ArInteractionKey, val approved: Boolean) : ArWorkspaceIntent
+    /** 作废请求决断：approved = true 批准作废，false 保留计划。 */
+    data class DecidePlanVoid(val key: ArInteractionKey, val approved: Boolean) : ArWorkspaceIntent
     /** 对话内审批卡「查看」：保留旧入口，由 VM 翻译成 [OpenReader]。 */
     data class OpenPlanDocument(
         val request: PlanApprovalRequest,
@@ -554,7 +594,7 @@ sealed interface ArWorkspaceIntent {
     ) : ArWorkspaceIntent
 
     /** 统一阅读入口与 VM 内部回写（回包按 request.key 匹配，陈旧结果由 Reducer 忽略）。 */
-    data class OpenReader(val request: ArReaderRequest, val shell: ArReaderShell) : ArWorkspaceIntent
+    data class OpenReader(val request: ArReaderRequest) : ArWorkspaceIntent
     data class ReaderLoaded(val request: ArReaderRequest, val markdown: String) : ArWorkspaceIntent
     data class ReaderFailed(
         val request: ArReaderRequest,
@@ -564,14 +604,8 @@ sealed interface ArWorkspaceIntent {
     object RetryReader : ArWorkspaceIntent
     object CloseReader : ArWorkspaceIntent
 
-    /** 从两处计划入口打开详情：项目面板执行中计划卡 / 会话概览计划区。 */
+    /** 打开该项目该计划的全文阅读抽屉；会话与标题由 VM 从计划列表解析。 */
     data class OpenPlanDetail(val projectId: String, val planId: String) : ArWorkspaceIntent
-    object ClosePlanDetail : ArWorkspaceIntent
-    /** 详情内「查看计划全文」：用详情自带的 sessionId 走 getPlanDocument 链路。 */
-    object OpenPlanDetailDocument : ArWorkspaceIntent
-    /** VM 读取完成/失败的内部意图（Reducer 纯状态转换，副作用留在 VM）。 */
-    data class PlanDetailReceived(val detail: ArPlanDetailUi) : ArWorkspaceIntent
-    data class PlanDetailReadFailed(val planId: String, val message: String) : ArWorkspaceIntent
     data class InteractionStarted(val key: ArInteractionKey) : ArWorkspaceIntent
     data class InteractionFinished(val key: ArInteractionKey, val success: Boolean, val reason: String? = null) : ArWorkspaceIntent
     /** 提问已失效：core 已无挂起提问，卡片转不可交互。 */
@@ -596,7 +630,7 @@ sealed interface ArWorkspaceIntent {
 
     // 1. 路由与视图导航
     data class NavigateTo(val route: ArScreenRoute) : ArWorkspaceIntent
-    data class SwitchAppMode(val mode: ArAppMode) : ArWorkspaceIntent
+    data class SwitchSessionListMode(val mode: ArAppMode) : ArWorkspaceIntent
     object ToggleTheme : ArWorkspaceIntent
     object ToggleLeftPane : ArWorkspaceIntent
     object ToggleRightPane : ArWorkspaceIntent
@@ -741,6 +775,20 @@ sealed interface ArWorkspaceIntent {
     object CloseCompactModal : ArWorkspaceIntent
     object ConfirmCompact : ArWorkspaceIntent
     data class ToggleMcp(val index: Int) : ArWorkspaceIntent
+    /** 打开 MCP 编辑弹窗（按服务名向内核取当前配置 JSON 进草稿） */
+    data class OpenMcpEdit(val name: String) : ArWorkspaceIntent
+    /** 关闭 MCP 编辑弹窗（清空草稿） */
+    object CloseMcpEdit : ArWorkspaceIntent
+    /** 添加 MCP 服务（标准 mcpServers JSON 文本） */
+    data class AddMcp(val json: String) : ArWorkspaceIntent
+    /** 提交 MCP 编辑（服务名 + 新配置 JSON 文本） */
+    data class UpdateMcp(val name: String, val json: String) : ArWorkspaceIntent
+    /** 删除 MCP 服务（界面已做二次确认） */
+    data class DeleteMcp(val name: String) : ArWorkspaceIntent
+    /** 重新检测 MCP 服务是否可用 */
+    data class VerifyMcp(val name: String) : ArWorkspaceIntent
+    /** 重新拉取 MCP 服务列表 */
+    object RefreshMcps : ArWorkspaceIntent
     data class RemoveSkill(val index: Int) : ArWorkspaceIntent
     data class SetSkillEnabled(val name: String, val enabled: Boolean) : ArWorkspaceIntent
     data class InstallSkill(val url: String) : ArWorkspaceIntent
@@ -763,7 +811,7 @@ sealed interface ArWorkspaceIntent {
     object RestoreSessionAgentConcurrencyDefault : ArWorkspaceIntent
     /** 会话内改角色覆盖（模型/推理/Key） */
     data class SetSessionAgentRole(val role: String, val input: UpdateSubagentConfigInput) : ArWorkspaceIntent
-    /** 会话内选模型（VM 保留合法推理档：新模型不支持当前档位时丢弃，对齐旧 UI selectModel） */
+    /** 会话内选模型（保留合法推理档：新模型不支持当前档位时丢弃） */
     data class SetSessionAgentModel(val role: String, val modelId: String?) : ArWorkspaceIntent
     /** 会话内恢复角色默认（null input 清除覆盖） */
     data class RestoreSessionAgentRoleDefault(val role: String) : ArWorkspaceIntent
@@ -796,6 +844,47 @@ sealed interface ArWorkspaceIntent {
     ) : ArWorkspaceIntent
     data class UpdateAssistantCredential(val credential: ArCredentialItem) : ArWorkspaceIntent
     data class DeleteAssistantCredential(val credentialId: String) : ArWorkspaceIntent
+
+    // 10. 托管工作区（worktree）抽屉与会话归档
+    object OpenWorktreeDrawer : ArWorkspaceIntent
+    object CloseWorktreeDrawer : ArWorkspaceIntent
+    data class SelectWorktreeTab(val tab: ArWorktreeTab) : ArWorkspaceIntent
+    object RefreshWorktreeData : ArWorkspaceIntent
+    data class RequestArchiveWorkspace(val workspaceId: String) : ArWorkspaceIntent
+    object ConfirmArchiveWorkspace : ArWorkspaceIntent
+    data class RequestRestoreWorkspace(val workspaceId: String) : ArWorkspaceIntent
+    object ConfirmRestoreWorkspace : ArWorkspaceIntent
+    object DismissWorktreeConfirm : ArWorkspaceIntent
+    data class RequestCreateBranch(val workspaceId: String) : ArWorkspaceIntent
+    data class UpdateBranchName(val name: String) : ArWorkspaceIntent
+    object ConfirmCreateBranch : ArWorkspaceIntent
+    object DismissCreateBranch : ArWorkspaceIntent
+    data class CancelWorktreeOperation(val operationId: String) : ArWorkspaceIntent
+    data class ToggleOperationLog(val operationId: String) : ArWorkspaceIntent
+    data class RetryWorkspaceOperation(val operationId: String) : ArWorkspaceIntent
+    data class EditEnvironmentScript(val text: String) : ArWorkspaceIntent
+    object SaveEnvironment : ArWorkspaceIntent
+    data class RunEnvironmentAction(val actionId: String) : ArWorkspaceIntent
+    data class EditSettingsMaxManaged(val value: String) : ArWorkspaceIntent
+    data class EditSettingsAutoCleanup(val enabled: Boolean) : ArWorkspaceIntent
+    object SaveWorktreeSettings : ArWorkspaceIntent
+    data class ToggleConversationPinned(val sessionId: String) : ArWorkspaceIntent
+    data class ArchiveConversation(val sessionId: String) : ArWorkspaceIntent
+    data class RestoreArchivedConversation(val sessionId: String) : ArWorkspaceIntent
+
+    // 11. 交接与灾难恢复
+    data class UpdateHandoffTarget(val kind: WorkspaceKind) : ArWorkspaceIntent
+    data class UpdateHandoffBranchName(val name: String) : ArWorkspaceIntent
+    object PreviewHandoff : ArWorkspaceIntent
+    object ExecuteHandoff : ArWorkspaceIntent
+    object ConfirmStopAffectedSessions : ArWorkspaceIntent
+    object DismissHandoffPreview : ArWorkspaceIntent
+    data class SelectRecoveryOperation(val operationId: String) : ArWorkspaceIntent
+    data class SelectRecoveryStrategy(val strategy: RecoveryStrategy) : ArWorkspaceIntent
+    object PreviewRecovery : ArWorkspaceIntent
+    data class SelectRecoverySnapshot(val snapshotId: String) : ArWorkspaceIntent
+    object ExecuteRecovery : ArWorkspaceIntent
+    object DismissRecoveryPreview : ArWorkspaceIntent
 }
 
 /**
@@ -806,6 +895,24 @@ internal fun resolveArModelOption(modelIdOrName: String, providers: List<Provide
     providers.asSequence()
         .flatMap { it.models.asSequence() }
         .firstOrNull { it.id == modelIdOrName || it.providerModelId == modelIdOrName || it.name == modelIdOrName }
+
+/**
+ * 生效模型唯一解析纯函数（显示 / 发送 / 保存 / 水合共用同一口径）。
+ * 候选集合为已连接供应商的启用模型，保持原顺序；当前模型按 id / providerModelId / name
+ * 命中候选时规范化为其 id，空或未命中取首项；候选为空返回空串，不编造模型名。
+ */
+internal fun resolveArEffectiveModel(currentModel: String, providers: List<ProviderConfig>): String {
+    val available = providers
+        .filter { it.isConnected }
+        .flatMap { it.models }
+        .filter { it.isEnabled }
+    if (available.isEmpty()) return ""
+    if (currentModel.isBlank()) return available.first().id
+    val matched = available.firstOrNull {
+        it.id == currentModel || it.providerModelId == currentModel || it.name == currentModel
+    }
+    return (matched ?: available.first()).id
+}
 
 /**
  * 全部启用模型的推理档位菜单（模型 ID → [ReasoningMenu.derive] 结果）——合并选择器右列数据源。

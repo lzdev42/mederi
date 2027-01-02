@@ -26,8 +26,6 @@ macOS Desktop 为 `.app`，Linux/Windows 为绿色压缩包。见[三平台发�
 ## 构建与测试
 
 ```bash
-./gradlew :inkcompose:jvmTest     # 主测试安全网
-./gradlew :inkcompose:assemble    # 构建全部目标
 ./gradlew :app:shared:jvmTest     # shared 模块测试
 ./gradlew :core:jvmTest           # core 测试
 ```

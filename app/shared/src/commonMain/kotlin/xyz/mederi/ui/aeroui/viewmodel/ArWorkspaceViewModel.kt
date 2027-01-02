@@ -10,6 +10,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,6 +21,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
@@ -33,6 +35,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import mederi.app.shared.generated.resources.Res
 import mederi.app.shared.generated.resources.ar_plan_detail_load_failed
 import mederi.app.shared.generated.resources.ar_plan_detail_status_completed
@@ -51,21 +54,34 @@ import xyz.mederi.core.contract.dto.ChatPromptInput
 import xyz.mederi.core.contract.dto.CreateProjectInput
 import xyz.mederi.core.contract.dto.FileAttachment
 import xyz.mederi.core.contract.dto.UpdateConversationSettingsInput
+import xyz.mederi.core.contract.models.ArchiveWorkspaceInput
+import xyz.mederi.core.contract.models.CreateWorkspaceBranchInput
+import xyz.mederi.core.contract.models.HandoffInput
+import xyz.mederi.core.contract.models.HandoffPreview
+import xyz.mederi.core.contract.models.HandoffPreviewInput
 import xyz.mederi.core.contract.models.ImageAttachment
 import xyz.mederi.core.contract.models.ModelOption
 import xyz.mederi.core.contract.models.PastedTextAttachment
+import xyz.mederi.core.contract.models.PlatformScript
 import xyz.mederi.core.contract.models.ProviderConfig
 import xyz.mederi.core.contract.models.ReasoningMenu
-import xyz.mederi.core.contract.models.PlanDetail
+import xyz.mederi.core.contract.models.RecoveryStrategy
+import xyz.mederi.core.contract.models.RestoreWorkspaceInput
 import xyz.mederi.core.contract.models.ProjectPlanItem
 import xyz.mederi.core.contract.models.ProjectDocCenterItem
 import xyz.mederi.core.contract.models.ProjectDocCenterDoc
 import xyz.mederi.core.contract.models.SandboxSettings
 import xyz.mederi.core.contract.models.UpdateSubagentGlobalSettingsInput
+import xyz.mederi.core.contract.models.WorkspaceActionInput
+import xyz.mederi.core.contract.models.WorkspaceKind
+import xyz.mederi.core.contract.models.WorkspaceOperationKind
+import xyz.mederi.core.contract.models.WorkspaceOperationState
+import xyz.mederi.core.contract.models.WorkspaceRecoveryInput
 import xyz.mederi.currentTimeMillis
 import xyz.mederi.ui.aeroui.ArAgentJob
 import xyz.mederi.ui.aeroui.ArAppMode
 import xyz.mederi.ui.aeroui.ArDocumentItem
+import xyz.mederi.ui.aeroui.ArMcpEditDraft
 import xyz.mederi.ui.aeroui.ArMcpItem
 import xyz.mederi.ui.aeroui.ArMessageItem
 import xyz.mederi.ui.aeroui.ArRequirementItem
@@ -86,6 +102,7 @@ import xyz.mederi.ui.aeroui.data.ArDockSnapshot
 import xyz.mederi.ui.aeroui.data.ArRepository
 import xyz.mederi.ui.aeroui.data.ArRuntimeEnvironmentState
 import xyz.mederi.ui.aeroui.data.ArSessionOverviewSnapshot
+import xyz.mederi.ui.aeroui.data.ArSidebarCollapsed
 import xyz.mederi.ui.aeroui.data.projectArSubagentTimeline
 import xyz.mederi.ui.aeroui.interaction.ArConversationRun
 import xyz.mederi.ui.aeroui.interaction.ArInteractionKey
@@ -95,10 +112,12 @@ import xyz.mederi.ui.aeroui.mvi.ArSessionRun
 import xyz.mederi.ui.aeroui.mvi.ArSessionAgentDialogState
 import xyz.mederi.ui.aeroui.mvi.ArSessionComposerSettings
 import xyz.mederi.ui.aeroui.mvi.ArSessionTimeline
-import xyz.mederi.ui.aeroui.mvi.ArPlanDetailUi
+import xyz.mederi.ui.aeroui.mvi.ArWorktreeHandoffState
 import xyz.mederi.ui.aeroui.mvi.ArReaderRequest
-import xyz.mederi.ui.aeroui.mvi.ArReaderShell
 import xyz.mederi.ui.aeroui.mvi.ArReviewDecision
+import xyz.mederi.ui.aeroui.mvi.ArWorktreeStatusView
+import xyz.mederi.ui.aeroui.mvi.ArWorktreeTab
+import xyz.mederi.ui.aeroui.mvi.ArWorktreeUiState
 import xyz.mederi.ui.aeroui.mvi.UiMessage
 import xyz.mederi.ui.aeroui.mvi.ArSubagentPanel
 import xyz.mederi.ui.aeroui.mvi.ArWorkspaceEffect
@@ -107,6 +126,7 @@ import xyz.mederi.ui.aeroui.mvi.ArWorkspaceReducer
 import xyz.mederi.ui.aeroui.mvi.ArWorkspaceUiState
 import xyz.mederi.ui.aeroui.mvi.resolveArApiKeyName
 import xyz.mederi.ui.aeroui.mvi.resolveArApiKeySelection
+import xyz.mederi.ui.aeroui.mvi.resolveArEffectiveModel
 import xyz.mederi.ui.aeroui.mvi.resolveArModelOption
 import xyz.mederi.ui.aeroui.mvi.resolveArReasoningMenus
 import xyz.mederi.ui.aeroui.navigation.ArBoardKey
@@ -115,7 +135,6 @@ import xyz.mederi.ui.aeroui.navigation.ArDocDrawerOverlayKey
 import xyz.mederi.ui.aeroui.navigation.ArHomeKey
 import xyz.mederi.ui.aeroui.navigation.ArNavKey
 import xyz.mederi.ui.aeroui.navigation.ArOverlayKey
-import xyz.mederi.ui.aeroui.navigation.ArPlanDetailOverlayKey
 import xyz.mederi.ui.aeroui.navigation.ArReaderOverlayKey
 import xyz.mederi.ui.aeroui.navigation.ArRequirementDetailOverlayKey
 import xyz.mederi.ui.aeroui.navigation.ArSettingsOverlayKey
@@ -130,9 +149,12 @@ import xyz.mederi.ui.aeroui.settings.toCoreAgentOption
 import xyz.mederi.ui.aeroui.settings.toExecutionPermissionMode
 import xyz.mederi.ui.aeroui.theme.ArThemeMode
 import xyz.mederi.ui.aeroui.tools.ArDockFile
+import xyz.mederi.ui.aeroui.workspace.arWorktreeStateView
+import xyz.mederi.ui.aeroui.workspace.isTerminal
 import xyz.mederi.util.PromptComposer
 import xyz.mederi.util.TimeFormatter
 import kotlin.concurrent.Volatile
+import kotlin.time.Instant
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
 
@@ -161,12 +183,13 @@ class ArWorkspaceViewModel(
         activeRoute = ArScreenRoute.HOME,
         themeMode = ArThemeMode.DARK,
         appMode = ArAppMode.CHAT,
+        sessionListMode = ArAppMode.CHAT,
         currentBranch = placeholderWorkspace.branch,
         currentSandbox = placeholderWorkspace.sandboxMode,
         currentPlanApproval = placeholderWorkspace.planApprovalMode,
         currentModel = placeholderWorkspace.model,
         currentReasoning = placeholderWorkspace.reasoning,
-        overviewExpandedRow = "subagent",
+        // overviewExpandedRow 取状态类默认（"context"）：子 Agent 行默认折叠，不再由初值顶开
     )
 
     private val _localState = MutableStateFlow(initialState)
@@ -226,7 +249,7 @@ class ArWorkspaceViewModel(
      * 字段清理完全依赖本出口。非覆盖层栈尾（主屏）时 no-op——主屏平级切换无栈可弹。
      *
      * 现状覆盖层字段可并存（ArMainScreen 各 `?.let {}` 独立渲染、Open 分支互不清字段），
-     * 因此栈允许多层 [主屏, reader, planDetail...]，关闭只作用于栈顶，不误清并存的下层覆盖层。
+     * 因此栈允许多层 [主屏, reader...]，关闭只作用于栈顶，不误清并存的下层覆盖层。
      */
     private fun closeOverlay() {
         val stack = navBackStack.value
@@ -235,7 +258,6 @@ class ArWorkspaceViewModel(
         _localState.update { local ->
             when (tail) {
                 ArReaderOverlayKey -> local.copy(reader = null)
-                ArPlanDetailOverlayKey -> local.copy(planDetail = null)
                 ArDocDrawerOverlayKey -> local.copy(activeDocDrawer = null)
                 ArSettingsOverlayKey -> local.copy(
                     settingsTab = null,
@@ -250,6 +272,7 @@ class ArWorkspaceViewModel(
                     activeRequirementPlansForId = null,
                     activeRequirementPlans = emptyList(),
                 )
+                else -> local // 已退役的计划详情弹窗键，残留栈顶不再清字段
             }
         }
     }
@@ -259,15 +282,13 @@ class ArWorkspaceViewModel(
 
     /**
      * 覆盖层 Open/Close Intent 的栈副作用（VM 分发处，Reducer 保持纯函数）。
-     * OpenPlanDocument / OpenPlanDetailDocument / BoardPaneOpenDoc / RetryReader 都会递归翻译成
+     * OpenPlanDocument / OpenPlanDetail / BoardPaneOpenDoc / RetryReader 都会递归翻译成
      * OpenReader，故统一在 OpenReader 分支压 reader key，一处覆盖所有阅读入口。
      */
     private fun syncOverlayStack(intent: ArWorkspaceIntent) {
         when (intent) {
             is ArWorkspaceIntent.OpenReader -> openOverlay(ArReaderOverlayKey)
             ArWorkspaceIntent.CloseReader -> closeOverlay()
-            is ArWorkspaceIntent.OpenPlanDetail -> openOverlay(ArPlanDetailOverlayKey)
-            ArWorkspaceIntent.ClosePlanDetail -> closeOverlay()
             is ArWorkspaceIntent.OpenDocDetail -> openOverlay(ArDocDrawerOverlayKey)
             ArWorkspaceIntent.CloseDocDetail -> closeOverlay()
             is ArWorkspaceIntent.OpenSettings -> openOverlay(ArSettingsOverlayKey)
@@ -347,7 +368,9 @@ class ArWorkspaceViewModel(
             else repository.observeSessionOverview(id).guardedRead()
         }.distinctUntilChanged(),
         repository.observeCompactionThresholdPercent().guardedRead().distinctUntilChanged(),
-        repository.observeMcpServers().guardedRead().distinctUntilChanged(),
+        workspaceIdFlow.flatMapLatest { id ->
+            repository.observeMcpServers(id.takeIf { it.isNotBlank() }).guardedRead().distinctUntilChanged()
+        }.distinctUntilChanged(),
         repository.observeSkills().guardedRead().distinctUntilChanged(),
     ) { overview, thresholdPercent, mcps, skills ->
         OverviewSlice(overview, thresholdPercent, mcps, skills)
@@ -373,7 +396,7 @@ class ArWorkspaceViewModel(
         AssistantSlice(tasks, persona, memories, sites, credentials)
     }
 
-    /** 跨项目全量工作会话流（首页「最近会话」/ 全部会话弹窗数据源；按 updatedAt 倒序，条目携带 projectName） */
+    /** 跨项目全量工作会话流（左栏手风琴工作模式数据源；按 updatedAt 倒序，条目携带 projectName） */
     private val recentSessionsFlow: Flow<List<ArSessionItem>> =
         repository.observeAllWorkSessions().guardedRead().distinctUntilChanged()
 
@@ -450,7 +473,8 @@ class ArWorkspaceViewModel(
             bundle.copy(docCenterItems = docCenterItems)
         }
 
-    val uiState: StateFlow<ArWorkspaceUiState> = combine(
+    /** combine 派生的完整状态；由 [uiState] 的收集器持续同步到公开 StateFlow。 */
+    private val combinedUiState: StateFlow<ArWorkspaceUiState> = combine(
         _localState,
         slicesFlow,
     ) { local, slices ->
@@ -503,22 +527,36 @@ class ArWorkspaceViewModel(
             }
         }
         // 标签与切模型联动 / hydrate 同源（resolveArApiKeySelection）：解析不到 key → 空串，显示层回落「默认密钥」
+        val effectiveModel = resolveArEffectiveModel(local.currentModel, sess.settings.providers)
         val resolvedApiKeyLabel = resolveArApiKeySelection(
-            modelIdOrName = local.currentModel,
+            modelIdOrName = effectiveModel,
             providers = sess.settings.providers,
             remembered = local.selectedApiKeyIds,
             persistedKey = local.currentApiKeyId,
         )?.let { keyId -> resolveArApiKeyName(keyId, sess.settings.providers) } ?: ""
+        // 归档会话不进普通列表；置顶会话在同组内排最前（按 updatedAt 倒序）
+        val visibleSessions = ws.workSessions
+            .filter { it.archivedAt == null }
+            .sortedWith(compareByDescending<ArSessionItem> { it.pinned }.thenByDescending { it.updatedAtMillis })
+        val visibleAllSessions = slices.allWorkSessions
+            .filter { it.archivedAt == null }
+            .sortedWith(compareByDescending<ArSessionItem> { it.pinned }.thenByDescending { it.updatedAtMillis })
 
         local.copy(
+            // 归档列表与 visibleSessions 同源（projects 流投影），同帧派生：启动即有数据，无需手动刷新
+            worktree = local.worktree.copy(
+                archivedSessions = ws.workSessions
+                    .filter { it.archivedAt != null }
+                    .sortedByDescending { it.updatedAtMillis },
+            ),
+            currentModel = effectiveModel,
             currentWorkspace = syncedWorkspace,
             currentBranch = syncedWorkspace.branch,
             currentSession = syncedSession,
             workspaces = ws.workspaces,
-            sessions = ws.workSessions,
+            sessions = visibleSessions,
             assistantSessions = ws.assistantSessions,
-            allWorkSessions = slices.allWorkSessions,
-            recentSessions = slices.allWorkSessions.take(3),
+            allWorkSessions = visibleAllSessions,
             requirements = ws.requirements,
             docCenterItems = slices.docCenterItems,
             projectPlans = slices.projectPlans,
@@ -540,7 +578,7 @@ class ArWorkspaceViewModel(
             subagentPanel = sess.subagentPanel?.takeIf { it.sessionId == activeSessionId && it.agentId == local.subagentPanelAgentId },
             themeMode = sess.settings.theme,
             // 模型图片能力派生（唯一真理源）：随 currentModel + providers 收敛，未匹配/空回落 true
-            modelSupportsImages = resolveArModelOption(local.currentModel, sess.settings.providers)?.supportsImages ?: true,
+            modelSupportsImages = resolveArModelOption(effectiveModel, sess.settings.providers)?.supportsImages ?: true,
             currentSandbox = sess.settings.sandboxes[syncedWorkspace.id]?.mode?.toArSandbox()
                 ?: local.currentSandbox,
             assistantSandbox = sess.settings.sandboxes["assistant"]?.mode?.toArSandbox()
@@ -554,7 +592,7 @@ class ArWorkspaceViewModel(
             },
             usedTokens = ov.overview.usedTokens,
             // maxTokens 派生自当前模型 contextWindow（core 概览快照恒 0，不可用）；未匹配回落 0（面板显示现状）
-            maxTokens = resolveArModelOption(local.currentModel, sess.settings.providers)?.contextWindow?.toLong() ?: 0L,
+            maxTokens = resolveArModelOption(effectiveModel, sess.settings.providers)?.contextWindow?.toLong() ?: 0L,
             thresholdPercent = ov.thresholdPercent,
             requestCount = ov.overview.requestCount,
             cacheHitPercent = ov.overview.cacheHitPercent,
@@ -584,6 +622,9 @@ class ArWorkspaceViewModel(
         initialValue = initialState,
     )
 
+    private val _uiState = MutableStateFlow(initialState)
+    val uiState: StateFlow<ArWorkspaceUiState> = _uiState.asStateFlow()
+
     private val _effects = Channel<ArWorkspaceEffect>(Channel.BUFFERED)
     val effects: Flow<ArWorkspaceEffect> = _effects.receiveAsFlow()
 
@@ -592,6 +633,19 @@ class ArWorkspaceViewModel(
     /** 文档 reader 当前读取 Job：重开/切卡取消在飞请求，防旧结果覆盖新卡。 */
     private var documentReaderJob: Job? = null
     private var draftPersistJob: Job? = null
+
+    /** 工作区异步请求的代次：每次发起请求 / 关抽屉 / 切会话 / 切项目自增，回调写状态前比对，不一致丢弃。 */
+    private var worktreeGeneration = 0
+    /** 工作区操作轮询 Job */
+    private var worktreePollJob: Job? = null
+    /** 工作区操作日志增量 Job */
+    private var worktreeLogJob: Job? = null
+    /** 日志已读偏移 */
+    private var worktreeLogOffset = 0L
+    /** 写操作在途标记（同步置位，防同一帧重复确认） */
+    private var worktreeWriteInFlight = false
+    private var worktreeRequestSeq = 0
+    private fun nextWorktreeRequestId(): String = "arui-wt-${++worktreeRequestSeq}-${currentTimeMillis()}"
 
     /**
      * 活跃输入草稿冲刷 provider（ArMainScreen 写入，源头为 ArConversationArea UI 本地输入态）：
@@ -631,6 +685,27 @@ class ArWorkspaceViewModel(
     private var ensureMainChatJob: Job? = null
 
     init {
+        viewModelScope.launch {
+            combinedUiState.collect { combined ->
+                _uiState.value = combined.copy(
+                    worktree = _localState.value.worktree.copy(
+                        archivedSessions = combined.worktree.archivedSessions,
+                    ),
+                )
+            }
+        }
+
+        // 冷启动工作区同步：_localState 初始为占位 ID（""），而 uiState.currentWorkspace 已按
+        // lastProjectId > 列表首项解析出真实工作区；把解析结果回填本地态，令 observeWorkSessions
+        // 订阅真实项目流，归档列表与会话列表在启动首帧即有数据（不依赖任何 Intent）。
+        viewModelScope.launch {
+            combinedUiState.map { it.currentWorkspace }.distinctUntilChanged().collect { workspace ->
+                if (_localState.value.currentWorkspace.id.isBlank() && workspace.id.isNotBlank()) {
+                    _localState.update { it.copy(currentWorkspace = workspace) }
+                }
+            }
+        }
+
         // BROWSER_OPENED 事件接线（会话作用域）：仅消费当前会话的 browser 工具打开请求。
         // 每次读取经 guardedRead（Toast + 退避重订阅，收集器不随上游异常死亡）。
         viewModelScope.launch {
@@ -665,6 +740,15 @@ class ArWorkspaceViewModel(
                 .onFailure { if (it is CancellationException) throw it else emitErrorToast(it) }
                 .getOrElse { false }
             _localState.update { it.copy(legacyDataDirectoryHint = hint) }
+        }
+
+        // 两侧手风琴手动收起状态恢复（设备级偏好，跨重启保留；工作台/助理模式/首页共用同一份）
+        viewModelScope.launch {
+            repository.observeSidebarCollapsed().guardedRead().collect { collapsed ->
+                _localState.update {
+                    it.copy(isLeftPaneVisible = !collapsed.left, isRightPaneVisible = !collapsed.right)
+                }
+            }
         }
 
         // 沙盒读侧回填：切工作区 / 恢复上次工作区（含启动自动同步）时，按需去重拉取该项目的沙盒设置。
@@ -703,6 +787,49 @@ class ArWorkspaceViewModel(
                 }
             }
         }
+
+        // 启动恢复上次打开的会话 + 之后持久化当前活跃会话（设备级偏好，与 AppState.selectedConversationId 同源）。
+        // 关键顺序：恢复尝试（含找不到时清记录）彻底结束前绝不启动持久化收集，
+        // 否则初始 HOME / null 会立刻把刚读到的记录抹掉。
+        viewModelScope.launch {
+            val lastId = runCatching { repository.observeLastSessionId().first() }
+                .onFailure { if (it is CancellationException) throw it else emitErrorToast(it) }
+                .getOrNull()
+            // 已归档会话不自动恢复打开（归档 = 收起）：视为未找到，清记录留在首页
+            val found = if (!lastId.isNullOrBlank()) {
+                withTimeoutOrNull(5_000L) {
+                    uiState.firstOrNull { state ->
+                        (state.allWorkSessions.any { it.id == lastId } ||
+                            state.assistantSessions.any { it.id == lastId } ||
+                            state.sessions.any { it.id == lastId }) &&
+                            state.worktree.archivedSessions.none { it.id == lastId }
+                    }
+                } != null
+            } else {
+                false
+            }
+            if (found && !lastId.isNullOrBlank()) {
+                processIntent(ArWorkspaceIntent.SelectSession(lastId))
+                // 恢复选中要经一轮 combine 才落到 uiState：等它到位再启动下面的持久化收集，
+                // 否则收集器首帧仍读到「HOME / 无会话」的旧状态，会把刚恢复的记录抹成 null 再写回来。
+                withTimeoutOrNull(5_000L) {
+                    uiState.first { it.activeRoute == ArScreenRoute.WORKSPACE && it.currentSession?.id == lastId }
+                }
+            } else if (!lastId.isNullOrBlank()) {
+                // 记录为空或会话已被删：清掉记录，留在首页
+                runCatching { repository.setLastSessionId(null) }
+                    .onFailure { if (it is CancellationException) throw it else emitErrorToast(it) }
+            }
+            var lastPersisted: String? = if (found) lastId else null
+            uiState.collect { state ->
+                val next = if (state.activeRoute == ArScreenRoute.WORKSPACE) state.currentSession?.id else null
+                if (next != lastPersisted) {
+                    runCatching { repository.setLastSessionId(next) }
+                        .onFailure { if (it is CancellationException) throw it else emitErrorToast(it) }
+                    lastPersisted = next
+                }
+            }
+        }
     }
 
     fun processIntent(intent: ArWorkspaceIntent) {
@@ -711,7 +838,17 @@ class ArWorkspaceViewModel(
         // 1) 纯状态转换：委托 Reducer（无副作用）
         _localState.update { local ->
             val merged = local.copy(
-                currentWorkspace = snapshot.currentWorkspace,
+                // 工作区回填只做「冷启动占位 ID 修正」与「同项目取新值」两件事，绝不把本地刚切到/刚建的项目
+                // 回退成快照旧值：uiState 是异步派生流，同一次点击连发多个 Intent（弹窗点选 =
+                // SelectWorkspace + CloseWorkspaceModal）时 snapshot 仍停在切换前的项目，无条件回写会把切换抹掉。
+                currentWorkspace = when {
+                    // 同一项目：采纳切片里较新的那份（改名/设置刷新不落后）
+                    local.currentWorkspace.id == snapshot.currentWorkspace.id -> snapshot.currentWorkspace
+                    // 冷启动占位 ID（空）：采纳派生状态已解析出的工作区
+                    local.currentWorkspace.id.isBlank() -> snapshot.currentWorkspace
+                    // 本地已选中/新建另一个项目：保留本地选择
+                    else -> local.currentWorkspace
+                },
                 workspaces = snapshot.workspaces,
                 sessions = snapshot.sessions,
                 assistantSessions = snapshot.assistantSessions,
@@ -726,7 +863,6 @@ class ArWorkspaceViewModel(
                 skills = snapshot.skills,
                 bgTasks = snapshot.bgTasks,
                 projectPlans = snapshot.projectPlans,
-                planDetail = snapshot.planDetail,
                 assistantTasks = snapshot.assistantTasks,
                 assistantPersona = snapshot.assistantPersona,
                 assistantMemories = snapshot.assistantMemories,
@@ -735,6 +871,13 @@ class ArWorkspaceViewModel(
             )
             ArWorkspaceReducer.reduce(merged, intent)
         }
+        // worktree 仅由本地态驱动，combine 不覆写；本帧同步折射 Reducer 结果，
+        // 避免 combine 异步派发导致同一同步块里读 uiState 仍是旧的确认 / 对话框态
+        _uiState.value = _uiState.value.copy(
+            worktree = _localState.value.worktree.copy(
+                archivedSessions = _uiState.value.worktree.archivedSessions,
+            ),
+        )
 
         // 1.5) 覆盖层开闭的栈副作用（只动 Nav3 栈与栈顶对应字段；Reducer 上列非路由字段转换原样保留）
         syncOverlayStack(intent)
@@ -745,6 +888,8 @@ class ArWorkspaceViewModel(
             handleInteractionIntent(intent) -> Unit
             handleReaderIntent(intent) -> Unit
             handlePlanDetailIntent(intent, snapshot) -> Unit
+            handleWorktreeIntent(intent, snapshot) -> Unit
+            handleWorktreeHandoffRecoveryIntent(intent, snapshot) -> Unit
             handleWorkspaceAndSessionIntent(intent, snapshot) -> Unit
             handleOverviewIntent(intent, snapshot) -> Unit
             handleSettingsIntent(intent, snapshot) -> Unit
@@ -850,8 +995,29 @@ class ArWorkspaceViewModel(
             is ArWorkspaceIntent.AnswerQuestion -> submitInteraction(intent.key, triageAsQuestion = true) {
                 repository.resolveQuestion(intent.key.conversationId, intent.key.requestId, intent.answers)
             }
+            is ArWorkspaceIntent.DeclineQuestion -> submitInteraction(intent.key, triageAsQuestion = true) {
+                repository.resolveQuestion(
+                    intent.key.conversationId, intent.key.requestId, emptyList(),
+                    declined = true, declineReason = intent.reason,
+                )
+            }
             is ArWorkspaceIntent.DecidePlan -> submitInteraction(intent.key) {
                 repository.resolvePlanApproval(intent.key.conversationId, intent.key.requestId, intent.approved)
+            }
+            is ArWorkspaceIntent.DecidePlanVoid -> submitInteraction(
+                intent.key,
+                onFailure = { error ->
+                    // 失败但计划已不是待批（core 侧状态已推进）：标为已失效，不留在卡上反复重试；
+                    // 待批真相不可判定时返回 false，按可重试 + 原始原因处理（与提问 triage 同口径）。
+                    if (isPlanVoidStillPending(intent.key)) false else {
+                        _localState.update {
+                            ArWorkspaceReducer.reduce(it, ArWorkspaceIntent.InteractionExpired(intent.key))
+                        }
+                        true
+                    }
+                },
+            ) {
+                repository.resolvePlanVoidRequest(intent.key.conversationId, intent.key.requestId, intent.approved)
             }
             is ArWorkspaceIntent.DecideExecution -> submitInteraction(intent.key) {
                 repository.resolveExecutionApproval(intent.key.conversationId, intent.key.requestId, intent.approved)
@@ -873,7 +1039,7 @@ class ArWorkspaceViewModel(
                         title = intent.displayTitle,
                     )
                 }
-                processIntent(ArWorkspaceIntent.OpenReader(request, ArReaderShell.DRAWER))
+                processIntent(ArWorkspaceIntent.OpenReader(request))
             }
             else -> return false
         }
@@ -932,7 +1098,7 @@ class ArWorkspaceViewModel(
             ArWorkspaceIntent.RetryReader -> {
                 val current = uiState.value.reader ?: return true
                 // 等价再发一次 OpenReader：Reducer 先清错置 loading，这里重新取数
-                processIntent(ArWorkspaceIntent.OpenReader(current.request, current.shell))
+                processIntent(ArWorkspaceIntent.OpenReader(current.request))
             }
             ArWorkspaceIntent.CloseReader -> readerJob?.cancel()
             else -> return false
@@ -968,86 +1134,39 @@ class ArWorkspaceViewModel(
         }
     }
 
-    /**
-     * 计划详情与人工签认：读/写全部经仓储契约；异步失败有 Toast + 卡内错误，VM 对外流永不抛。
-     * 签认只做「确认通过」，不提供失败判定。
-     */
+    /** 计划入口统一打开全文阅读抽屉；会话与标题由计划列表解析，找不到计划时只提示。 */
     private fun handlePlanDetailIntent(intent: ArWorkspaceIntent, snapshot: ArWorkspaceUiState): Boolean {
         when (intent) {
-            is ArWorkspaceIntent.OpenPlanDetail -> loadPlanDetail(intent.projectId, intent.planId)
-            ArWorkspaceIntent.ClosePlanDetail -> Unit // 纯本地态，Reducer 已处理
-            ArWorkspaceIntent.OpenPlanDetailDocument -> {
-                // 详情「查看全文」只做翻译：加载态 / 失败态由统一 reader 承接
-                val detail = snapshot.planDetail?.takeIf { !it.loading && it.sessionId.isNotBlank() }
-                    ?: return true
-                processIntent(
-                    ArWorkspaceIntent.OpenReader(
-                        request = ArReaderRequest.PlanDocument(
-                            projectId = detail.projectId,
-                            planId = detail.planId,
-                            sessionId = detail.sessionId,
-                            title = detail.title,
+            is ArWorkspaceIntent.OpenPlanDetail -> {
+                val plan = snapshot.projectPlans.firstOrNull { it.id == intent.planId }
+                if (plan == null) {
+                    // 计划列表里找不到（刚被删/未加载）：不打开阅读器，只提示。
+                    viewModelScope.launch {
+                        _effects.send(ArWorkspaceEffect.ShowToast(getString(Res.string.ar_plan_detail_load_failed)))
+                    }
+                } else {
+                    processIntent(
+                        ArWorkspaceIntent.OpenReader(
+                            ArReaderRequest.PlanDocument(
+                                projectId = intent.projectId.ifBlank { snapshot.currentWorkspace.id },
+                                planId = plan.id,
+                                sessionId = plan.sessionId,
+                                title = plan.title,
+                            ),
                         ),
-                        shell = ArReaderShell.MODAL,
-                    ),
-                )
+                    )
+                }
             }
-            is ArWorkspaceIntent.PlanDetailReceived,
-            is ArWorkspaceIntent.PlanDetailReadFailed -> Unit // VM 内部纯状态意图
             else -> return false
         }
         return true
     }
 
-    /** 异步读取详情并组装人话汇报；失败有 Toast 且卡片内显示错误，不把异常抛给 UI 流。 */
-    private fun loadPlanDetail(projectId: String, planId: String) {
-        viewModelScope.launch {
-            val result = runCatching {
-                buildPlanDetailUi(repository.getPlanDetail(projectId, planId).getOrThrow())
-            }
-            result.fold(
-                onSuccess = { ui ->
-                    _localState.update { ArWorkspaceReducer.reduce(it, ArWorkspaceIntent.PlanDetailReceived(ui)) }
-                },
-                onFailure = { failure ->
-                    val message = failure.message ?: getString(Res.string.ar_plan_detail_load_failed)
-                    _localState.update {
-                        ArWorkspaceReducer.reduce(it, ArWorkspaceIntent.PlanDetailReadFailed(planId, message))
-                    }
-                    emitErrorToast(failure)
-                },
-            )
-        }
-    }
-
-    /** DTO → 人话汇报投影：数字与状态文案来自真计划，句子由 composeResources 双语组装。 */
-    private suspend fun buildPlanDetailUi(detail: PlanDetail): ArPlanDetailUi {
-        val completed = detail.subtasks.filter { it.status.equals("COMPLETED", ignoreCase = true) }
-        val summaryLine = getString(
-            Res.string.ar_plan_detail_summary,
-            "${completed.size}/${detail.subtasks.size}",
-            // 2026-12-12 用户终裁：计划层签认退役，人工验收归看板，确认项恒为 0。
-            "0",
-        )
-        return ArPlanDetailUi(
-            planId = detail.id,
-            projectId = detail.projectId,
-            sessionId = detail.sessionId,
-            title = detail.title,
-            summary = detail.summary,
-            version = detail.version,
-            status = detail.status,
-            summaryLine = summaryLine,
-            completedLines = completed.map { "${it.name} · ${planDetailStatusText(it.status)}" },
-            loading = false,
-        )
-    }
-
-    private suspend fun planDetailStatusText(status: String): String = when (status.uppercase()) {
-        "COMPLETED" -> getString(Res.string.ar_plan_detail_status_completed)
-        "IN_PROGRESS" -> getString(Res.string.ar_plan_detail_status_in_progress)
-        "FAILED" -> getString(Res.string.ar_plan_detail_status_failed)
-        else -> getString(Res.string.ar_plan_detail_status_pending)
+    /** 作废请求失败分流用：按项目计划的待批标记判定计划是否仍是待批（未找到不误判失效）。 */
+    private fun isPlanVoidStillPending(key: ArInteractionKey): Boolean {
+        val plan = uiState.value.projectPlans.firstOrNull { it.id == key.requestId } ?: return true
+        return plan.voidRequestPending &&
+            plan.status.trim().uppercase() !in setOf("COMPLETED", "VOIDED")
     }
 
     private fun handleWorkspaceAndSessionIntent(intent: ArWorkspaceIntent, snapshot: ArWorkspaceUiState): Boolean {
@@ -1055,18 +1174,6 @@ class ArWorkspaceViewModel(
             is ArWorkspaceIntent.NavigateTo -> navigateToScreen(intent.route.toNavKey())
             is ArWorkspaceIntent.CloseBoard -> navigateToScreen(ArWorkspaceKey)
             is ArWorkspaceIntent.CreateSession -> navigateToScreen(ArHomeKey)
-            is ArWorkspaceIntent.SwitchAppMode -> {
-                if (intent.mode == ArAppMode.AGENT && _localState.value.currentSession == null) {
-                    val fallback = snapshot.sessions.firstOrNull()
-                    if (fallback != null) {
-                        _localState.update { hydrateFromSession(it, fallback, snapshot.currentWorkspace, snapshot.settingsData) }
-                    }
-                } else {
-                    _localState.value.currentSession?.let { s ->
-                        _localState.update { hydrateFromSession(it, s, snapshot.currentWorkspace, snapshot.settingsData) }
-                    }
-                }
-            }
             is ArWorkspaceIntent.OpenChat -> {
                 val session = snapshot.currentSession ?: snapshot.assistantSessions.firstOrNull()
                 if (session != null) {
@@ -1080,6 +1187,7 @@ class ArWorkspaceViewModel(
                 val target = snapshot.workspaces.find { it.id == intent.workspaceId } ?: return true
                 val isCurrentlyHome = snapshot.activeRoute == ArScreenRoute.HOME
                 val nextSession = if (isCurrentlyHome) null else snapshot.sessions.firstOrNull { it.projectId == target.id }
+                val effectiveTargetModel = resolveArEffectiveModel(target.model, snapshot.settingsData.providers)
                 _localState.update { local ->
                     val base = local.copy(
                         currentWorkspace = target,
@@ -1088,14 +1196,21 @@ class ArWorkspaceViewModel(
                         currentSandbox = snapshot.settingsData.sandboxes[target.id]?.mode?.toArSandbox()
                             ?: target.sandboxMode,
                         currentPlanApproval = target.planApprovalMode,
-                        currentModel = target.model,
-                        currentReasoning = resolveReasoningForModel(target.model, target.reasoning, snapshot.settingsData.providers),
+                        currentModel = effectiveTargetModel,
+                        currentReasoning = resolveReasoningForModel(effectiveTargetModel, target.reasoning, snapshot.settingsData.providers),
                         isWorkspaceModalOpen = false,
                         appMode = ArAppMode.AGENT,
+                        sessionListMode = ArAppMode.AGENT,
                         pendingAttachments = emptyList(),
                     )
                     if (nextSession != null) hydrateFromSession(base, nextSession, target, snapshot.settingsData) else base
                 }
+                // 切项目收尾：旧的在途工作区回调失效，清空旧项目状态条后重新拉取
+                cancelWorktreeWork()
+                _localState.update {
+                    it.copy(worktree = it.worktree.copy(status = null, statusError = null))
+                }
+                if (nextSession != null) loadConversationWorkspace(nextSession.id)
                 if (!isCurrentlyHome) navigateToScreen(ArWorkspaceKey)
                 // 持久化上次打开项目（fire-and-forget：偏好写失败不阻断切换，见 ArRepository.setLastProjectId KDoc）
                 viewModelScope.launch {
@@ -1118,6 +1233,10 @@ class ArWorkspaceViewModel(
                                     currentReasoning = created.reasoning,
                                     isWorkspaceModalOpen = false,
                                 )
+                            }
+                            cancelWorktreeWork()
+                            _localState.update {
+                                it.copy(worktree = it.worktree.copy(status = null, statusError = null))
                             }
                         }
                         .onFailure { emitErrorToast(it) }
@@ -1146,10 +1265,11 @@ class ArWorkspaceViewModel(
             is ArWorkspaceIntent.SelectSession -> {
                 val isAssistant = snapshot.assistantSessions.any { it.id == intent.sessionId }
                 // 查找顺序：助理会话 → 跨项目全量工作会话（含其他工作区）→ 当前工作区会话
-                // （sessions 是 allWorkSessions 的当前工作区子集，保留作末位兜底以维持既有行为）
+                // → 已归档会话（左栏已归档行点开回看，输入框由 UI 层按 archivedAt 隐藏）
                 val session = snapshot.assistantSessions.find { it.id == intent.sessionId }
                     ?: snapshot.allWorkSessions.find { it.id == intent.sessionId }
                     ?: snapshot.sessions.find { it.id == intent.sessionId }
+                    ?: snapshot.worktree.archivedSessions.find { it.id == intent.sessionId }
                     ?: return true
                 // 跨项目联动：目标会话不属于当前工作区时先切工作区（currentBranch / currentSandbox 等
                 // 参照 SelectWorkspace 分支处理），再 hydrate；同工作区会话保持原有行为
@@ -1158,6 +1278,7 @@ class ArWorkspaceViewModel(
                 } else {
                     snapshot.currentWorkspace
                 }
+                val effectiveTargetModel = resolveArEffectiveModel(targetWorkspace.model, snapshot.settingsData.providers)
                 _localState.update { state ->
                     val switched = targetWorkspace.id != snapshot.currentWorkspace.id
                     val next = state.copy(
@@ -1165,6 +1286,7 @@ class ArWorkspaceViewModel(
                         currentSession = session,
                         subagentPanelAgentId = null,
                         appMode = if (isAssistant) ArAppMode.CHAT else ArAppMode.AGENT,
+                        sessionListMode = if (isAssistant) ArAppMode.CHAT else ArAppMode.AGENT,
                         pendingAttachments = emptyList(),
                         // 仅联动切工作区时同步目标工作区配置（同 SelectWorkspace 分支）；同工作区选择不动
                         currentBranch = if (switched) targetWorkspace.branch else state.currentBranch,
@@ -1175,9 +1297,9 @@ class ArWorkspaceViewModel(
                             state.currentSandbox
                         },
                         currentPlanApproval = if (switched) targetWorkspace.planApprovalMode else state.currentPlanApproval,
-                        currentModel = if (switched) targetWorkspace.model else state.currentModel,
+                        currentModel = if (switched) effectiveTargetModel else state.currentModel,
                         currentReasoning = if (switched) {
-                            resolveReasoningForModel(targetWorkspace.model, targetWorkspace.reasoning, snapshot.settingsData.providers)
+                            resolveReasoningForModel(effectiveTargetModel, targetWorkspace.reasoning, snapshot.settingsData.providers)
                         } else {
                             state.currentReasoning
                         },
@@ -1188,6 +1310,9 @@ class ArWorkspaceViewModel(
                 // 未读接真：打开会话即推进 sessions.last_read_at，列表 hasUnread 随之收敛；
                 // 走 Result 上浮（写失败 Toast），不新建 UI 交互。
                 launchWithFailureToast { repository.markSessionRead(intent.sessionId) }
+                // 切会话让旧工作区在途回调失效，并按新会话刷新状态条
+                cancelWorktreeWork()
+                loadConversationWorkspace(intent.sessionId)
             }
             is ArWorkspaceIntent.RenameSession -> launchWithFailureToast {
                 repository.renameSession(intent.sessionId, intent.title)
@@ -1197,14 +1322,7 @@ class ArWorkspaceViewModel(
                     repository.deleteSession(intent.sessionId)
                         .onSuccess {
                             if (snapshot.currentSession?.id == intent.sessionId) {
-                                _localState.update {
-                                    it.copy(
-                                        currentSession = null,
-                                        sessionDrafts = it.sessionDrafts - intent.sessionId,
-                                        clearedDrafts = it.clearedDrafts - intent.sessionId,
-                                    )
-                                }
-                                navigateToScreen(ArHomeKey)
+                                exitCurrentSessionToHome(intent.sessionId)
                             }
                         }
                         .onFailure { emitErrorToast(it) }
@@ -1275,9 +1393,24 @@ class ArWorkspaceViewModel(
                     persistConversationSettings(sessionId, _localState.value.copy(settingsData = snapshot.settingsData))
                 }
             }
+            is ArWorkspaceIntent.ToggleLeftPane -> persistSidebarCollapsed(
+                leftCollapsed = snapshot.isLeftPaneVisible,   // 切换后左侧可见 = !snapshot.isLeftPaneVisible → 收起 = snapshot.isLeftPaneVisible
+                rightCollapsed = !snapshot.isRightPaneVisible,
+            )
+            is ArWorkspaceIntent.ToggleRightPane -> persistSidebarCollapsed(
+                leftCollapsed = !snapshot.isLeftPaneVisible,
+                rightCollapsed = snapshot.isRightPaneVisible,
+            )
             else -> return false
         }
         return true
+    }
+
+    private fun persistSidebarCollapsed(leftCollapsed: Boolean, rightCollapsed: Boolean) {
+        viewModelScope.launch {
+            repository.setSidebarCollapsed(ArSidebarCollapsed(left = leftCollapsed, right = rightCollapsed))
+                .onFailure { if (it is CancellationException) throw it else emitErrorToast(it) }
+        }
     }
 
     /**
@@ -1320,8 +1453,26 @@ class ArWorkspaceViewModel(
             }
             is ArWorkspaceIntent.ToggleMcp -> {
                 val mcp = snapshot.mcps.getOrNull(intent.index) ?: return true
-                launchWithFailureToast { repository.setMcpServerEnabled(mcp.name, !mcp.enabled) }
+                val projectId = snapshot.currentWorkspace.id
+                launchWithFailureToast { repository.setMcpServerEnabled(projectId, mcp.name, !mcp.enabled) }
             }
+            is ArWorkspaceIntent.AddMcp -> launchWithFailureToast { repository.installMcpServer(intent.json) }
+            is ArWorkspaceIntent.UpdateMcp -> launchWithFailureToast {
+                repository.updateMcpServer(intent.name, intent.json)
+            }
+            is ArWorkspaceIntent.DeleteMcp -> launchWithFailureToast { repository.deleteMcpServer(intent.name) }
+            is ArWorkspaceIntent.VerifyMcp -> launchWithFailureToast { repository.verifyMcpServer(intent.name) }
+            ArWorkspaceIntent.RefreshMcps -> repository.refreshMcpServers()
+            is ArWorkspaceIntent.OpenMcpEdit -> {
+                viewModelScope.launch {
+                    repository.getMcpServerJson(intent.name)
+                        .onSuccess { json ->
+                            _localState.update { it.copy(mcpEditDraft = ArMcpEditDraft(intent.name, json)) }
+                        }
+                        .onFailure { emitErrorToast(it) }
+                }
+            }
+            ArWorkspaceIntent.CloseMcpEdit -> return false // Reducer 本地态已处理
             is ArWorkspaceIntent.RemoveSkill -> {
                 val skill = snapshot.skills.getOrNull(intent.index) ?: return true
                 launchWithFailureToast { repository.uninstallSkill(skill.name) }
@@ -1339,7 +1490,7 @@ class ArWorkspaceViewModel(
             is ArWorkspaceIntent.CancelAgentJob -> launchWithFailureToast {
                 repository.cancelAgentJob(intent.jobId)
             }
-            // ── 会话子代理设置弹窗（概览子 Agent 行齿轮）：语义对齐旧 UI SessionAgentSettingsDialog ──
+            // ── 会话子代理设置弹窗（概览子 Agent 行齿轮）──
             ArWorkspaceIntent.OpenSessionAgentDialog -> {
                 val sessionId = snapshot.currentSession?.id
                 if (sessionId == null) return true
@@ -1353,7 +1504,7 @@ class ArWorkspaceViewModel(
                 val sessionId = snapshot.sessionAgentDialog?.sessionId ?: return true
                 val dialog = snapshot.sessionAgentDialog
                 val current = dialog?.global?.maxConcurrentAgents
-                // 守卫（对齐旧 UI）：非法值/保存中/加载失败（global=null）不写；>16 只能减不能加
+                // 守卫：非法值/保存中/加载失败（global=null）不写；>16 只能减不能加
                 if (current == null || !dialog.concurrencyEnabled || intent.count < 1 ||
                     intent.count == current || (intent.count > 16 && intent.count != current - 1)
                 ) return true
@@ -1407,7 +1558,7 @@ class ArWorkspaceViewModel(
                 val sessionId = snapshot.sessionAgentDialog?.sessionId ?: return true
                 val dialog = snapshot.sessionAgentDialog
                 if (dialog?.rolesEnabled != true) return true
-                // 对齐旧 UI selectModel：切换模型时保留仍在合法档位内的推理级别，否则丢弃；Key 保留
+                // 切换模型时保留仍在合法档位内的推理级别，否则丢弃；Key 保留
                 val item = dialog.agents.find { it.role == intent.role } ?: return true
                 val models = snapshot.settingsData.providers.flatMap { it.models }
                 val newModel = intent.modelId?.let { id -> models.find { it.id == id } }
@@ -1658,7 +1809,6 @@ class ArWorkspaceViewModel(
                             docId = intent.item.docId,
                             title = intent.item.title,
                         ),
-                        ArReaderShell.DRAWER,
                     )
                 )
             }
@@ -1868,6 +2018,7 @@ class ArWorkspaceViewModel(
                                 it.copy(
                                     currentSession = main,
                                     appMode = ArAppMode.CHAT,
+                                    sessionListMode = ArAppMode.CHAT,
                                 )
                             }
                             navigateToScreen(ArWorkspaceKey)
@@ -1905,11 +2056,11 @@ class ArWorkspaceViewModel(
                 pendingPastedTexts = emptyList(),
             )
         }
-        val appMode = snapshot.appMode
+        val listMode = snapshot.sessionListMode
         // 首发乐观回显：稳定消息 ID 发送时即定（core 落库沿用该 ID），发送链路（建会话 → 工作区解析
         // → 落库 → 快照回查）未返回前气泡已在界面上；core 快照出现同 ID 后由对齐器撤下本地副本。
         val messageId = "msg_${Uuid.random()}"
-        if (appMode == ArAppMode.CHAT) {
+        if (listMode == ArAppMode.CHAT) {
             // 助理旁聊：core createAssistantConversation 要求非空标题，沿用回退链
             // 正文前 18 字 → 首条粘贴文本首行前 18 字 → 首图名 → 会话标题/工作区名
             val firstPastedLine = pastedTexts.firstOrNull()?.text?.lineSequence()?.firstOrNull()?.take(18)
@@ -1925,6 +2076,7 @@ class ArWorkspaceViewModel(
                             it.copy(
                                 currentSession = newSideChat,
                                 appMode = ArAppMode.CHAT,
+                                sessionListMode = ArAppMode.CHAT,
                             )
                         }
                         navigateToScreen(ArWorkspaceKey)
@@ -1965,6 +2117,7 @@ class ArWorkspaceViewModel(
                         it.copy(
                             currentSession = newSession,
                             appMode = ArAppMode.AGENT,
+                            sessionListMode = ArAppMode.AGENT,
                         )
                     }
                     navigateToScreen(ArWorkspaceKey)
@@ -2063,7 +2216,10 @@ class ArWorkspaceViewModel(
         if (input.isEmpty() && attachments.isEmpty() && pastedTexts.isEmpty() && images.isEmpty()) return
         // 图片能力门禁（剔除放行）：模型不支持图片时剔除图片附件（不拒发、不崩溃），给一次性轻提示；
         // 支持图片或无图片时清空提示条。文本（含粘贴大文本标签）与其他文件附件照常发送。
-        val model = findModelOption(state.currentModel, state.settingsData.providers)
+        val model = findModelOption(
+            resolveArEffectiveModel(state.currentModel, state.settingsData.providers),
+            state.settingsData.providers,
+        )
         val stripped = images.isNotEmpty() && model != null && !model.supportsImages
         val keptImages = if (stripped) emptyList<ImageAttachment>() else images
         _localState.update { cur ->
@@ -2145,10 +2301,11 @@ class ArWorkspaceViewModel(
         images: List<ImageAttachment> = emptyList(),
         messageId: String? = null,
     ): ChatPromptInput {
-        val modelOption = findModelOption(state.currentModel, state.settingsData.providers)
-        val thinkingLevel = resolveReasoningForModel(state.currentModel, state.currentReasoning, state.settingsData.providers)
+        val effectiveModel = resolveArEffectiveModel(state.currentModel, state.settingsData.providers)
+        val modelOption = findModelOption(effectiveModel, state.settingsData.providers)
+        val thinkingLevel = resolveReasoningForModel(effectiveModel, state.currentReasoning, state.settingsData.providers)
             .takeIf { it.isNotBlank() }
-        // 用户主指令在前，粘贴大文本以 <pasted_text> 标签追加在后（与老 UI PromptComposer.compose 同链路）
+        // 用户主指令在前，粘贴大文本以 <pasted_text> 标签追加在后
         val finalText = PromptComposer.compose(text, pastedTexts)
         // 图片 → FileAttachment 并入 attachments（core 侧统一按文件块下发）
         val imageAttachments = images.map { FileAttachment(name = it.name, mimeType = it.mimeType, bytes = it.bytes) }
@@ -2173,7 +2330,8 @@ class ArWorkspaceViewModel(
         // 读本会话快照，避免 core 整列覆盖写把别的会话模型 / Key / 档位串写进来。
         // 快照缺失（如新会话首条消息）才回落全局 current*，维持原行为。
         val settings = state.sessionComposerSettings[sessionId]
-        val modelOption = findModelOption(settings?.model ?: state.currentModel, state.settingsData.providers)
+        val effectiveModel = resolveArEffectiveModel(settings?.model ?: state.currentModel, state.settingsData.providers)
+        val modelOption = findModelOption(effectiveModel, state.settingsData.providers)
         val draft = draftTextOverride ?: state.sessionDrafts[sessionId] ?: ""
         return repository.updateConversationSettings(
             sessionId,
@@ -2195,7 +2353,10 @@ class ArWorkspaceViewModel(
         workspace: ArWorkspaceItem,
         settings: ArSettingsData,
     ): ArWorkspaceUiState {
-        val model = session.modelId ?: local.currentModel.ifBlank { workspace.model }
+        val model = resolveArEffectiveModel(
+            session.modelId ?: local.currentModel.ifBlank { workspace.model },
+            settings.providers,
+        )
         val reasoning = resolveReasoningForModel(
             modelId = model,
             memoryLevel = session.thinkingLevel ?: local.currentReasoning.ifBlank { workspace.reasoning },
@@ -2298,6 +2459,8 @@ class ArWorkspaceViewModel(
     private fun submitInteraction(
         key: ArInteractionKey,
         triageAsQuestion: Boolean = false,
+        /** 失败分流钩子：返回 true 表示已自行处理（如标记失效），不再写可重试失败态。 */
+        onFailure: ((Throwable?) -> Boolean)? = null,
         submit: suspend () -> Result<Unit>,
     ) {
         if (key in _localState.value.interactions.submitting) return
@@ -2311,6 +2474,7 @@ class ArWorkspaceViewModel(
                 return@launch
             }
             val error = result.exceptionOrNull()
+            if (onFailure?.invoke(error) == true) return@launch
             if (!triageAsQuestion) {
                 _localState.update {
                     ArWorkspaceReducer.reduce(
@@ -2340,6 +2504,770 @@ class ArWorkspaceViewModel(
                         )
                     }
             }
+        }
+    }
+
+    // ───── 托管工作区（worktree）抽屉与写操作副作用 ─────
+
+    private fun handleWorktreeIntent(intent: ArWorkspaceIntent, snapshot: ArWorkspaceUiState): Boolean {
+        when (intent) {
+            ArWorkspaceIntent.OpenWorktreeDrawer,
+            ArWorkspaceIntent.RefreshWorktreeData -> loadWorktreeData(_localState.value.currentWorkspace.id)
+            ArWorkspaceIntent.CloseWorktreeDrawer -> cancelWorktreeWork()
+            is ArWorkspaceIntent.SelectWorktreeTab,
+            is ArWorkspaceIntent.RequestArchiveWorkspace,
+            is ArWorkspaceIntent.RequestRestoreWorkspace,
+            ArWorkspaceIntent.DismissWorktreeConfirm,
+            is ArWorkspaceIntent.RequestCreateBranch,
+            is ArWorkspaceIntent.UpdateBranchName,
+            ArWorkspaceIntent.DismissCreateBranch -> Unit // Reducer 纯状态转换已处理
+            ArWorkspaceIntent.ConfirmArchiveWorkspace -> {
+                val wsId = _localState.value.worktree.pendingArchiveWorkspaceId ?: return true
+                if (worktreeWriteInFlight) return true
+                worktreeWriteInFlight = true
+                viewModelScope.launch {
+                    try {
+                        repository.archiveWorkspace(
+                            wsId,
+                            ArchiveWorkspaceInput(requestId = nextWorktreeRequestId(), confirmDiscardIgnored = false),
+                        ).onSuccess { op ->
+                            _localState.update { it.copy(worktree = it.worktree.copy(pendingArchiveWorkspaceId = null)) }
+                            startTrackingOperation(op.id)
+                        }.onFailure { e ->
+                            if (e is CancellationException) throw e
+                            emitErrorToast(e)
+                        }
+                    } finally {
+                        worktreeWriteInFlight = false
+                    }
+                }
+            }
+            ArWorkspaceIntent.ConfirmRestoreWorkspace -> {
+                val wsId = _localState.value.worktree.pendingRestoreWorkspaceId ?: return true
+                if (worktreeWriteInFlight) return true
+                worktreeWriteInFlight = true
+                viewModelScope.launch {
+                    try {
+                        repository.restoreWorkspace(wsId, RestoreWorkspaceInput(requestId = nextWorktreeRequestId()))
+                            .onSuccess { op ->
+                                _localState.update { it.copy(worktree = it.worktree.copy(pendingRestoreWorkspaceId = null)) }
+                                startTrackingOperation(op.id)
+                            }
+                            .onFailure { e ->
+                                if (e is CancellationException) throw e
+                                emitErrorToast(e)
+                            }
+                    } finally {
+                        worktreeWriteInFlight = false
+                    }
+                }
+            }
+            ArWorkspaceIntent.ConfirmCreateBranch -> {
+                val wt = _localState.value.worktree
+                val wsId = wt.branchDialogWorkspaceId ?: return true
+                val name = wt.branchDialogName.trim()
+                if (name.isEmpty()) return true
+                if (worktreeWriteInFlight) return true
+                val info = wt.workspaces.firstOrNull { it.workspace.id == wsId } ?: return true
+                val head = info.headOid
+                    ?: return true // 无 headOid 不发起调用
+                worktreeWriteInFlight = true
+                viewModelScope.launch {
+                    try {
+                        repository.createWorkspaceBranch(
+                            wsId,
+                            CreateWorkspaceBranchInput(
+                                name = name,
+                                expectedHead = head,
+                                expectedGeneration = info.workspace.generation,
+                            ),
+                        ).onSuccess {
+                            _localState.update {
+                                it.copy(worktree = it.worktree.copy(branchDialogWorkspaceId = null, branchDialogName = ""))
+                            }
+                            val gen = worktreeGeneration
+                            val workspacesJob = loadWorktreeWorkspaces(_localState.value.currentWorkspace.id, gen)
+                            // 等列表刷新写回后再刷新状态条（后者会自增代次，避免作废刚发起的列表刷新）
+                            workspacesJob.join()
+                            if (gen == worktreeGeneration) {
+                                _localState.value.currentSession?.id?.let(::loadConversationWorkspace)
+                            }
+                        }.onFailure { e ->
+                            if (e is CancellationException) throw e
+                            emitErrorToast(e)
+                        }
+                    } finally {
+                        worktreeWriteInFlight = false
+                    }
+                }
+            }
+            is ArWorkspaceIntent.CancelWorktreeOperation -> {
+                if (worktreeWriteInFlight) return true
+                worktreeWriteInFlight = true
+                viewModelScope.launch {
+                    try {
+                        repository.cancelWorkspaceOperation(intent.operationId)
+                            .onSuccess { loadWorktreeOperations(_localState.value.currentWorkspace.id, worktreeGeneration) }
+                            .onFailure { e ->
+                                if (e is CancellationException) throw e
+                                emitErrorToast(e)
+                            }
+                    } finally {
+                        worktreeWriteInFlight = false
+                    }
+                }
+            }
+            is ArWorkspaceIntent.ToggleOperationLog -> handleOperationLog(intent.operationId)
+            is ArWorkspaceIntent.RetryWorkspaceOperation -> handleRetryOperation(intent.operationId)
+            ArWorkspaceIntent.SaveEnvironment -> handleSaveEnvironment(snapshot)
+            is ArWorkspaceIntent.RunEnvironmentAction -> handleRunEnvironmentAction(intent.actionId)
+            ArWorkspaceIntent.SaveWorktreeSettings -> handleSaveWorktreeSettings()
+            is ArWorkspaceIntent.ToggleConversationPinned -> {
+                val item = snapshot.sessions.firstOrNull { it.id == intent.sessionId }
+                    ?: snapshot.allWorkSessions.firstOrNull { it.id == intent.sessionId }
+                    ?: return true
+                launchWithFailureToast { repository.setConversationPinned(intent.sessionId, !item.pinned) }
+            }
+            is ArWorkspaceIntent.ArchiveConversation -> {
+                viewModelScope.launch {
+                    repository.setConversationArchived(intent.sessionId, true, nextWorktreeRequestId())
+                        .onSuccess {
+                            if (intent.sessionId == _localState.value.currentSession?.id) {
+                                exitCurrentSessionToHome(intent.sessionId)
+                            }
+                        }
+                        .onFailure { e ->
+                            if (e is CancellationException) throw e
+                            emitErrorToast(e)
+                        }
+                }
+            }
+            is ArWorkspaceIntent.RestoreArchivedConversation -> {
+                viewModelScope.launch {
+                    repository.setConversationArchived(intent.sessionId, false, nextWorktreeRequestId())
+                        .onFailure { e ->
+                            if (e is CancellationException) throw e
+                            emitErrorToast(e)
+                        }
+                }
+            }
+            else -> return false
+        }
+        return true
+    }
+
+    /** 保存当前环境的默认安装脚本；版本冲突时保留草稿、刷新最新列表并标记冲突，不自动重试。 */
+    private fun handleSaveEnvironment(snapshot: ArWorkspaceUiState) {
+        if (worktreeWriteInFlight) return
+        val projectId = snapshot.currentWorkspace.id
+        val env = _localState.value.worktree.environments.firstOrNull() ?: return
+        val workspaceId = _localState.value.worktree.status?.workspaceId
+        val updated = env.copy(
+            setup = (env.setup ?: PlatformScript()).copy(default = _localState.value.worktree.environmentDraft),
+        )
+        val gen = worktreeGeneration
+        worktreeWriteInFlight = true
+        viewModelScope.launch {
+            try {
+                repository.saveProjectEnvironment(
+                    projectId,
+                    updated,
+                    expectedVersion = env.version,
+                    workspaceId = workspaceId,
+                ).onSuccess { saved ->
+                    updateWorktree(gen) {
+                        copy(
+                            environments = environments.map { if (it.id == saved.id) saved else it },
+                            environmentConflict = false,
+                            environmentDraftDirty = false,
+                        )
+                    }
+                }.onFailure { e ->
+                    if (e is CancellationException) throw e
+                    emitErrorToast(e)
+                    repository.listProjectEnvironments(projectId, workspaceId = workspaceId)
+                        .onSuccess { envs ->
+                            val current = envs.firstOrNull { it.id == env.id } ?: envs.firstOrNull()
+                            updateWorktree(gen) {
+                                copy(
+                                    environments = envs,
+                                    environmentsError = null,
+                                    environmentConflict = current?.version != env.version,
+                                    environmentDraftDirty = true,
+                                )
+                            }
+                        }.onFailure { readError ->
+                            if (readError is CancellationException) throw readError
+                            updateWorktree(gen) {
+                                copy(
+                                    environmentsError = readError.message ?: "环境列表读取失败",
+                                    environmentDraftDirty = true,
+                                )
+                            }
+                            emitErrorToast(readError)
+                        }
+                }
+            } finally {
+                worktreeWriteInFlight = false
+            }
+        }
+    }
+
+    /** 运行当前环境的自定义动作（不跑 setup 脚本）；动作到终态后由统一轮询刷新。 */
+    private fun handleRunEnvironmentAction(actionId: String) {
+        if (worktreeWriteInFlight) return
+        val env = _localState.value.worktree.environments.firstOrNull() ?: return
+        if (env.actions.none { it.id == actionId }) return
+        val wsId = _localState.value.worktree.status?.workspaceId ?: return
+        worktreeWriteInFlight = true
+        viewModelScope.launch {
+            try {
+                repository.runWorkspaceAction(
+                    wsId,
+                    WorkspaceActionInput(
+                        environmentId = env.id,
+                        actionId = actionId,
+                        environmentVersion = env.version,
+                        requestId = nextWorktreeRequestId(),
+                        conversationId = _localState.value.currentSession?.id,
+                    ),
+                ).onSuccess { op ->
+                    startTrackingOperation(op.id)
+                }.onFailure { e ->
+                    if (e is CancellationException) throw e
+                    emitErrorToast(e)
+                }
+            } finally {
+                worktreeWriteInFlight = false
+            }
+        }
+    }
+
+    /** 保存宿主工作树设置；最大托管数量本地校验不通过时绝不发起调用。 */
+    private fun handleSaveWorktreeSettings() {
+        if (worktreeWriteInFlight) return
+        val settings = _localState.value.worktree.settings ?: return
+        val max = _localState.value.worktree.settingsMaxDraft.trim().toIntOrNull()
+        if (max == null || max <= 0) return
+        val autoCleanup = _localState.value.worktree.settingsAutoCleanupDraft
+        val gen = worktreeGeneration
+        worktreeWriteInFlight = true
+        viewModelScope.launch {
+            try {
+                repository.updateWorktreeSettings(
+                    settings.copy(maxManagedWorktrees = max, automaticCleanup = autoCleanup),
+                ).onSuccess { saved ->
+                    updateWorktree(gen) {
+                        copy(
+                            settings = saved,
+                            settingsMaxDraft = saved.maxManagedWorktrees.toString(),
+                            settingsAutoCleanupDraft = saved.automaticCleanup,
+                            settingsError = null,
+                        )
+                    }
+                }.onFailure { e ->
+                    if (e is CancellationException) throw e
+                    emitErrorToast(e)
+                    repository.getWorktreeSettings()
+                        .onSuccess { fresh ->
+                            updateWorktree(gen) { copy(settings = fresh, settingsError = null) }
+                        }.onFailure { readError ->
+                            if (readError is CancellationException) throw readError
+                            updateWorktree(gen) { copy(settingsError = readError.message ?: "工作区设置读取失败") }
+                            emitErrorToast(readError)
+                        }
+                }
+            } finally {
+                worktreeWriteInFlight = false
+            }
+        }
+    }
+
+    // ───── 交接与灾难恢复：预览 / 执行副作用 ─────
+
+    private fun handleWorktreeHandoffRecoveryIntent(
+        intent: ArWorkspaceIntent,
+        snapshot: ArWorkspaceUiState,
+    ): Boolean {
+        when (intent) {
+            is ArWorkspaceIntent.UpdateHandoffTarget,
+            is ArWorkspaceIntent.UpdateHandoffBranchName,
+            ArWorkspaceIntent.DismissHandoffPreview,
+            is ArWorkspaceIntent.SelectRecoveryOperation,
+            is ArWorkspaceIntent.SelectRecoveryStrategy,
+            is ArWorkspaceIntent.SelectRecoverySnapshot,
+            ArWorkspaceIntent.DismissRecoveryPreview -> Unit // Reducer 纯状态转换已处理
+            ArWorkspaceIntent.PreviewHandoff -> {
+                val sessionId = snapshot.currentSession?.id ?: return true
+                val h = _localState.value.worktree.handoff
+                if (h.targetKind == WorkspaceKind.MANAGED_WORKTREE && h.taskBranchName.isBlank()) return true
+                val targetKind = h.targetKind
+                val branchName = h.taskBranchName.trim().takeIf { it.isNotEmpty() }
+                val gen = worktreeGeneration
+                viewModelScope.launch {
+                    repository.previewWorkspaceHandoff(
+                        sessionId,
+                        HandoffPreviewInput(targetKind = targetKind, taskBranchName = branchName),
+                    ).onSuccess { preview ->
+                        val current = _localState.value.worktree.handoff
+                        if (gen == worktreeGeneration &&
+                            current.targetKind == targetKind &&
+                            current.taskBranchName.trim().takeIf { it.isNotEmpty() } == branchName
+                        ) {
+                            updateWorktree(gen) {
+                                copy(handoff = handoff.copy(
+                                    preview = preview,
+                                    previewError = null,
+                                    expired = isExpired(preview.expiresAt),
+                                    pendingStopConfirm = false,
+                                ))
+                            }
+                        }
+                    }.onFailure { e ->
+                        if (e is CancellationException) throw e
+                        updateWorktree(gen) {
+                            copy(handoff = handoff.copy(previewError = e.message ?: "交接预览失败"))
+                        }
+                        emitErrorToast(e)
+                    }
+                }
+            }
+            ArWorkspaceIntent.ExecuteHandoff -> {
+                val h = _localState.value.worktree.handoff
+                val p = h.preview ?: return true
+                if (h.expired || isExpired(p.expiresAt)) {
+                    _localState.update {
+                        it.copy(worktree = it.worktree.copy(handoff = it.worktree.handoff.copy(expired = true)))
+                    }
+                    return true
+                }
+                if (p.affectedSessions.any { it.running } && !h.pendingStopConfirm) {
+                    _localState.update {
+                        it.copy(worktree = it.worktree.copy(handoff = it.worktree.handoff.copy(pendingStopConfirm = true)))
+                    }
+                    return true
+                }
+                executeHandoff(h, p, stopAffectedSessions = false)
+            }
+            ArWorkspaceIntent.ConfirmStopAffectedSessions -> {
+                val h = _localState.value.worktree.handoff
+                val p = h.preview ?: return true
+                if (h.expired || isExpired(p.expiresAt)) {
+                    _localState.update {
+                        it.copy(worktree = it.worktree.copy(handoff = it.worktree.handoff.copy(expired = true)))
+                    }
+                    return true
+                }
+                executeHandoff(h, p, stopAffectedSessions = true)
+            }
+            ArWorkspaceIntent.PreviewRecovery -> {
+                val r = _localState.value.worktree.recovery
+                val opId = r.operationId ?: return true
+                val strategy = r.strategy
+                val snapshotId = r.selectedSnapshotId
+                val gen = worktreeGeneration
+                viewModelScope.launch {
+                    repository.previewWorkspaceRecovery(opId, strategy, snapshotId, null)
+                        .onSuccess { preview ->
+                            val current = _localState.value.worktree.recovery
+                            if (gen == worktreeGeneration &&
+                                current.operationId == opId &&
+                                current.strategy == strategy
+                            ) {
+                                updateWorktree(gen) {
+                                    copy(recovery = recovery.copy(
+                                        preview = preview,
+                                        previewError = null,
+                                        expired = isExpired(preview.expiresAt),
+                                    ))
+                                }
+                            }
+                        }.onFailure { e ->
+                            if (e is CancellationException) throw e
+                            updateWorktree(gen) {
+                                copy(recovery = recovery.copy(previewError = e.message ?: "恢复预览失败"))
+                            }
+                            emitErrorToast(e)
+                        }
+                }
+            }
+            ArWorkspaceIntent.ExecuteRecovery -> {
+                val r = _localState.value.worktree.recovery
+                val opId = r.operationId ?: return true
+                val p = r.preview ?: return true
+                if (r.expired || isExpired(p.expiresAt)) {
+                    _localState.update {
+                        it.copy(worktree = it.worktree.copy(recovery = it.worktree.recovery.copy(expired = true)))
+                    }
+                    return true
+                }
+                if (r.strategy == RecoveryStrategy.RESTORE_TO_NEW_MANAGED && r.selectedSnapshotId == null) return true
+                if (worktreeWriteInFlight) return true
+                worktreeWriteInFlight = true
+                viewModelScope.launch {
+                    try {
+                        repository.recoverWorkspaceOperation(
+                            opId,
+                            WorkspaceRecoveryInput(
+                                strategy = r.strategy,
+                                snapshotId = r.selectedSnapshotId,
+                                keepWorkspaceId = null,
+                                expectedOperationVersion = p.operationVersion,
+                                previewToken = p.token,
+                                requestId = nextWorktreeRequestId(),
+                            ),
+                        ).onSuccess {
+                            _localState.update {
+                                it.copy(worktree = it.worktree.copy(
+                                    recovery = it.worktree.recovery.copy(preview = null, previewError = null, expired = false),
+                                ))
+                            }
+                            startTrackingOperation(opId)
+                        }.onFailure { e ->
+                            if (e is CancellationException) throw e
+                            emitErrorToast(e)
+                        }
+                    } finally {
+                        worktreeWriteInFlight = false
+                    }
+                }
+            }
+            else -> return false
+        }
+        return true
+    }
+
+    /** 交接写操作：在途判定与置位必须在 launch 之前同步完成，失败保留 pendingStopConfirm 供重试。 */
+    private fun executeHandoff(h: ArWorktreeHandoffState, p: HandoffPreview, stopAffectedSessions: Boolean) {
+        val sessionId = _localState.value.currentSession?.id ?: return
+        if (worktreeWriteInFlight) return
+        worktreeWriteInFlight = true
+        val taskBranch = h.taskBranchName.trim().takeIf { it.isNotEmpty() } ?: p.taskBranch
+        viewModelScope.launch {
+            try {
+                repository.handoffWorkspace(
+                    sessionId,
+                    HandoffInput(
+                        targetKind = h.targetKind,
+                        previewToken = p.token,
+                        requestId = nextWorktreeRequestId(),
+                        stopAffectedSessions = stopAffectedSessions,
+                        taskBranchName = taskBranch,
+                    ),
+                ).onSuccess { op ->
+                    _localState.update {
+                        it.copy(worktree = it.worktree.copy(
+                            handoff = it.worktree.handoff.copy(
+                                preview = null,
+                                previewError = null,
+                                expired = false,
+                                pendingStopConfirm = false,
+                            ),
+                        ))
+                    }
+                    startTrackingOperation(op.id)
+                }.onFailure { e ->
+                    if (e is CancellationException) throw e
+                    emitErrorToast(e)
+                }
+            } finally {
+                worktreeWriteInFlight = false
+            }
+        }
+    }
+
+    private fun isExpired(expiresAt: String): Boolean =
+        runCatching { Instant.parse(expiresAt).toEpochMilliseconds() <= currentTimeMillis() }.getOrDefault(true)
+
+    private fun cancelWorktreeWork() {
+        worktreeGeneration++
+        worktreePollJob?.cancel()
+        worktreePollJob = null
+        worktreeLogJob?.cancel()
+        worktreeLogJob = null
+        worktreeLogOffset = 0L
+        _localState.update {
+            it.copy(worktree = it.worktree.copy(
+                activeOperationId = null,
+                logOperationId = null,
+                logText = "",
+                logEof = false,
+                logError = null,
+            ))
+        }
+    }
+
+    /**
+     * 退出当前会话回首页：复用 DeleteSession 的会话关联态清理与 SelectSession 的切会话清态，
+     * 供删除当前会话 / 归档当前会话共用，避免只改 currentSession + activeRoute 留下陈旧面板与草稿。
+     */
+    private fun exitCurrentSessionToHome(sessionId: String) {
+        _localState.update {
+            it.copy(
+                currentSession = null,
+                subagentPanelAgentId = null,
+                sessionDrafts = it.sessionDrafts - sessionId,
+                clearedDrafts = it.clearedDrafts - sessionId,
+                pendingAttachments = emptyList(),
+                pendingImages = emptyList(),
+                pendingPastedTexts = emptyList(),
+                imageStrippedNotice = null,
+            )
+        }
+        cancelWorktreeWork()
+        navigateToScreen(ArHomeKey)
+    }
+
+    /** 代次匹配的 worktree 状态写入；在挂起点前后双重校验，旧回调永不污染新会话/新项目。 */
+    private fun updateWorktree(gen: Int, update: ArWorktreeUiState.() -> ArWorktreeUiState) {
+        if (gen != worktreeGeneration) return
+        _localState.update { local ->
+            if (gen != worktreeGeneration) local
+            else local.copy(worktree = local.worktree.update())
+        }
+    }
+
+    private suspend fun reportWorktreeError(
+        gen: Int,
+        error: Throwable,
+        update: ArWorktreeUiState.() -> ArWorktreeUiState,
+    ) {
+        if (error is CancellationException) throw error
+        if (gen == worktreeGeneration) {
+            updateWorktree(gen, update)
+            emitErrorToast(error)
+        }
+    }
+
+    /** 抽屉打开 / 手动刷新：五路独立冷读，任一路失败只影响自己那一路。 */
+    private fun loadWorktreeData(projectId: String) {
+        worktreeGeneration++
+        val gen = worktreeGeneration
+        loadWorktreeRepository(projectId, gen)
+        loadWorktreeWorkspaces(projectId, gen)
+        loadWorktreeOperations(projectId, gen)
+        loadWorktreeSettings(gen)
+        loadWorktreeEnvironments(projectId, gen)
+    }
+
+    private fun loadWorktreeRepository(projectId: String, gen: Int): Job = viewModelScope.launch {
+        repository.getRepositoryInfo(projectId)
+            .onSuccess { info -> updateWorktree(gen) { copy(repository = info, repositoryError = null) } }
+            .onFailure { e -> reportWorktreeError(gen, e) { copy(repositoryError = e.message ?: "仓库信息读取失败") } }
+    }
+
+    private fun loadWorktreeWorkspaces(projectId: String, gen: Int): Job = viewModelScope.launch {
+        repository.listWorkspaces(projectId)
+            .onSuccess { list -> updateWorktree(gen) { copy(workspaces = list, workspacesError = null) } }
+            .onFailure { e -> reportWorktreeError(gen, e) { copy(workspacesError = e.message ?: "工作区列表读取失败") } }
+    }
+
+    private fun loadWorktreeOperations(projectId: String, gen: Int, autoTrack: Boolean = true): Job = viewModelScope.launch {
+        repository.listWorkspaceOperations(projectId)
+            .onSuccess { ops ->
+                updateWorktree(gen) { copy(operations = ops, operationsError = null) }
+                if (autoTrack && gen == worktreeGeneration && _localState.value.worktree.activeOperationId == null) {
+                    ops.filter { !it.state.isTerminal() }
+                        .maxByOrNull { it.updatedAt }
+                        ?.let { startTrackingOperation(it.id) }
+                }
+            }
+            .onFailure { e -> reportWorktreeError(gen, e) { copy(operationsError = e.message ?: "操作列表读取失败") } }
+    }
+
+    private fun loadWorktreeSettings(gen: Int): Job = viewModelScope.launch {
+        repository.getWorktreeSettings()
+            .onSuccess { s -> updateWorktree(gen) {
+                copy(
+                    settings = s,
+                    settingsMaxDraft = s.maxManagedWorktrees.toString(),
+                    settingsAutoCleanupDraft = s.automaticCleanup,
+                    settingsError = null,
+                )
+            } }
+            .onFailure { e -> reportWorktreeError(gen, e) { copy(settingsError = e.message ?: "工作区设置读取失败") } }
+    }
+
+    private fun loadWorktreeEnvironments(projectId: String, gen: Int): Job {
+        val workspaceId = _localState.value.worktree.status?.workspaceId
+        return viewModelScope.launch {
+            repository.listProjectEnvironments(projectId, workspaceId = workspaceId)
+                .onSuccess { envs -> updateWorktree(gen) {
+                    copy(
+                        environments = envs,
+                        environmentsError = null,
+                        environmentDraft = if (!environmentDraftDirty) envs.firstOrNull()?.setup?.default.orEmpty() else environmentDraft,
+                    )
+                } }
+                .onFailure { e -> reportWorktreeError(gen, e) { copy(environmentsError = e.message ?: "环境列表读取失败") } }
+        }
+    }
+
+    private fun loadConversationWorkspace(sessionId: String) {
+        worktreeGeneration++
+        val gen = worktreeGeneration
+        _localState.update { it.copy(worktree = it.worktree.copy(status = null, statusError = null)) }
+        viewModelScope.launch {
+            repository.getConversationWorkspace(sessionId)
+                .onSuccess { info ->
+                    val active = info.active
+                    val view = arWorktreeStateView(active.workspace.state)
+                    updateWorktree(gen) {
+                        copy(
+                            status = ArWorktreeStatusView(
+                                workspaceId = active.workspace.id,
+                                branch = active.branch?.takeIf { it.isNotBlank() } ?: "-",
+                                checkoutRoot = active.workspace.checkoutRoot.ifBlank { "-" },
+                                kind = view.kind,
+                                tag = view.tag,
+                            ),
+                            statusError = null,
+                        )
+                    }
+                    val local = _localState.value
+                    if (gen == worktreeGeneration && sessionId == local.currentSession?.id && local.worktree.drawerOpen) {
+                        loadWorktreeEnvironments(local.currentWorkspace.id, gen)
+                    }
+                }
+                .onFailure { e ->
+                    if (e is CancellationException) throw e
+                    if (gen == worktreeGeneration && sessionId == _localState.value.currentSession?.id) {
+                        reportWorktreeError(gen, e) { copy(status = null, statusError = e.message ?: "工作区状态读取失败") }
+                    }
+                }
+        }
+    }
+
+    /** 跟踪操作到终态：首轮立即查一次，1 秒一轮；终态刷新后停止轮询。 */
+    private fun startTrackingOperation(opId: String) {
+        _localState.update { it.copy(worktree = it.worktree.copy(activeOperationId = opId)) }
+        worktreePollJob?.cancel()
+        val gen = worktreeGeneration
+        worktreePollJob = viewModelScope.launch {
+            while (isActive) {
+                val result = repository.getWorkspaceOperation(opId)
+                if (gen != worktreeGeneration) break
+                val op = result.getOrNull()
+                if (result.isFailure) {
+                    emitErrorToast(result.exceptionOrNull()!!)
+                    break
+                }
+                if (op == null) break
+                if (op.state.isTerminal()) {
+                    updateWorktree(gen) { copy(activeOperationId = null) }
+                    when (op.state) {
+                        WorkspaceOperationState.FAILED -> {
+                            val message = op.error?.message
+                            if (!message.isNullOrBlank()) emitErrorToast(IllegalStateException(message))
+                        }
+                        WorkspaceOperationState.RECOVERY_REQUIRED ->
+                            emitErrorToast(IllegalStateException(op.error?.message ?: "工作区操作需要恢复"))
+                        else -> Unit
+                    }
+                    refreshWorktreeAfterTerminal(gen)
+                    break
+                }
+                delay(1_000)
+            }
+        }
+    }
+
+    private fun refreshWorktreeAfterTerminal(gen: Int) {
+        val projectId = _localState.value.currentWorkspace.id
+        viewModelScope.launch {
+            // 等四路刷新全部写回再刷新状态条（后者会自增代次，避免作废本轮刷新）
+            listOf(
+                loadWorktreeWorkspaces(projectId, gen),
+                loadWorktreeOperations(projectId, gen, autoTrack = false),
+                loadWorktreeEnvironments(projectId, gen),
+            ).joinAll()
+            if (gen == worktreeGeneration) {
+                _localState.value.currentSession?.id?.let(::loadConversationWorkspace)
+            }
+        }
+    }
+
+    private fun handleOperationLog(opId: String) {
+        worktreeLogJob?.cancel()
+        if (_localState.value.worktree.logOperationId == opId) {
+            worktreeLogOffset = 0L
+            _localState.update {
+                it.copy(worktree = it.worktree.copy(logOperationId = null, logText = "", logEof = false, logError = null))
+            }
+            return
+        }
+        worktreeLogOffset = 0L
+        _localState.update {
+            it.copy(worktree = it.worktree.copy(logOperationId = opId, logText = "", logEof = false, logError = null))
+        }
+        val gen = worktreeGeneration
+        worktreeLogJob = viewModelScope.launch {
+            while (isActive) {
+                val result = repository.getWorkspaceOperationLog(opId, afterOffset = worktreeLogOffset)
+                if (gen != worktreeGeneration || _localState.value.worktree.logOperationId != opId) break
+                result.onSuccess { chunk ->
+                    worktreeLogOffset = chunk.nextOffset
+                    _localState.update { s ->
+                        if (gen != worktreeGeneration || s.worktree.logOperationId != opId) s
+                        else s.copy(worktree = s.worktree.copy(
+                            logText = s.worktree.logText + chunk.bytesUtf8,
+                            logEof = chunk.eof,
+                        ))
+                    }
+                    if (chunk.eof) break
+                }.onFailure { e ->
+                    if (e is CancellationException) throw e
+                    if (gen == worktreeGeneration) {
+                        updateWorktree(gen) { copy(logError = e.message ?: "日志读取失败") }
+                        emitErrorToast(e)
+                    }
+                    break
+                }
+                delay(1_000)
+            }
+        }
+    }
+
+    private fun handleRetryOperation(opId: String) {
+        if (worktreeWriteInFlight) return
+        val wt = _localState.value.worktree
+        val op = wt.operations.firstOrNull { it.id == opId } ?: return
+        if (op.state != WorkspaceOperationState.FAILED) return
+        when (op.kind) {
+            WorkspaceOperationKind.CREATE -> {
+                val sessionId = op.sessionId ?: return
+                worktreeWriteInFlight = true
+                viewModelScope.launch {
+                    try {
+                        repository.retryWorkspacePreparation(sessionId, op.id, nextWorktreeRequestId())
+                            .onSuccess { newOp -> startTrackingOperation(newOp.id) }
+                            .onFailure { e ->
+                                if (e is CancellationException) throw e
+                                emitErrorToast(e)
+                            }
+                    } finally {
+                        worktreeWriteInFlight = false
+                    }
+                }
+            }
+            WorkspaceOperationKind.SETUP -> {
+                val hash = wt.workspaces.firstOrNull { it.workspace.id == op.workspaceId }
+                    ?.workspace?.pendingSelection?.environmentHash?.takeIf { it.isNotEmpty() } ?: return
+                worktreeWriteInFlight = true
+                viewModelScope.launch {
+                    try {
+                        repository.retryWorkspaceSetup(op.workspaceId, op.id, hash, nextWorktreeRequestId())
+                            .onSuccess { newOp -> startTrackingOperation(newOp.id) }
+                            .onFailure { e ->
+                                if (e is CancellationException) throw e
+                                emitErrorToast(e)
+                            }
+                    } finally {
+                        worktreeWriteInFlight = false
+                    }
+                }
+            }
+            else -> Unit // ARCHIVE / HANDOFF / RESTORE / ACTION 按条件不重试
         }
     }
 

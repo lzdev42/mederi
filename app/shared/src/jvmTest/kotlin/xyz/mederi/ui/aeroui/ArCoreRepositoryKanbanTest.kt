@@ -243,16 +243,14 @@ class ArCoreRepositoryKanbanTest {
     }
 }
 
-/** 设备级偏好测试替身（主题 / 语言 / 减弱动效 / 上次项目）。 */
+/** 设备级偏好测试替身（主题 / 语言 / 上次项目）。 */
 private class FakePreferences : ArAppPreferencesSource {
     override val theme: StateFlow<ArThemeMode> = MutableStateFlow(ArThemeMode.DARK).asStateFlow()
     override val language: StateFlow<String> = MutableStateFlow("").asStateFlow()
-    override val reducedMotion: StateFlow<Boolean> = MutableStateFlow(false).asStateFlow()
     private val _lastProjectId = MutableStateFlow<String?>(null)
     override val lastProjectId: StateFlow<String?> = _lastProjectId.asStateFlow()
     override suspend fun setTheme(theme: ArThemeMode) {}
     override suspend fun setLanguage(language: String) {}
-    override suspend fun setReducedMotion(enabled: Boolean) {}
     override suspend fun setLastProjectId(projectId: String?) {
         _lastProjectId.value = projectId
     }

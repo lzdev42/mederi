@@ -1,0 +1,482 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ArUI 对话流折叠 · 设计演示</title>
+<style>
+  :root{
+    --bg:#101112;
+    --panel:#151718;
+    --surface:#1a1d1f;
+    --surface-2:#202427;
+    --input:#141617;
+    --hover:rgba(255,255,255,.05);
+    --line:rgba(255,255,255,.07);
+    --line-strong:rgba(255,255,255,.13);
+    --text:#E7E9E6;
+    --text-2:#9AA09C;
+    --text-3:#666C68;
+    --accent:#7EA698;
+    --accent-bright:#A6C6B9;
+    --accent-soft:rgba(126,166,152,.13);
+    --accent-line:rgba(126,166,152,.36);
+    --radius-control:8px;
+    --radius-card:12px;
+  }
+  *{box-sizing:border-box;margin:0;padding:0;}
+  html,body{height:100%;}
+  body{
+    background:#0c0d0e;color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",Roboto,sans-serif;
+    display:flex;align-items:center;justify-content:center;padding:20px;min-height:100vh;
+    -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;
+  }
+  button{font:inherit;color:inherit;background:none;border:none;cursor:pointer;}
+  svg{display:block;}
+
+  .stage{display:flex;flex-direction:column;gap:12px;align-items:center;}
+  .demobar{display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--text-3);}
+  .dbtn{
+    height:30px;padding:0 14px;border-radius:999px;border:1px solid var(--line);
+    color:var(--text-2);font-size:12px;transition:all .14s ease;
+  }
+  .dbtn:hover{color:var(--text);border-color:var(--line-strong);}
+  .dbtn.on{background:var(--accent-soft);border-color:var(--accent-line);color:var(--accent-bright);}
+  .demobar .sep{width:1px;height:16px;background:var(--line);margin:0 4px;}
+  .demobar .hint{font-size:11px;color:var(--text-3);opacity:.8;margin-left:6px;}
+
+  .app{
+    position:relative;width:min(860px, calc(100vw - 32px));height:min(860px, calc(100vh - 110px));min-height:560px;border-radius:14px;overflow:hidden;
+    background:var(--bg);border:1px solid var(--line);
+    display:flex;flex-direction:column;flex-shrink:0;
+    box-shadow:0 24px 60px rgba(0,0,0,.45);
+  }
+  .chat-scroll{flex:1;min-height:0;overflow-y:auto;padding:24px clamp(16px,5vw,40px) 16px;}
+  .chat-scroll::-webkit-scrollbar{width:6px;}
+  .chat-scroll::-webkit-scrollbar-thumb{background:rgba(255,255,255,.08);border-radius:3px;}
+  .chat-col{max-width:700px;margin:0 auto;display:flex;flex-direction:column;gap:12px;}
+
+  /* ── 消息 ── */
+  .user-msg{
+    align-self:flex-end;max-width:560px;background:rgba(255,255,255,.055);
+    border:1px solid rgba(255,255,255,.05);border-radius:12px;padding:9px 13px;
+    font-size:13px;line-height:1.65;color:var(--text);
+  }
+  .ai-msg{font-size:13px;line-height:1.75;color:#DCE0DC;padding:0 2px;}
+  .ai-msg p+p{margin-top:8px;}
+
+  /* ── 折叠行通用 ── */
+  .fold-body{display:none;}
+  .fold.open > .fold-body{display:block;}
+  .chev{color:var(--text-3);flex:none;transition:transform .16s ease;}
+  .fold.open > .fold-head .chev{transform:rotate(180deg);}
+
+  /* ── 工作过程折叠块 ── */
+  .wb-head{
+    width:100%;display:flex;align-items:center;gap:6px;
+    padding:4px 2px;border-radius:6px;text-align:left;
+    transition:background .14s ease;
+  }
+  .wb-head:hover{background:var(--hover);}
+  .wb-title{
+    font-size:12px;font-weight:500;color:var(--text-2);letter-spacing:.2px;
+    display:inline-flex;align-items:center;gap:6px;
+  }
+  .wb-head:hover .wb-title{color:var(--text);}
+  .wb-body{padding:2px 0 2px 0;display:flex;flex-direction:column;gap:2px;}
+
+  .run-ind{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--accent);
+    animation:breath 1.5s ease-in-out infinite;}
+  @keyframes breath{0%,100%{opacity:.35;transform:scale(.9);}50%{opacity:1;transform:scale(1);}}
+
+  /* 块内：推理行 */
+  .reas-head{
+    width:100%;display:flex;align-items:center;gap:6px;
+    padding:4px 2px;border-radius:6px;text-align:left;transition:background .14s ease;
+  }
+  .reas-head:hover{background:var(--hover);}
+  .reas-ic{color:var(--text-3);flex:none;}
+  .reas-title{font-size:12px;color:var(--text-2);flex:none;}
+  .reas-preview{
+    flex:1;min-width:0;font-size:11px;color:var(--text-3);
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  }
+  .reas-body{padding:4px 2px 6px 22px;font-size:12px;line-height:1.75;color:var(--text-2);}
+
+  /* 块内：工具组 */
+  .tg-head{
+    width:100%;display:flex;align-items:center;gap:6px;
+    padding:4px 2px;border-radius:6px;text-align:left;transition:background .14s ease;
+  }
+  .tg-head:hover{background:var(--hover);}
+  .tg-title{font-size:12px;color:var(--text-2);}
+  .tg-body{padding:0 0 2px 14px;display:flex;flex-direction:column;gap:1px;}
+
+  .tool-head{
+    width:100%;display:flex;align-items:center;gap:6px;
+    padding:4px 2px;border-radius:6px;text-align:left;transition:background .14s ease;
+  }
+  .tool-head:hover{background:var(--hover);}
+  .tool-title{font-size:12px;color:var(--text-2);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .tool-state{font-size:11px;color:var(--text-3);flex:none;}
+  .tool-state.working{color:var(--accent-bright);}
+  .tool-body{padding:4px 2px 6px 14px;font-size:11px;line-height:1.7;color:var(--text-2);
+    font-family:ui-monospace,SFMono-Regular,Menlo,monospace;}
+
+  /* ── 已回答的选择卡（新） ── */
+  .qa{
+    border-radius:12px;border:1px solid var(--line);background:var(--surface);
+    overflow:hidden;
+  }
+  .qa-head{
+    width:100%;display:flex;align-items:center;gap:8px;
+    min-height:40px;padding:0 12px;text-align:left;
+    transition:background .14s ease;
+  }
+  .qa-head:hover{background:var(--hover);}
+  .qa-ic{color:var(--text-2);flex:none;}
+  .qa-tag{font-size:12px;font-weight:500;color:var(--text);flex:none;}
+  .qa-sum{
+    flex:1;min-width:0;font-size:11.5px;color:var(--text-3);
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  }
+  .qa-body{padding:2px 12px 12px;display:flex;flex-direction:column;gap:12px;}
+  .qa-q{display:flex;flex-direction:column;gap:8px;}
+  .qa-prompt{font-size:12.5px;line-height:1.6;color:var(--text);}
+  .qa-opts{display:flex;flex-direction:column;gap:6px;}
+  .qa-opt{
+    display:flex;align-items:center;gap:9px;min-height:34px;padding:7px 11px;
+    border-radius:8px;border:1px solid transparent;
+    font-size:12.5px;line-height:1.5;color:var(--text-3);
+  }
+  .qa-opt .radio{
+    width:14px;height:14px;border-radius:50%;border:1.5px solid #4C5451;flex:none;
+    display:grid;place-items:center;
+  }
+  .qa-opt.on{
+    border-color:var(--accent-line);background:var(--accent-soft);color:var(--text);
+  }
+  .qa-opt.on .radio{border-color:var(--accent);}
+  .qa-opt.on .radio i{display:block;width:6px;height:6px;border-radius:50%;background:var(--accent);}
+  .qa-opt .radio i{display:none;}
+  .qa-text{
+    border-radius:8px;border:1px solid var(--line);background:var(--input);
+    padding:8px 11px;font-size:12.5px;line-height:1.55;color:var(--text);
+  }
+
+  /* ── 截图 ── */
+  .shots{display:flex;gap:10px;}
+  .shot{
+    flex:1;height:96px;border-radius:10px;border:1px solid var(--line);
+    background:linear-gradient(135deg,#1d2224,#171a1b 55%,#1e2422);
+    display:flex;align-items:center;justify-content:center;
+    font-size:11px;color:var(--text-3);letter-spacing:.4px;
+  }
+
+  /* ── 本轮 diff 卡 ── */
+  .diff-card{
+    border-radius:10px;border:1px solid var(--line);background:var(--surface);
+    min-height:38px;display:flex;align-items:center;gap:10px;padding:0 12px;
+    font-size:12px;color:var(--text-2);
+  }
+  .diff-card .lead{width:20px;height:20px;border-radius:6px;background:rgba(255,255,255,.05);
+    display:grid;place-items:center;color:var(--text-2);flex:none;}
+  .diff-card .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .diff-card .stat{font-size:11px;color:var(--text-3);flex:none;font-variant-numeric:tabular-nums;}
+  .diff-card .stat b{color:var(--accent);font-weight:500;}
+  .diff-card .stat i{color:#C98B7A;font-style:normal;}
+
+  /* ── 等待 AI 回复中 ── */
+  .wait-line{
+    padding:2px 2px;
+    font-size:12px;
+    background:linear-gradient(90deg,var(--text-3) 0%,var(--text) 50%,var(--text-3) 100%);
+    background-size:200% 100%;
+    -webkit-background-clip:text;background-clip:text;color:transparent;
+    animation:shimmer 1.6s linear infinite;
+  }
+  @keyframes shimmer{0%{background-position:200% 0;}100%{background-position:-200% 0;}}
+
+  /* 状态切换：进行中 / 已结束 */
+  .t-done{display:none;}
+  .app:not(.running) .t-run{display:none;}
+  .app:not(.running) .t-done{display:inline;}
+  .app:not(.running) .wait-line{display:none;}
+
+  /* ── 底栏输入区 ── */
+  .composer-wrap{flex-shrink:0;padding:0 clamp(16px,5vw,40px) 16px;}
+  .composer{
+    max-width:700px;margin:0 auto;border-radius:14px;background:var(--surface);
+    border:1px solid var(--line);padding:12px 14px 9px;
+  }
+  .composer .ph{font-size:13px;color:var(--text-3);height:22px;line-height:22px;}
+  .composer-foot{display:flex;align-items:center;gap:6px;margin-top:6px;}
+  .chip{
+    height:26px;padding:0 10px;border-radius:999px;display:inline-flex;align-items:center;gap:5px;
+    font-size:11px;color:var(--text-2);background:rgba(255,255,255,.04);
+  }
+  .chip .dot{width:5px;height:5px;border-radius:50%;background:currentColor;opacity:.7;}
+  .send{
+    margin-left:auto;width:28px;height:28px;border-radius:999px;background:var(--accent);
+    color:#101413;display:grid;place-items:center;opacity:.32;
+  }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="demobar">
+    <button class="dbtn on" id="btnRunning">进行中</button>
+    <button class="dbtn" id="btnDone">已结束</button>
+    <span class="sep"></span>
+    <button class="dbtn" id="btnAll">全部展开</button>
+    <button class="dbtn" id="btnNone">全部收起</button>
+    <span class="hint">点任意折叠行可展开 / 收起</span>
+  </div>
+
+  <div class="app running" id="app">
+    <div class="chat-scroll">
+      <div class="chat-col">
+
+        <div class="user-msg">帮我检查一下 src/ 里的代码有没有 bug</div>
+        <div class="ai-msg">我先看一下相关代码</div>
+
+        <!-- 工作块 1（默认展开演示内部结构） -->
+        <div class="fold open wb">
+          <button class="fold-head wb-head">
+            <span class="wb-title">工作过程</span>
+            <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <div class="fold-body wb-body">
+            <div class="fold reas">
+              <button class="fold-head reas-head">
+                <span class="reas-ic"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 18V5"/><path d="M15 13a4.17 4.17 0 0 1-3-4 4.17 4.17 0 0 1-3 4"/><path d="M17.598 6.5A3 3 0 1 0 12 5a3 3 0 1 0-5.598 1.5"/><path d="M17.997 5.125a4 4 0 0 1 2.526 5.77"/><path d="M18 18a4 4 0 0 0 2-7.464"/><path d="M19.967 17.483A4 4 0 1 1 12 18a4 4 0 1 1-7.967-.517"/><path d="M6 18a4 4 0 0 1-2-7.464"/><path d="M6.003 5.125a4 4 0 0 0-2.526 5.77"/></svg></span>
+                <span class="reas-title">已深度思考</span>
+                <span class="reas-preview">先定位入口文件和调用链，确认最近的改动……</span>
+                <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+              </button>
+              <div class="fold-body reas-body">先定位入口文件和调用链，确认最近的改动，再决定从哪里开始读。重点看新写的解析函数有没有空值保护。</div>
+            </div>
+            <div class="fold open tg">
+              <button class="fold-head tg-head">
+                <span class="tg-title">3 次工具调用</span>
+                <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+              </button>
+              <div class="fold-body tg-body">
+                <div class="fold tool">
+                  <button class="fold-head tool-head">
+                    <span class="tool-title">读取了相关源码</span>
+                    <span class="tool-state">完成</span>
+                    <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+                  </button>
+                  <div class="fold-body tool-body">path = "src/parser.kt"<br>… 84 行已读</div>
+                </div>
+                <div class="fold tool">
+                  <button class="fold-head tool-head">
+                    <span class="tool-title">搜索了可疑调用</span>
+                    <span class="tool-state">完成</span>
+                    <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+                  </button>
+                  <div class="fold-body tool-body">pattern = "parseInput("<br>3 处命中</div>
+                </div>
+                <div class="fold tool">
+                  <button class="fold-head tool-head">
+                    <span class="tool-title">读取了相关源码</span>
+                    <span class="tool-state">完成</span>
+                    <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+                  </button>
+                  <div class="fold-body tool-body">path = "src/caller.kt"<br>… 32 行已读</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="ai-msg">找到了 bug 点，我先做个测试</div>
+
+        <!-- 工作块 2 -->
+        <div class="fold wb">
+          <button class="fold-head wb-head">
+            <span class="wb-title">工作过程</span>
+            <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <div class="fold-body wb-body">
+            <div class="fold tg">
+              <button class="fold-head tg-head">
+                <span class="tg-title">2 次工具调用</span>
+                <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+              </button>
+              <div class="fold-body tg-body">
+                <div class="fold tool">
+                  <button class="fold-head tool-head">
+                    <span class="tool-title">运行了测试命令</span>
+                    <span class="tool-state">完成</span>
+                    <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+                  </button>
+                  <div class="fold-body tool-body">./gradlew test</div>
+                </div>
+                <div class="fold tool">
+                  <button class="fold-head tool-head">
+                    <span class="tool-title">读取了相关源码</span>
+                    <span class="tool-state">完成</span>
+                    <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+                  </button>
+                  <div class="fold-body tool-body">path = "src/parser.kt"</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="ai-msg">已经测试结束，以下几种方案供你选择：</div>
+
+        <!-- 已回答的选择卡（新设计，默认展开演示） -->
+        <div class="fold open qa">
+          <button class="fold-head qa-head">
+            <span class="qa-ic"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><path d="m9 11 3 3L22 4"/></svg></span>
+            <span class="qa-tag">已回答</span>
+            <span class="qa-sum">会话概览 · 尽量别再开新面板</span>
+            <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <div class="fold-body qa-body">
+            <div class="qa-q">
+              <div class="qa-prompt">用哪种方式修？</div>
+              <div class="qa-opts">
+                <div class="qa-opt on"><span class="radio"><i></i></span><span>方案 B：先修空指针再补测试</span></div>
+                <div class="qa-opt"><span class="radio"><i></i></span><span>方案 A：给空值加兜底默认值</span></div>
+                <div class="qa-opt"><span class="radio"><i></i></span><span>方案 C：全都修</span></div>
+              </div>
+            </div>
+            <div class="qa-q">
+              <div class="qa-prompt">还有别的要求吗？</div>
+              <div class="qa-text">尽量别再开新面板</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 工作块 3 -->
+        <div class="fold wb">
+          <button class="fold-head wb-head">
+            <span class="wb-title">工作过程</span>
+            <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <div class="fold-body wb-body">
+            <div class="fold tg">
+              <button class="fold-head tg-head">
+                <span class="tg-title">2 次工具调用</span>
+                <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+              </button>
+              <div class="fold-body tg-body">
+                <div class="fold tool">
+                  <button class="fold-head tool-head">
+                    <span class="tool-title">修改了文件</span>
+                    <span class="tool-state">完成</span>
+                    <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+                  </button>
+                  <div class="fold-body tool-body">src/parser.kt</div>
+                </div>
+                <div class="fold tool">
+                  <button class="fold-head tool-head">
+                    <span class="tool-title">运行了测试命令</span>
+                    <span class="tool-state">完成</span>
+                    <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+                  </button>
+                  <div class="fold-body tool-body">./gradlew test</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="ai-msg">已经完成测试，下面是截图：</div>
+
+        <div class="shots">
+          <div class="shot">截图 1</div>
+          <div class="shot">截图 2</div>
+          <div class="shot">截图 3</div>
+        </div>
+
+        <div class="ai-msg">全部修完，改动集中在 2 个文件：</div>
+
+        <div class="diff-card">
+          <span class="lead"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m18 16 4-4-4-4"/><path d="m6 8-4 4 4 4"/><path d="m14.5 4-5 16"/></svg></span>
+          <span class="t">本轮改动 · 2 个文件</span>
+          <span class="stat"><b>+18</b> <i>−4</i></span>
+          <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+        </div>
+
+        <!-- 尾块：进行中叫「工作中」，结束后变「工作过程」 -->
+        <div class="fold wb">
+          <button class="fold-head wb-head">
+            <span class="wb-title t-done">工作过程</span>
+            <span class="wb-title t-run"><span class="run-ind"></span>工作中</span>
+            <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <div class="fold-body wb-body">
+            <div class="fold tg">
+              <button class="fold-head tg-head">
+                <span class="tg-title">1 次工具调用</span>
+                <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+              </button>
+              <div class="fold-body tg-body">
+                <div class="fold tool">
+                  <button class="fold-head tool-head">
+                    <span class="tool-title">读取了相关源码</span>
+                    <span class="tool-state working">运行中</span>
+                    <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+                  </button>
+                  <div class="fold-body tool-body">path = "src/caller.kt"</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="wait-line">等待 AI 回复中...</div>
+
+      </div>
+    </div>
+
+    <div class="composer-wrap">
+      <div class="composer">
+        <div class="ph">继续输入，或按住 Ctrl 提问……</div>
+        <div class="composer-foot">
+          <span class="chip"><span class="dot"></span>当前模型</span>
+          <span class="chip"><span class="dot"></span>工作区</span>
+          <span class="send"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg></span>
+        </div>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<script>
+  const app = document.getElementById('app');
+  const btnRunning = document.getElementById('btnRunning');
+  const btnDone = document.getElementById('btnDone');
+
+  // 进行中 / 已结束：只演示尾块标题与底部等待提示的切换
+  btnRunning.addEventListener('click', () => {
+    app.classList.add('running');
+    btnRunning.classList.add('on'); btnDone.classList.remove('on');
+  });
+  btnDone.addEventListener('click', () => {
+    app.classList.remove('running');
+    btnDone.classList.add('on'); btnRunning.classList.remove('on');
+  });
+
+  // 折叠行开合（可点击区域：折叠头）
+  document.querySelectorAll('.fold-head').forEach(head => {
+    head.addEventListener('click', () => head.parentElement.classList.toggle('open'));
+  });
+
+  document.getElementById('btnAll').addEventListener('click', () => {
+    document.querySelectorAll('.fold').forEach(f => f.classList.add('open'));
+  });
+  document.getElementById('btnNone').addEventListener('click', () => {
+    document.querySelectorAll('.fold').forEach(f => f.classList.remove('open'));
+  });
+</script>
+</body>
+</html>

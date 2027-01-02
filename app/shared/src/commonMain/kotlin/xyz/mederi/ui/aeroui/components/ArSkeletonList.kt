@@ -35,37 +35,32 @@ import xyz.mederi.ui.aeroui.theme.LocalArColors
 /**
  * 会话加载骨架：数据到达前以与真实气泡同排版的占位条盖住空窗（左右交替圆角条 + 头像方块），
  * 扫光参数与 [ArWorkingIndicator] 同源（1400ms 线性、三档 bgSubtle→borderStrong→bgSubtle，带宽按容器宽）；
- * [reducedMotion] 时退化为静态占位条。占位条高/宽按气泡排版取近似行高，
+ * 占位条高/宽按气泡排版取近似行高，
  * 数据到达后由调用方先滚到底再撤骨架，避免高度跳变。
  */
 @Composable
 fun ArSkeletonList(
-    reducedMotion: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalArColors.current
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        val brush: Brush = if (reducedMotion) {
-            Brush.linearGradient(listOf(colors.bgSubtle, colors.bgSubtle))
-        } else {
-            val transition = rememberInfiniteTransition(label = "ar-skeleton-sweep")
-            val sweep by transition.animateFloat(
-                initialValue = -1f,
-                targetValue = 2f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 1400, easing = LinearEasing),
-                    repeatMode = RepeatMode.Restart,
-                ),
-                label = "ar-skeleton-sweep-value",
-            )
-            val w = constraints.maxWidth.toFloat().coerceAtLeast(1f)
-            val bandCenter = sweep * w
-            Brush.linearGradient(
-                colors = listOf(colors.bgSubtle, colors.borderStrong, colors.bgSubtle),
-                start = Offset(bandCenter - w, 0f),
-                end = Offset(bandCenter + w, 0f),
-            )
-        }
+        val transition = rememberInfiniteTransition(label = "ar-skeleton-sweep")
+        val sweep by transition.animateFloat(
+            initialValue = -1f,
+            targetValue = 2f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1400, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "ar-skeleton-sweep-value",
+        )
+        val w = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val bandCenter = sweep * w
+        val brush: Brush = Brush.linearGradient(
+            colors = listOf(colors.bgSubtle, colors.borderStrong, colors.bgSubtle),
+            start = Offset(bandCenter - w, 0f),
+            end = Offset(bandCenter + w, 0f),
+        )
         val barShape = RoundedCornerShape(12.dp)
 
         Column(

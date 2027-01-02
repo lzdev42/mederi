@@ -1270,6 +1270,11 @@ class MederiOpenAILLMClient(
         var pendingTextIndex: Int? = null
         var pendingReasoningText: StringBuilder? = null
         var pendingReasoningIndex: Int? = null
+        // 同一 chunk 同时带 content 与 reasoning_content 时（deepseek 等 OpenAI 兼容端点
+        // 偶发在推理/正文切换点挤块），块内先后不能写死 content 优先——否则正文尾巴前的
+        // 推理增量被 flush 到正文之后，落库成 推理|正文|推理|正文 的交错。按「延续上一段」
+        // 决定先后：上一段是推理 → 先处理 reasoning 再 content；否则先 content 再 reasoning。
+        var lastSegmentWasReasoning = false
 
         suspend fun flushPendingText() {
             pendingText?.let { emit(StreamFrame.TextComplete(it.toString(), pendingTextIndex)) }
@@ -1285,29 +1290,45 @@ class MederiOpenAILLMClient(
             pendingReasoningIndex = null
         }
 
+        suspend fun acceptContent(delta: String, index: Int?) {
+            DebugLog.debug("SSE-Frame", "chat textDelta len=${delta.length}")
+            flushPendingReasoning()
+            if (pendingText == null) {
+                pendingText = StringBuilder(delta)
+                pendingTextIndex = index
+            } else {
+                pendingText!!.append(delta)
+            }
+            emitTextDelta(delta, index)
+            lastSegmentWasReasoning = false
+        }
+
+        suspend fun acceptReasoning(delta: String, index: Int?) {
+            DebugLog.debug("SSE-Frame", "chat reasoningDelta len=${delta.length}")
+            flushPendingText()
+            if (pendingReasoningText == null) {
+                pendingReasoningText = StringBuilder(delta)
+                pendingReasoningIndex = index
+            } else {
+                pendingReasoningText!!.append(delta)
+            }
+            emitReasoningDelta(text = delta, index = index)
+            lastSegmentWasReasoning = true
+        }
+
         response.collect { chunk ->
             chunk.choices.firstOrNull()?.let { choice ->
-                choice.delta.content?.takeIf { it.isNotEmpty() }?.let {
-                    DebugLog.debug("SSE-Frame", "chat textDelta len=${it.length}")
-                    flushPendingReasoning()
-                    if (pendingText == null) {
-                        pendingText = StringBuilder(it)
-                        pendingTextIndex = choice.index
-                    } else {
-                        pendingText!!.append(it)
-                    }
-                    emitTextDelta(it, choice.index)
+                val contentDelta = choice.delta.content?.takeIf { it.isNotEmpty() }
+                val reasoningDelta = choice.delta.effectiveReasoning?.takeIf { it.isNotEmpty() }
+                val contentFirst = contentDelta != null && (reasoningDelta == null || !lastSegmentWasReasoning)
+                if (contentDelta != null && contentFirst) {
+                    acceptContent(contentDelta, choice.index)
                 }
-                choice.delta.effectiveReasoning?.takeIf { it.isNotEmpty() }?.let { reasoning ->
-                    DebugLog.debug("SSE-Frame", "chat reasoningDelta len=${reasoning.length}")
-                    flushPendingText()
-                    if (pendingReasoningText == null) {
-                        pendingReasoningText = StringBuilder(reasoning)
-                        pendingReasoningIndex = choice.index
-                    } else {
-                        pendingReasoningText!!.append(reasoning)
-                    }
-                    emitReasoningDelta(text = reasoning, index = choice.index)
+                if (reasoningDelta != null) {
+                    acceptReasoning(reasoningDelta, choice.index)
+                }
+                if (contentDelta != null && !contentFirst) {
+                    acceptContent(contentDelta, choice.index)
                 }
                 choice.delta.toolCalls?.forEach { toolCall ->
                     val wireIndex = toolCall.index

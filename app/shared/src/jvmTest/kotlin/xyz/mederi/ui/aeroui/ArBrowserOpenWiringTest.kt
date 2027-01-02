@@ -46,7 +46,7 @@ import xyz.mederi.ui.aeroui.tools.ArDockTool
 import xyz.mederi.ui.aeroui.viewmodel.ArWorkspaceViewModel
 import xyz.mederi.ui.appstate.AppState
 import xyz.mederi.ui.appstate.LocalAppState
-import xyz.mederi.ui.browser.UiBrowserHost
+import xyz.mederi.ui.common.UiBrowserHost
 import kotlin.test.Test
 import kotlin.test.assertEquals
 

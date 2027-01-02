@@ -14,7 +14,7 @@ import xyz.mederi.mcp.servers.domain.McpVerifyResult
  *
  * 与市场模块（[McpMarketApi]）零耦合：市场产出 JSON，这里只消费 JSON。
  *
- * @PendingContractSurface 契约上拋状态（2026-10）：install/list/getJson/update/setEnabled/delete 已上拋到 AiCore 契约；
+ * @PendingContractSurface 契约上拋状态（2026-10）：install/list/getJson/update/setProjectEnabled/delete 已上拋到 AiCore 契约；
  * [discover] / [verify] / [verifyAll] / [verifyConfig] 暂未上拋（与 [McpMarketApi] 同因：依赖 bug 未修完）。
  * 待依赖修复后由后续功能计划补齐契约四处同步，非被遗弃能力。
  */
@@ -32,8 +32,11 @@ interface McpServerApi {
     /** 编辑回写：替换指定条目（条目键须与 name 一致，enabled 保留）。 */
     suspend fun update(name: String, mcpServersJson: String): McpInstallResult
 
-    /** 启用/禁用。 */
-    suspend fun setEnabled(name: String, enabled: Boolean)
+    /** 项目级启用/禁用。 */
+    suspend fun setProjectEnabled(projectId: String, name: String, enabled: Boolean)
+
+    /** 项目关闭名单：该项目关掉的服务名集合。 */
+    suspend fun listProjectDisabled(projectId: String): Set<String>
 
     /** 删除。 */
     suspend fun delete(name: String)

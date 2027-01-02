@@ -108,7 +108,12 @@ internal fun List<StreamFrame>.mergeFragmentedText(): List<StreamFrame> {
 }
 
 internal const val MALFORMED_TOOL_ARGS_PLACEHOLDER = """{"_invalid_json_syntax":true}"""
-private const val MAX_CONSECUTIVE_MALFORMED_TOOL_JSON_ROUNDS = 3
+
+/**
+ * 坏工具参数的容忍轮数：首轮只回喂「别再调用、改用文字问用户」的 Harness 通知；
+ * 下一轮仍坏说明模型没照做，直接按脱敏诊断失败，不再浪费轮次重试自纠。
+ */
+private const val MAX_CONSECUTIVE_MALFORMED_TOOL_JSON_ROUNDS = 1
 
 internal data class MalformedToolCallRecord(
     val callId: String,
@@ -152,14 +157,15 @@ internal class ToolJsonRecoveryState {
             val id = call.id
             val malformed = if (id != null) pendingMalformedByCallId[id] else null
             if (malformed != null) {
+                val notice = formatMalformedToolArgumentsNotice(malformed.toolName, malformed.fatalException)
                 ReceivedToolResult(
                     id = malformed.callId,
                     tool = malformed.toolName,
                     toolArgs = JSONObject(emptyMap()),
                     toolDescription = null,
-                    output = malformed.aiFeedback,
+                    output = notice,
                     resultKind = ToolResultKind.ValidationError(malformed.fatalException),
-                    result = JSONPrimitive.of(malformed.aiFeedback),
+                    result = JSONPrimitive.of(notice),
                 )
             } else {
                 (if (id != null) executedById[id] else null) ?: unusedExecuted.removeFirstOrNull()
@@ -380,8 +386,32 @@ internal fun SteeringItem.toKoogSteering(includeImages: Boolean = true): Message
 private suspend fun ai.koog.agents.core.agent.session.AIAgentLLMWriteSession.collectAndPersistStreamingResponse(
     persister: TurnIncrementalPersister?,
     recoveryState: ToolJsonRecoveryState,
+    refreshSystemPrompt: (suspend () -> String?)? = null,
+    todoReminder: (suspend (List<Message>) -> TodoReminderInjection?)? = null,
 ): Message.Assistant {
     val startNs = System.nanoTime()
+    // Skill 中途装卸即时生效（方案 A）：load_skill/unload_skill 只写会话激活列表，
+    // 每次向 LLM 发请求前经此处重建 system 消息——同一 turn 内下一请求即携带变更后的 skill 全文。
+    refreshSystemPrompt?.invoke()?.let { refreshed ->
+        rewritePrompt { p ->
+            p.withMessages { msgs ->
+                if (msgs.firstOrNull() is Message.System) msgs.drop(1) else msgs
+            }.withMessages { msgs -> listOf(Message.System(refreshed, RequestMetaInfo.create(KoogClock.System))) + msgs }
+        }
+    }
+    // 按轮数触发的 todo 提醒：每次真正发请求前评估当前 prompt；命中则追加 user 消息（与落库消息共用 id）
+    todoReminder?.invoke(prompt.messages)?.let { injection ->
+        appendPrompt {
+            message(
+                Message.User(
+                    parts = listOf(MessagePart.Text(injection.text)),
+                    metaInfo = RequestMetaInfo.create(KoogClock.System),
+                    id = injection.messageId,
+                )
+            )
+        }
+        persister?.persistHiddenUserMessage(injection.text, id = injection.messageId)
+    }
     val responseId = persister?.beginResponse()
     // 只在此入口标记模型响应数据非法；半截正文/推理已由 collectAssistantPreservingPartial 先落库再 rethrow，
     // 取消与工具参数失败经 wrapModelResponseDataFailure 原样上抛，压缩策略不经过这里。
@@ -432,6 +462,8 @@ private fun nodeLLMSendToolResultsPersistable(
     persister: TurnIncrementalPersister?,
     pollSteering: (() -> SteeringItem?)? = null,
     recoveryState: ToolJsonRecoveryState,
+    refreshSystemPrompt: (suspend () -> String?)? = null,
+    todoReminder: (suspend (List<Message>) -> TodoReminderInjection?)? = null,
 ): AIAgentNodeDelegate<ReceivedToolResults, Message.Assistant> =
     node("send_tool_results") {
         // 与 beginResponse() 同理：生成稳定 ID，让增量落库版与内存 Prompt 版共用同一 ID，
@@ -459,19 +491,23 @@ private fun nodeLLMSendToolResultsPersistable(
                 else persister?.persistSteeringUserMessage(current.text, id = steerId, timestamp = current.timestamp)
                 steer = pollSteering?.invoke()
             }
-            collectAndPersistStreamingResponse(persister, recoveryState)
+            collectAndPersistStreamingResponse(persister, recoveryState, refreshSystemPrompt, todoReminder)
         }
     }
 
 fun mederiSingleRunStrategy(
     persister: TurnIncrementalPersister? = null,
-    pollSteering: (() -> SteeringItem?)? = null
+    pollSteering: (() -> SteeringItem?)? = null,
+    refreshSystemPrompt: (suspend () -> String?)? = null,
+    todoReminder: (suspend (List<Message>) -> TodoReminderInjection?)? = null,
 ): AIAgentGraphStrategy<String, String> =
     buildMederiSingleRunStrategy(
         name = MederiIdentity.PRODUCT_NAME + "_single_run",
         compressionConfig = null,
         persister = persister,
         pollSteering = pollSteering,
+        refreshSystemPrompt = refreshSystemPrompt,
+        todoReminder = todoReminder,
     )
 
 /**
@@ -484,13 +520,17 @@ fun mederiSingleRunStrategy(
 fun mederiSingleRunStrategyWithCompression(
     config: HistoryCompressionConfig,
     persister: TurnIncrementalPersister? = null,
-    pollSteering: (() -> SteeringItem?)? = null
+    pollSteering: (() -> SteeringItem?)? = null,
+    refreshSystemPrompt: (suspend () -> String?)? = null,
+    todoReminder: (suspend (List<Message>) -> TodoReminderInjection?)? = null,
 ): AIAgentGraphStrategy<String, String> =
     buildMederiSingleRunStrategy(
         name = MederiIdentity.PRODUCT_NAME + "_single_run_with_compression",
         compressionConfig = config,
         persister = persister,
         pollSteering = pollSteering,
+        refreshSystemPrompt = refreshSystemPrompt,
+        todoReminder = todoReminder,
     )
 
 private fun buildMederiSingleRunStrategy(
@@ -498,6 +538,8 @@ private fun buildMederiSingleRunStrategy(
     compressionConfig: HistoryCompressionConfig?,
     persister: TurnIncrementalPersister?,
     pollSteering: (() -> SteeringItem?)?,
+    refreshSystemPrompt: (suspend () -> String?)? = null,
+    todoReminder: (suspend (List<Message>) -> TodoReminderInjection?)? = null,
 ): AIAgentGraphStrategy<String, String> =
     strategy<String, String>(name) {
         val recoveryState = ToolJsonRecoveryState()
@@ -505,7 +547,7 @@ private fun buildMederiSingleRunStrategy(
         val nodeCallLLM by node<String, Message.Assistant>("call_llm_streaming") { message ->
             llm.writeSession {
                 if (message != MEDERI_INPUT_PERSISTED) appendPrompt { user(message) }
-                collectAndPersistStreamingResponse(persister, recoveryState)
+                collectAndPersistStreamingResponse(persister, recoveryState, refreshSystemPrompt, todoReminder)
             }
         }
         val nodeFilterValidTools by node<ToolCalls, ToolCalls>("filter_valid_tool_calls") { calls ->
@@ -518,7 +560,7 @@ private fun buildMederiSingleRunStrategy(
         val nodeMergeMalformedResults by node<ReceivedToolResults, ReceivedToolResults>("merge_malformed_tool_results") { executed ->
             recoveryState.mergeResults(executed)
         }
-        val nodeSendToolResult by nodeLLMSendToolResultsPersistable(persister, pollSteering, recoveryState)
+        val nodeSendToolResult by nodeLLMSendToolResultsPersistable(persister, pollSteering, recoveryState, refreshSystemPrompt, todoReminder)
 
         val nodeCheckSteering by node<Message.Assistant, String>("check_steering") { response ->
             val steer = pollSteering?.invoke()

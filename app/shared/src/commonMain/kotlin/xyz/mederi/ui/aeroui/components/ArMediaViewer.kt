@@ -36,7 +36,7 @@ import xyz.emuci.inkcompose.InkImage
 import xyz.emuci.inkcompose.MarkdownView
 import xyz.emuci.inkcompose.RenderType
 import xyz.mederi.theme.MederiMarkdownConfig
-import xyz.mederi.ui.components.ZoomableMedia
+import xyz.mederi.ui.common.ZoomableMedia
 
 /** 模态媒体预览的目标：图片或结构图源码。 */
 internal sealed interface ArMediaTarget {

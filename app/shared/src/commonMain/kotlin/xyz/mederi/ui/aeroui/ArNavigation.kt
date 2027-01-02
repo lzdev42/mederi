@@ -225,7 +225,7 @@ data class ArWorkspaceItem(
     val sandboxMode: String = "full",
     val planApprovalMode: String = "auto",
     val apiKey: String = "default",
-    val model: String = "nex-n2.6",
+    val model: String = "",
     val reasoning: String = "HIGH",
     val totalRequirements: Int = 0,
     val completedRequirements: Int = 0,
@@ -252,6 +252,24 @@ enum class ArSessionType {
 }
 
 /**
+ * 会话行状态（左栏状态圆点与扫光用，互斥单值）。
+ *
+ * - [Working]：正在干活（运行中 / 子代理在跑）；
+ * - [WaitingUser]：在等用户（挂起提问 / 待批计划 / 待批执行批准）；
+ * - [Error]：出错；
+ * - [Unread]：空闲且有未读（有更新但还没看过）；
+ * - [Idle]：空闲已读。
+ */
+@Immutable
+enum class ArSessionState {
+    Idle,
+    Unread,
+    Working,
+    WaitingUser,
+    Error
+}
+
+/**
  * 会话数据模型
  */
 @Immutable
@@ -272,6 +290,8 @@ data class ArSessionItem(
     /** 会话类型：工作会话 / 助理主聊 / 助理旁聊（详见 [ArSessionType]） */
     val type: ArSessionType = ArSessionType.WORK,
     val hasUnread: Boolean = false,
+    /** 会话行状态（互斥单值，见 [ArSessionState]）：圆点颜色与行扫光按它走 */
+    val sessionState: ArSessionState = ArSessionState.Idle,
     /** 会话级输入框配置（与 Core Conversation 同构） */
     val modelId: String? = null,
     val thinkingLevel: String? = null,
@@ -283,6 +303,10 @@ data class ArSessionItem(
      * 经 [xyz.mederi.ui.aeroui.data.ArCoreProjection] 的 `toArPlanApproval()` 投影。
      */
     val planApprovalMode: String? = null,
+    /** 会话是否置顶（core Conversation.pinned）；左栏置顶排序与置顶标记用 */
+    val pinned: Boolean = false,
+    /** 会话归档时间（core Conversation.archivedAt，ISO 串；null = 未归档） */
+    val archivedAt: String? = null,
 ) {
     /** 兼容旧字段：是否助理模式主聊（由 [type] 派生，禁止再单独赋值） */
     val isMainChat: Boolean
@@ -453,15 +477,32 @@ data class ArTodoItem(
     val status: String = "pending" // completed, in_progress, pending, failed
 )
 
+/** MCP 服务最近一次可用性检测结果（UNCHECKED = 从未检测）。 */
+enum class ArMcpStatus { UNCHECKED, OK, FAILED }
+
 /**
  * MCP 服务项模型
+ *
+ * [toolsCount] 为 null 表示从未检测出工具数——渲染层不得补 0 伪装成「0 个工具」。
+ * [status] 只反映最近一次检测；[lastError] 仅在失败时有值。
  */
 @Immutable
 data class ArMcpItem(
     val name: String,
     val enabled: Boolean,
-    val toolsCount: Int,
-    val summary: String
+    val toolsCount: Int? = null,
+    val summary: String,
+    val status: ArMcpStatus = ArMcpStatus.UNCHECKED,
+    val lastError: String? = null,
+    /** 服务停用（连接失败自动停用，全局生效；仅手动重新检测恢复）。渲染层据此显示红色「无法使用」。 */
+    val unavailable: Boolean = false,
+)
+
+/** MCP 编辑草稿：打开编辑弹窗时由 ViewModel 取回该服务当前配置 JSON 后写入。 */
+@Immutable
+data class ArMcpEditDraft(
+    val name: String,
+    val json: String,
 )
 
 /**

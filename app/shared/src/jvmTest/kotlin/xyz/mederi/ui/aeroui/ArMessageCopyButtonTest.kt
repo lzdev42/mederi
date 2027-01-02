@@ -7,13 +7,11 @@ import androidx.compose.ui.platform.Clipboard
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
-import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runDesktopComposeUiTest
-import androidx.compose.ui.graphics.toAwtImage
 import xyz.mederi.ui.aeroui.components.ArAssistantBubble
 import xyz.mederi.ui.aeroui.components.ArUserBubble
 import xyz.mederi.ui.aeroui.theme.ArTheme
@@ -22,7 +20,6 @@ import java.awt.datatransfer.DataFlavor
 import java.awt.datatransfer.Transferable
 import java.io.File
 import java.util.Locale
-import javax.imageio.ImageIO
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -57,7 +54,6 @@ class ArMessageCopyButtonTest {
             onNodeWithTag("ar-message-copy").performClick()
             assertEquals(text, clipboard.copied)
             assertEquals(1, onAllNodesWithContentDescription("已复制").fetchSemanticsNodes().size)
-            capture("user-bubble-copied.png")
         }
     }
 
@@ -76,7 +72,6 @@ class ArMessageCopyButtonTest {
             onNodeWithTag("ar-message-copy").performClick()
             assertEquals(raw, clipboard.copied)
             assertEquals(1, onAllNodesWithContentDescription("已复制").fetchSemanticsNodes().size)
-            capture("assistant-bubble-copied.png")
         }
 
         runDesktopComposeUiTest {
@@ -101,8 +96,4 @@ class ArMessageCopyButtonTest {
         }
     }
 
-    private fun ComposeUiTest.capture(name: String) {
-        val dir = File("build/reports/arui-message-copy").apply { mkdirs() }
-        ImageIO.write(onRoot().captureToImage().toAwtImage(), "PNG", File(dir, name))
-    }
 }

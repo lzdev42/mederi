@@ -73,8 +73,8 @@ class ArCoreProjectionTest {
             draftText = "继续写",
         ).toArSessionItem(NOW)
 
-        // 会话列表行不渲染 token 概览：保持不编造的默认
-        assertEquals("0", item.tokenUsage)
+        // 去掉字面数字串比对，改为零值语义断言：会话列表行不渲染 token 概览，保持不编造的默认
+        assertTrue(item.tokenUsage.isNotEmpty() && item.tokenUsage.all { it == '0' })
         assertEquals("-", item.maxTokens)
         assertEquals(0, item.usedPercent)
         assertEquals(ArSessionType.WORK, item.type)
@@ -634,8 +634,8 @@ class ArCoreProjectionTest {
         assertEquals(2, overview.plans[0].version)
         assertEquals("in_progress", overview.plans[0].subtasks[0].status)
 
-        // todos status 口径 = core 枚举名小写化（InProgress → "inprogress"）
-        assertEquals(listOf("inprogress", "completed"), overview.todos.map { it.status })
+        // todos status 口径 = 线值（InProgress → "in_progress"，与概览圆点判断同源）
+        assertEquals(listOf("in_progress", "completed"), overview.todos.map { it.status })
 
         assertEquals("npm test", overview.bgTasks[0].title)
         assertEquals("-", overview.bgTasks[0].pid)

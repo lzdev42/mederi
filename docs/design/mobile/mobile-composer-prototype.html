@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Mederi 小屏输入框 · 收起/展开 交互原型</title>
+<!--
+  ⚠ 交互原型：只用于确认「小屏输入框长什么样、怎么收起怎么展开」，不是实现依据。
+  - HTML/CSS/JS 写法与产品代码无对应关系，禁止照搬。
+  - 落地依据：docs/design/mobile/README.md（形态由当前可用宽度推导，<680dp 为小屏）。
+  - 本原型只覆盖输入框一个部件：收起态（低矮单行）、展开态（完整输入框）、失焦收回。
+-->
+<style>
+:root{
+  --font:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  --device-w:390px;--device-h:844px;
+}
+body[data-theme="dark"]{
+  color-scheme:dark;
+  --bg:#131415;--surface:#1C1E20;--input:#1A1C1D;--line:rgba(255,255,255,.08);--line-strong:rgba(255,255,255,.14);
+  --t1:#ECEEEB;--t2:#A3AAA6;--t3:#8C938F;
+  --accent:#7EA698;--accent-strong:#9EBDB0;--accent-tint:rgba(126,166,152,.14);--on-accent:#0E1311;
+  --amber:#D4AE64;--amber-tint:rgba(212,174,100,.15);
+  --red:#D47E75;--red-tint:rgba(212,126,117,.15);
+  --subtle:rgba(255,255,255,.045);
+}
+body[data-theme="light"]{
+  color-scheme:light;
+  --bg:#F6F7F5;--surface:#FFFFFF;--input:#FFFFFF;--line:rgba(22,28,25,.08);--line-strong:rgba(22,28,25,.15);
+  --t1:#171A18;--t2:#535C57;--t3:#666F6A;
+  --accent:#5E8779;--accent-strong:#43675B;--accent-tint:rgba(94,135,121,.12);--on-accent:#FFFFFF;
+  --amber:#9A7228;--amber-tint:rgba(179,136,60,.14);
+  --red:#B4544A;--red-tint:rgba(190,95,84,.12);
+  --subtle:rgba(22,28,25,.042);
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;min-height:100%}
+body{background:#0B0C0C;color:#ddd;font:13px/1.5 var(--font)}
+body[data-theme="light"]{background:#DDE1DD;color:#222}
+.stage{min-height:100vh;display:flex;flex-direction:column;align-items:center;padding:20px 16px 28px;gap:12px}
+.stage-head{width:100%;max-width:1120px;display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.proto-notice{flex:1 1 420px;max-width:620px;background:rgba(212,174,100,.10);border:1px solid rgba(212,174,100,.45);border-radius:12px;padding:9px 13px;font-size:11.5px;line-height:1.6;color:#C9BE9C}
+.proto-notice b{color:#E4CF9B}
+body[data-theme="light"] .proto-notice{background:rgba(154,114,40,.07);border-color:rgba(154,114,40,.35);color:#7A5E27}
+.stage-tools{display:flex;gap:6px;flex-wrap:wrap}
+.stage-tools button{font:inherit;font-size:12px;border-radius:9px;padding:7px 11px;cursor:pointer;background:rgba(255,255,255,.06);color:#ddd;border:1px solid rgba(255,255,255,.1)}
+body[data-theme="light"] .stage-tools button{background:rgba(255,255,255,.6);color:#333;border-color:rgba(0,0,0,.08)}
+.stage-tools button[aria-pressed="true"]{background:#7EA69833;border-color:#7EA69888;color:#BBD6CB}
+body[data-theme="light"] .stage-tools button[aria-pressed="true"]{background:#5E877922;border-color:#5E877988;color:#43675B}
+
+.device-wrap{display:flex;align-items:flex-start;gap:20px;flex-wrap:wrap;justify-content:center;width:100%;max-width:1120px}
+.device{position:relative;width:var(--device-w);height:var(--device-h);border-radius:52px;padding:10px;background:#050606;box-shadow:0 0 0 1px #2a2c2c,0 40px 90px rgba(0,0,0,.55);flex:none;transition:width .25s}
+.device::after{content:"";position:absolute;left:50%;top:16px;transform:translateX(-50%);width:96px;height:26px;border-radius:14px;background:#000;z-index:40;pointer-events:none}
+.device[data-wide="true"]{border-radius:30px}
+.device[data-wide="true"]::after{display:none}
+.device[data-wide="true"] .screen{border-radius:22px}
+.screen{position:relative;width:100%;height:100%;border-radius:42px;overflow:hidden;background:var(--bg);color:var(--t1);font-family:var(--font);display:flex;flex-direction:column}
+
+/* 顶栏（仅作上下文，不在本原型讨论范围） */
+.topbar{flex:none;display:flex;align-items:center;gap:8px;padding:44px 14px 10px;border-bottom:1px solid var(--line);font-size:14px;font-weight:500}
+.topbar small{font-size:11px;font-weight:400;color:var(--t3)}
+
+/* 对话区：底部锚定，输入框变高时向上顶 */
+.messages{flex:1;min-height:0;display:flex;flex-direction:column;justify-content:flex-end;gap:10px;padding:12px 16px;overflow:hidden;cursor:pointer}
+.bubble{max-width:84%;font-size:14px;line-height:1.55}
+.bubble.user{align-self:flex-end;background:var(--accent-tint);border-radius:14px 14px 4px 14px;padding:8px 12px}
+.bubble.ai{align-self:flex-start;color:var(--t1)}
+.bubble.ai .meta{margin-top:3px;font-size:11px;color:var(--t3)}
+.tap-hint{align-self:center;margin-top:6px;font-size:11px;color:var(--t3);opacity:.75}
+
+/* ===== 输入框 ===== */
+.composer{flex:none;margin:10px 12px calc(12px + env(safe-area-inset-bottom,0px));background:var(--input);border:1px solid var(--line-strong);border-radius:14px;overflow:hidden}
+
+/* 收起态：单行 44px，只有输入区 + 发送键 */
+.collapsed-row{display:none;align-items:center;gap:8px;height:44px;padding:0 6px 0 14px;cursor:text}
+.composer[data-state="collapsed"] .collapsed-row{display:flex}
+.composer[data-state="collapsed"] .expanded-body{display:none}
+.collapsed-row .text{flex:1;min-width:0;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.collapsed-row .text.ph{color:var(--t3)}
+.collapsed-row .text.draft{color:var(--t1)}
+
+/* 展开态：chip 行 + 输入区 + 底部行 */
+.expanded-body{display:none;flex-direction:column}
+.composer[data-state="expanded"] .expanded-body{display:flex}
+.chips{display:flex;gap:6px;padding:8px 10px 0;overflow-x:auto;scrollbar-width:none}
+.chips::-webkit-scrollbar{display:none}
+.chip{flex:none;font-size:11px;line-height:22px;padding:0 9px;border-radius:7px;background:var(--subtle);border:1px solid var(--line);color:var(--t2);white-space:nowrap}
+.chip b{font-weight:500;color:var(--t1)}
+textarea{flex:none;display:block;width:100%;min-height:52px;max-height:140px;resize:none;border:0;outline:0;background:transparent;color:var(--t1);font:14px/1.5 var(--font);padding:10px 14px 4px}
+textarea::placeholder{color:var(--t3)}
+.bottom{display:flex;align-items:center;gap:4px;padding:4px 8px 6px 10px}
+.icon-btn{flex:none;width:28px;height:28px;border-radius:8px;border:0;background:transparent;color:var(--t2);cursor:pointer;display:grid;place-items:center;font-size:14px}
+.icon-btn:hover{background:var(--subtle)}
+.bottom .grow{flex:1}
+.chip-btn{flex:none;font-size:11px;line-height:24px;padding:0 8px;border-radius:7px;border:1px solid var(--line);background:transparent;color:var(--t2);cursor:pointer;white-space:nowrap}
+.chip-btn b{font-weight:500;color:var(--t1)}
+.chip-btn:hover{background:var(--subtle)}
+
+/* 发送 / 停止 */
+.send{flex:none;width:32px;height:32px;border-radius:50%;border:0;display:grid;place-items:center;cursor:pointer;background:var(--accent);color:var(--on-accent);transition:opacity .15s}
+.send[data-empty="true"]{opacity:.32;pointer-events:none}
+.send svg{width:16px;height:16px;stroke:currentColor;stroke-width:2;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.send .stop-sq{width:10px;height:10px;border-radius:2px;background:currentColor}
+.send.stop{background:var(--red);color:#fff}
+
+/* 底部假键盘（看键盘弹出时输入框的占位） */
+.keyboard{flex:none;height:290px;background:#1C1F22;border-top:1px solid var(--line);padding:12px 6px 0;display:none}
+.keyboard[data-on="true"]{display:block}
+body[data-theme="light"] .keyboard{background:#CDC9C4}
+.krow{display:flex;justify-content:center;gap:5px;margin-bottom:8px}
+.krow span{flex:1;max-width:34px;height:38px;border-radius:6px;background:#2E3336;color:#eee;display:grid;place-items:center;font-size:13px}
+body[data-theme="light"] .krow span{background:#fff;color:#111}
+.krow.space span{max-width:180px}
+.krow.wide{font-size:11px;color:var(--t2)}
+.krow.wide span{background:transparent;height:30px;max-width:none}
+body[data-theme="light"] .krow.wide span{background:transparent}
+
+/* 侧注 */
+.side-notes{width:300px;display:flex;flex-direction:column;gap:7px;font-size:12px;line-height:1.6}
+.side-notes h3{margin:0 0 2px;font-size:12px;font-weight:500;opacity:.7;letter-spacing:.4px}
+.side-notes h4{margin:10px 0 2px;font-size:11px;font-weight:500;opacity:.55;letter-spacing:.5px;text-transform:uppercase}
+.side-notes p{margin:0;opacity:.8}
+.side-notes ul{margin:0;padding-left:16px;opacity:.82}
+.side-state{font-size:12px;padding:8px 11px;border-radius:11px;border:1px solid rgba(126,166,152,.45);background:rgba(126,166,152,.12);color:#BBD6CB}
+body[data-theme="light"] .side-state{border-color:#5E877955;background:#5E877914;color:#43675B}
+</style>
+</head>
+<body data-theme="dark">
+<div class="stage">
+  <div class="stage-head">
+    <div class="proto-notice">
+      <b>交互原型</b>：只确认输入框收起/展开的形态与手感，不作实现依据。点收起态整条 → 展开；点对话区 → 收回；发出去保持展开。
+    </div>
+    <div class="stage-tools">
+      <button id="tTheme" aria-pressed="false">浅色</button>
+      <button id="tKey" aria-pressed="false">键盘</button>
+      <button id="tRun" aria-pressed="false">运行中</button>
+      <button id="tWide" aria-pressed="false">≥680dp</button>
+    </div>
+  </div>
+
+  <div class="device-wrap">
+    <div class="device" id="device">
+      <div class="screen">
+        <div class="topbar">示例会话 <small>· 工作台</small></div>
+
+        <div class="messages" id="messages">
+          <div class="bubble user">把移动端输入框收成低矮一条，点开再展开</div>
+          <div class="bubble ai">收到。收起态只留一行输入区加发送键，展开后是完整输入框；发完不收回，点到别处才收。
+            <div class="meta">SenseNova · 刚刚</div>
+          </div>
+          <div class="tap-hint" id="tapHint">（点这里 = 失焦，输入框收回单行）</div>
+        </div>
+
+        <div class="composer" id="composer" data-state="collapsed">
+          <!-- 收起态 -->
+          <div class="collapsed-row" id="collapsedRow">
+            <span class="text ph" id="collapsedText">输入消息或下一步指令…</span>
+            <button class="send" id="sendC" data-empty="true" aria-label="发送">
+              <svg viewBox="0 0 24 24"><path d="M12 19V5M12 5l-6 6M12 5l6 6"/></svg>
+            </button>
+          </div>
+
+          <!-- 展开态 -->
+          <div class="expanded-body" id="expandedBody">
+            <div class="chips">
+              <span class="chip"><b>工作区</b> · mederi</span>
+              <span class="chip"><b>分支</b> · main</span>
+              <span class="chip"><b>沙盒</b> · 完全访问</span>
+              <span class="chip"><b>审批</b> · 自动</span>
+            </div>
+            <textarea id="input" rows="1" placeholder="输入消息或下一步指令…"></textarea>
+            <div class="bottom">
+              <button class="icon-btn" title="附件">📎</button>
+              <button class="icon-btn" title="图片">🖼</button>
+              <span class="grow"></span>
+              <button class="chip-btn"><b>商汤</b> · SenseNova ▾</button>
+              <button class="icon-btn" id="collapseBtn" title="收起">⌄</button>
+              <button class="send" id="sendE" data-empty="true" aria-label="发送">
+                <svg viewBox="0 0 24 24"><path d="M12 19V5M12 5l-6 6M12 5l6 6"/></svg>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="keyboard" id="keyboard">
+          <div class="krow"><span>Q</span><span>W</span><span>E</span><span>R</span><span>T</span><span>Y</span><span>U</span><span>I</span><span>O</span><span>P</span></div>
+          <div class="krow"><span>A</span><span>S</span><span>D</span><span>F</span><span>G</span><span>H</span><span>J</span><span>K</span><span>L</span></div>
+          <div class="krow"><span>⇧</span><span>Z</span><span>X</span><span>C</span><span>V</span><span>B</span><span>N</span><span>M</span><span>⌫</span></div>
+          <div class="krow space"><span>123</span><span>空格</span><span>换行</span></div>
+          <div class="krow wide"><span>简体拼音</span><span>🌐</span><span>🎤</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="side-notes">
+      <div class="side-state" id="stateOut">当前：收起（单行 44dp）</div>
+
+      <h3>收起态</h3>
+      <ul>
+        <li>只有一行：占位文案（有草稿时显示草稿首行，超长省略）+ 右端发送键</li>
+        <li>不显示：顶部 chip 行、待发附件区、底部行（附件 / 模型 / 展开钮）</li>
+        <li>高度约 44dp（原完整输入框在 390dp 屏上占约 180dp）</li>
+        <li>草稿为空时发送键置灰，点整条任意位置展开</li>
+      </ul>
+
+      <h3>展开态</h3>
+      <ul>
+        <li>就是现在这个完整输入框：chip 行（可横滑）+ 输入区（1~6 行自适应）+ 底部行</li>
+        <li>展开后输入区获得焦点，键盘由系统弹出</li>
+      </ul>
+
+      <h3>什么时候收回</h3>
+      <ul>
+        <li>点对话区别处（失焦）→ 收回单行，草稿保留并显示在单行里</li>
+        <li>发完不收回，保持展开继续输入</li>
+        <li>点右下 ⌄ 也收回</li>
+        <li>窗口拉到 ≥680dp（桌面形态）→ 始终展开，不收起</li>
+      </ul>
+
+      <h3>其它</h3>
+      <ul>
+        <li>运行中：发送键换成停止键（两个状态都换）</li>
+        <li>回滚编辑消息时强制展开</li>
+      </ul>
+      <p>试一下：点收起态 → 打字 → 点消息区 → 再点收起态看草稿首行。</p>
+    </div>
+  </div>
+</div>
+
+<script>
+const composer = document.getElementById('composer');
+const input = document.getElementById('input');
+const collapsedRow = document.getElementById('collapsedRow');
+const collapsedText = document.getElementById('collapsedText');
+const messages = document.getElementById('messages');
+const stateOut = document.getElementById('stateOut');
+const device = document.getElementById('device');
+const sendC = document.getElementById('sendC');
+const sendE = document.getElementById('sendE');
+let wide = false, running = false;
+
+const ARROW = '<svg viewBox="0 0 24 24"><path d="M12 19V5M12 5l-6 6M12 5l6 6"/></svg>';
+const STOP = '<span class="stop-sq"></span>';
+
+function setState(s){
+  composer.dataset.state = s;
+  stateOut.textContent = s === 'collapsed' ? '当前：收起（单行 44dp）' : '当前：展开（完整输入框）';
+  document.getElementById('tapHint').style.display = s === 'collapsed' ? 'none' : 'block';
+}
+function syncDraft(){
+  const t = input.value;
+  collapsedText.textContent = t.length ? t.split('\n')[0] : '输入消息或下一步指令…';
+  collapsedText.className = 'text ' + (t.length ? 'draft' : 'ph');
+  sendC.dataset.empty = sendE.dataset.empty = (t.trim().length === 0);
+}
+function syncButtons(){
+  [sendC, sendE].forEach(b => {
+    b.classList.toggle('stop', running);
+    b.innerHTML = running ? STOP : ARROW;
+    b.setAttribute('aria-label', running ? '停止' : '发送');
+  });
+}
+function autosize(){ input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, 140) + 'px'; }
+
+function expand(){
+  setState('expanded'); autosize(); input.focus();
+}
+function collapse(force){
+  if (wide && !force) return;
+  input.blur(); setState('collapsed'); syncDraft();
+}
+
+collapsedRow.addEventListener('click', expand);
+messages.addEventListener('click', () => collapse());
+document.getElementById('collapseBtn').addEventListener('click', () => collapse(true));
+
+input.addEventListener('input', () => { syncDraft(); autosize(); });
+input.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.isComposing) {
+    e.preventDefault(); doSend();
+  }
+  if (e.key === 'Escape') collapse();
+});
+
+function doSend(){
+  if (running) return;
+  const t = input.value.trim();
+  if (!t) return;
+  const b = document.createElement('div');
+  b.className = 'bubble user'; b.textContent = t;
+  messages.insertBefore(b, document.getElementById('tapHint'));
+  input.value = ''; syncDraft(); autosize();
+  if (!wide) { setState('expanded'); input.focus(); }
+}
+[sendC, sendE].forEach(b => b.addEventListener('mousedown', e => e.preventDefault()));
+[sendC, sendE].forEach(b => b.addEventListener('click', doSend));
+
+document.getElementById('tTheme').addEventListener('click', e => {
+  const light = document.body.dataset.theme === 'light';
+  document.body.dataset.theme = light ? 'dark' : 'light';
+  e.target.textContent = light ? '浅色' : '深色';
+  e.target.setAttribute('aria-pressed', String(!light));
+});
+document.getElementById('tKey').addEventListener('click', e => {
+  const on = document.getElementById('keyboard').dataset.on !== 'true';
+  document.getElementById('keyboard').dataset.on = String(on);
+  e.target.setAttribute('aria-pressed', String(on));
+  if (on) expand();
+});
+document.getElementById('tRun').addEventListener('click', e => {
+  running = !running; e.target.setAttribute('aria-pressed', String(running));
+  syncButtons();
+});
+document.getElementById('tWide').addEventListener('click', e => {
+  wide = !wide; e.target.setAttribute('aria-pressed', String(wide));
+  device.dataset.wide = String(wide);
+  device.style.setProperty('--device-w', wide ? '680px' : '390px');
+  if (wide) expand(); else collapse(true);
+  stateOut.textContent = wide ? '当前：≥680dp（桌面形态，始终展开）'
+    : (composer.dataset.state === 'collapsed' ? '当前：收起（单行 44dp）' : '当前：展开（完整输入框）');
+});
+
+syncButtons(); syncDraft(); setState('collapsed');
+</script>
+</body>
+</html>

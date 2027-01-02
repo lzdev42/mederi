@@ -1,8 +1,8 @@
 package xyz.mederi.ui.aeroui.components
 
 import androidx.compose.runtime.Composable
-import xyz.mederi.ui.components.hasSpecificRole
-import xyz.mederi.ui.components.roleLabelOf
+import xyz.mederi.ui.common.hasSpecificRole
+import xyz.mederi.ui.common.roleLabelOf
 
 @Composable
 internal fun arSubagentRoleLabel(role: String): String {

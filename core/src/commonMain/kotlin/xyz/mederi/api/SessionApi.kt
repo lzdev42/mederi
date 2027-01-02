@@ -66,12 +66,25 @@ interface SessionApi {
         draftText: String
     )
 
-    suspend fun resolveQuestion(sessionId: String, questionId: String, answers: List<List<String>>)
+    suspend fun resolveQuestion(
+        sessionId: String,
+        questionId: String,
+        answers: List<List<String>>,
+        declined: Boolean = false,
+        declineReason: String? = null
+    )
     /** 当前会话仍挂起的提问（core 内存真相）；无挂起返回 null。纯内存读，作为快照 pendingQuestion 的唯一真相源。 */
     suspend fun getPendingQuestion(sessionId: String): PendingQuestion?
+    /** 会话是否正等待用户（挂起提问 / 待批计划 / 待批执行批准任一存在）；core 内存真相。 */
+    suspend fun isWaitingOnUser(sessionId: String): Boolean
     suspend fun getPlanAcceptanceReport(sessionId: String, planId: String): String
 
     suspend fun resolvePlanApproval(
+        sessionId: String,
+        planId: String,
+        approved: Boolean
+    )
+    suspend fun resolvePlanVoidRequest(
         sessionId: String,
         planId: String,
         approved: Boolean

@@ -29,8 +29,10 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.drop
 import mederi.app.shared.generated.resources.Res
 import mederi.app.shared.generated.resources.arui_timeline_tool_count
+import mederi.app.shared.generated.resources.worktrace_summary_active
 import mederi.app.shared.generated.resources.worktrace_summary_title
 import org.jetbrains.compose.resources.stringResource
+import xyz.mederi.core.contract.models.ToolCallState
 import xyz.mederi.ui.aeroui.ArMessageItem
 import xyz.mederi.ui.aeroui.ArSubagentEvent
 import xyz.mederi.ui.aeroui.ArTimelineItem
@@ -38,6 +40,8 @@ import xyz.mederi.ui.aeroui.interaction.ArConversationInteraction
 import xyz.mederi.ui.aeroui.interaction.ArInteractionUiState
 import xyz.mederi.ui.aeroui.mvi.ArWorkspaceIntent
 import xyz.mederi.ui.aeroui.theme.ArDimens
+import xyz.mederi.ui.aeroui.theme.ArType
+import xyz.mederi.ui.aeroui.theme.LocalArColors
 
 /**
  * 贴底判定（reverseLayout：firstVisibleItemIndex 0 = 视觉底部）。
@@ -120,9 +124,9 @@ internal fun shouldShowArWorkingIndicator(timeline: List<ArTimelineItem>, isWork
 /**
  * 工作台、助理会话与看板使用同一套时间线渲染。
  *
- * [isWorking] / [isCompacting] / [reducedMotion]：流尾挂两态标签 [ArWorkingIndicator]——
+ * [isWorking] / [isCompacting]：流尾挂两态标签 [ArWorkingIndicator]——
  * 压缩态（[isCompacting]）直接显示「正在压缩上下文...」并覆盖等待态；否则 AI 等待首个输出且
- * 流尾无可见输出时显示「工作中...」扫光 / 静态文本，出现流式输出即自动收起。
+ * 流尾无可见输出时显示「等待 AI 回复中...」扫光，出现流式输出即自动收起。
  *
  * [isTimelineLoaded] = false 时（历史消息尚未到达）以 [ArSkeletonList] 盖住空窗且不滚动；
  * 数据到达即撤骨架——列表为底部锚定的反向布局（reverseLayout），天然落在底部，无高度跳变无追赶。
@@ -140,12 +144,16 @@ fun ArMessageStreamList(
     onBeginRollback: ((String) -> Unit)? = null,
     isWorking: Boolean = false,
     isCompacting: Boolean = false,
-    reducedMotion: Boolean = false,
     isTimelineLoaded: Boolean = true,
     /** 当前会话仍处于运行中的子代理 id 集；派发卡据此决定是否显示轮廓转光。 */
     runningAgentIds: Set<String> = emptySet(),
+    /** 会话是否仍处于工作态（运行中或发送在途）：决定时间线尾部过程块标题是否显示「工作中」。 */
+    sessionWorking: Boolean = false,
 ) {
     val showWorking = isCompacting || shouldShowArWorkingIndicator(timeline, isWorking)
+    val activeProcessKey = timeline.lastOrNull()
+        ?.takeIf { sessionWorking && it is ArTimelineItem.Process }
+        ?.key
     val autoFollow = rememberArFollowTheBottom(listState, timeline)
     // 跟随兜底：跟随中、无滚动进行、内容却把视口拽离底部（时间线重分组/流式块替换导致 key 消失重锚）
     // → 无动画拉回底部。scrollToItem 不置位 isScrollInProgress，不会与用户滚动判定打架；
@@ -168,13 +176,13 @@ fun ArMessageStreamList(
     var skeletonVisible by remember(sessionId) { mutableStateOf(!isTimelineLoaded) }
     if (isTimelineLoaded) skeletonVisible = false
     Box(modifier = modifier) {
-        // 底部锚定的消息视口（老 UI ChatScrollLayout 同款模式）：reverseLayout + 固定 key 底锚。
+        // 底部锚定的消息视口：reverseLayout + 固定 key 底锚。
         // 领域列表仍按时间正序传入，仅在布局层反向投影——首开天然在底、新消息/增高在
         // 本次测量内从底边向上布局，无需任何 scrollToItem 追赶（正序布局首跳会被未测量
         // 条目回退到估算位置，实测停 idx22 且高度收敛期持续漂移，反向布局从根上取消该问题）。
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().testTag("ar-message-stream"),
             reverseLayout = true,
             verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.Top),
         ) {
@@ -185,7 +193,7 @@ fun ArMessageStreamList(
             if (showWorking) {
                 item(key = "$sessionId-working-indicator") {
                     ArStreamColumn {
-                        ArWorkingIndicator(reducedMotion = reducedMotion, compacting = isCompacting)
+                        ArWorkingIndicator(compacting = isCompacting)
                     }
                 }
             }
@@ -196,13 +204,14 @@ fun ArMessageStreamList(
                 ArStreamColumn {
                     ArTimelineRow(
                         reversedItem, interactions, onInteraction, showTurnDiff, rollbackTargetId, onBeginRollback,
-                        runningAgentIds, reducedMotion,
+                        runningAgentIds, reversedItem.key == activeProcessKey,
+                        sessionWorking = sessionWorking,
                     )
                 }
             }
         }
         if (skeletonVisible) {
-            ArSkeletonList(reducedMotion = reducedMotion)
+            ArSkeletonList()
         }
     }
 }
@@ -236,16 +245,23 @@ private fun ArTimelineRow(
     rollbackTargetId: String?,
     onBeginRollback: ((String) -> Unit)?,
     runningAgentIds: Set<String>,
-    reducedMotion: Boolean,
+    isActiveProcess: Boolean = false,
+    sessionWorking: Boolean = false,
 ) {
     when (item) {
         is ArTimelineItem.Message ->
             ArMessageRow(
                 item.message, interactions, onInteraction, showTurnDiff, rollbackTargetId, onBeginRollback,
-                runningAgentIds, reducedMotion,
+                runningAgentIds, sessionWorking,
             )
         is ArTimelineItem.Tools -> {
+            val colors = LocalArColors.current
             var expanded by rememberSaveable { mutableStateOf(false) }
+            // 组里还有没跑完的调用（且会话仍在工作）→ 与工具行同规则：标题扫光，跑完即静止。
+            val active = sessionWorking && item.messages.any { msg ->
+                val state = msg.toolCall?.state
+                state is ToolCallState.Running || state is ToolCallState.Pending
+            }
             ArAccordionRow(
                 title = stringResource(Res.string.arui_timeline_tool_count, item.messages.size),
                 isExpanded = expanded,
@@ -253,13 +269,17 @@ private fun ArTimelineRow(
                 headPadding = 4.dp,
                 bodyPadding = 6.dp,
                 borderless = true,
+                titleFontSize = ArType.Body,
+                titleSweep = active,
+                titleColor = if (expanded) null else colors.textMuted,
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     item.messages.forEach { msg ->
                         key(msg.id) {
                             ArMessageRow(
                                 msg, interactions, onInteraction, showTurnDiff,
-                                runningAgentIds = runningAgentIds, reducedMotion = reducedMotion,
+                                runningAgentIds = runningAgentIds,
+                                sessionWorking = sessionWorking,
                             )
                         }
                     }
@@ -267,21 +287,27 @@ private fun ArTimelineRow(
             }
         }
         is ArTimelineItem.Process -> {
+            val colors = LocalArColors.current
             var expanded by rememberSaveable { mutableStateOf(false) }
             ArAccordionRow(
-                title = stringResource(Res.string.worktrace_summary_title),
+                title = stringResource(
+                    if (isActiveProcess) Res.string.worktrace_summary_active else Res.string.worktrace_summary_title,
+                ),
                 isExpanded = expanded,
                 onToggle = { expanded = !expanded },
                 headPadding = 4.dp,
                 bodyPadding = 6.dp,
                 borderless = true,
+                titleFontSize = ArType.Body,
+                titleSweep = isActiveProcess,
+                titleColor = if (expanded) null else colors.textMuted,
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     item.items.forEach { child ->
                         key(child.key) {
                             ArTimelineRow(
                                 child, interactions, onInteraction, showTurnDiff, rollbackTargetId, onBeginRollback,
-                                runningAgentIds, reducedMotion,
+                                runningAgentIds, sessionWorking = sessionWorking,
                             )
                         }
                     }
@@ -306,7 +332,7 @@ private fun ArMessageRow(
     rollbackTargetId: String? = null,
     onBeginRollback: ((String) -> Unit)? = null,
     runningAgentIds: Set<String> = emptySet(),
-    reducedMotion: Boolean = false,
+    sessionWorking: Boolean = false,
 ) {
     val toolCall = msg.toolCall
     val artifact = msg.artifact
@@ -314,16 +340,29 @@ private fun ArMessageRow(
     when (val card = msg.interaction) {
         is ArConversationInteraction.Question -> ArQuestionCard(
             request = card.request, answers = card.answers, declined = card.declined,
+            declineReason = card.declineReason,
             submitting = card.key in interactions.submitting, failed = card.key in interactions.failed,
             expired = card.key in interactions.expired,
             failureReason = interactions.failureReasons[card.key],
             onSubmit = { onInteraction(ArWorkspaceIntent.AnswerQuestion(card.key, it)) },
-            onDecline = { onInteraction(ArWorkspaceIntent.AnswerQuestion(card.key, emptyList())) },
+            onDecline = { reason -> onInteraction(ArWorkspaceIntent.DeclineQuestion(card.key, reason)) },
         )
         is ArConversationInteraction.Plan -> ArPlanApprovalCard(
             request = card.request, submitting = card.key in interactions.submitting, failed = card.key in interactions.failed,
             onView = { onInteraction(ArWorkspaceIntent.OpenPlanDocument(card.request)) },
             onDecision = { onInteraction(ArWorkspaceIntent.DecidePlan(card.key, it)) },
+        )
+        is ArConversationInteraction.PlanVoid -> ArPlanVoidCard(
+            planId = card.request.planId,
+            title = card.request.title,
+            reason = card.request.reason,
+            version = card.request.version,
+            outcome = card.outcome,
+            submitting = card.key in interactions.submitting,
+            failed = card.key in interactions.failed,
+            failureReason = interactions.failureReasons[card.key],
+            onView = { onInteraction(ArWorkspaceIntent.OpenPlanDetail(projectId = "", planId = card.request.planId)) },
+            onDecision = { onInteraction(ArWorkspaceIntent.DecidePlanVoid(card.key, it)) },
         )
         is ArConversationInteraction.Execution -> ArExecutionApprovalCard(
             request = card.request,
@@ -336,7 +375,6 @@ private fun ArMessageRow(
             is ArSubagentEvent.Dispatched -> ArSubagentDispatchCard(
                 agents = event.agents,
                 runningAgentIds = runningAgentIds,
-                reducedMotion = reducedMotion,
                 onOpenAgent = { onInteraction(ArWorkspaceIntent.OpenSubagentPanel(it)) },
             )
             is ArSubagentEvent.Reported -> ArSubagentReportCard(event.agent, onOpenAgent = { onInteraction(ArWorkspaceIntent.OpenSubagentPanel(event.agent.id)) })
@@ -349,7 +387,7 @@ private fun ArMessageRow(
                 toolCall != null -> ArWithTurnDiff(msg, showTurnDiff, onInteraction) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (msg.content.isNotBlank()) ArAssistantBubble(msg)
-                        ArTimelineToolRow(toolCall)
+                        ArTimelineToolRow(toolCall, sessionWorking)
                     }
                 }
                 artifact != null -> ArWithTurnDiff(msg, showTurnDiff, onInteraction) {

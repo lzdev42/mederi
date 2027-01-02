@@ -51,6 +51,8 @@ import xyz.mederi.ui.aeroui.components.ArButton
 import xyz.mederi.ui.aeroui.components.ArButtonVariant
 import xyz.mederi.ui.aeroui.components.ArIconButton
 import xyz.mederi.ui.aeroui.components.ArMarkdown
+import xyz.mederi.ui.aeroui.components.ArTextField
+import xyz.mederi.ui.aeroui.theme.ArControlSize
 import xyz.mederi.ui.aeroui.theme.ArDimens
 import xyz.mederi.ui.aeroui.theme.LocalArColors
 import xyz.mederi.ui.aeroui.tools.ArDrawerSide
@@ -121,13 +123,11 @@ fun ArDocDrawer(
                             onClick = { onDelete(doc) },
                             contentDescription = stringResource(Res.string.ar_doc_delete),
                             tint = colors.textMuted,
-                            size = 26.dp
-                        )
+                            size = ArControlSize.M)
                         ArIconButton(
                             icon = FeatherIcons.X,
                             onClick = onClose,
-                            size = 26.dp
-                        )
+                            size = ArControlSize.M)
                     }
                 }
 
@@ -245,18 +245,12 @@ fun ArDocDrawer(
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    OutlinedTextField(
+                    ArTextField(
                         value = editNote,
                         onValueChange = { editNote = it },
-                        placeholder = {
-                            Text(stringResource(Res.string.ar_doc_revision_note_placeholder), fontSize = 12.sp)
-                        },
-                        singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = colors.accent,
-                            unfocusedBorderColor = colors.borderSubtle
-                        )
+                        placeholder = stringResource(Res.string.ar_doc_revision_note_placeholder),
+                        size = ArControlSize.L,
                     )
 
                     Spacer(modifier = Modifier.height(14.dp))

@@ -17,7 +17,7 @@ import xyz.mederi.core.contract.models.SandboxSettings
 import xyz.mederi.core.contract.models.SubagentConfigItem
 import xyz.mederi.core.contract.models.UpdateSubagentConfigInput
 import xyz.mederi.core.contract.models.UsageStatistics
-import xyz.mederi.ui.UiMessage
+import xyz.mederi.ui.common.UiMessage
 import xyz.mederi.ui.aeroui.ArWorkspaceItem
 import xyz.mederi.ui.aeroui.theme.ArThemeMode
 
@@ -85,7 +85,7 @@ data class ArRemoteSettingsData(
     val tunnelRunning: Boolean = false,
     val publicUrl: String? = null,
     val supported: Boolean = true,
-    /** 宿主 server 真状态（ArUI 自有映射，不依赖老 UI 的 RemoteServerUiState）。 */
+    /** 宿主 server 真状态（ArUI 自有映射）。 */
     val serverState: ArRemoteServerState = ArRemoteServerState.Idle,
     /** 宿主实际监听端口（0 = 宿主未提供/未启动）。 */
     val port: Int = 0,
@@ -104,7 +104,7 @@ sealed interface ArRemoteServerState {
     data class Failed(val reason: UiMessage) : ArRemoteServerState
 }
 
-/** 隧道状态的 ArUI 映射：与 server 同理，不把老 UI 状态类型漏进 ArUI 数据层。 */
+/** 隧道状态的 ArUI 映射：与 server 同理，保持 ArUI 数据层自持。 */
 @Immutable
 sealed interface ArTunnelState {
     data object Idle : ArTunnelState
@@ -121,7 +121,6 @@ data class ArSettingsData(
     val agentConcurrency: Int = 2,
     val theme: ArThemeMode = ArThemeMode.DARK,
     val language: String = "",
-    val reducedMotion: Boolean = false,
     val sandboxes: Map<String, SandboxSettings> = emptyMap(),
     val sandboxStatuses: Map<String, SandboxStatusInfo> = emptyMap(),
     val remote: ArRemoteSettingsData = ArRemoteSettingsData(),
@@ -150,7 +149,6 @@ data class ArSettingsScreenState(
 sealed interface ArSettingsCommand {
     data class SetTheme(val theme: ArThemeMode) : ArSettingsCommand
     data class SetLanguage(val language: String) : ArSettingsCommand
-    data class SetReducedMotion(val enabled: Boolean) : ArSettingsCommand
     data class CreateProvider(val input: CreateCustomProviderInput) : ArSettingsCommand
     data class AddBuiltinProvider(val name: String, val apiKey: String) : ArSettingsCommand
     data class ConfigureProvider(val providerId: String, val input: ProviderUpdateInput) : ArSettingsCommand

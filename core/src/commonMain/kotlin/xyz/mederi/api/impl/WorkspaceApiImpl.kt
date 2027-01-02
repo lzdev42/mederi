@@ -104,7 +104,7 @@ class WorkspaceApiImpl(
         sessionId: String,
         archived: Boolean,
         requestId: String
-    ): WorkspaceOperation = mederiCall {
+    ): Unit = mederiCall {
         workspaceManager.setConversationArchived(sessionId, archived, requestId)
     }
 

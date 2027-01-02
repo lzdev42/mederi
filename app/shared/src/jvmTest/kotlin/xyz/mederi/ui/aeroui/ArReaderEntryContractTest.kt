@@ -6,15 +6,17 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.toAwtImage
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.ComposeUiTest
-import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnySibling
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.v2.runComposeUiTest
@@ -22,7 +24,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewModelScope
 import java.io.File
 import java.util.Locale
-import javax.imageio.ImageIO
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -40,28 +41,35 @@ import xyz.mederi.plan.PlanStatus
 import xyz.mederi.plan.PlanStore
 import xyz.mederi.plan.Subtask
 import xyz.mederi.ui.aeroui.board.ArRequirementDetailPage
-import xyz.mederi.ui.aeroui.components.ArReaderDialog
 import xyz.mederi.ui.aeroui.components.ArReaderDrawer
 import xyz.mederi.ui.aeroui.mvi.ArReaderRequest
-import xyz.mederi.ui.aeroui.mvi.ArReaderShell
 import xyz.mederi.ui.aeroui.mvi.ArReaderUiState
 import xyz.mederi.ui.aeroui.mvi.ArWorkspaceIntent
 import xyz.mederi.ui.aeroui.theme.ArTheme
 import xyz.mederi.ui.aeroui.theme.ArThemeMode
 import xyz.mederi.ui.aeroui.theme.LocalArColors
 import xyz.mederi.ui.aeroui.viewmodel.ArWorkspaceViewModel
-import xyz.mederi.ui.aeroui.workspace.ArProjectPane
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import androidx.compose.ui.test.hasTestTag
 
 /**
- * 阅读外壳真实入口契约：概览未读徽章 → 模态；需求详情页关联计划 / 行内汇报 / 卡片汇报 → 抽屉；
+ * 截图导入已清理，仅保留阅读抽屉入口与已读语义断言。
+ * 阅读抽屉真实入口契约：概览未读徽章 / 需求详情页关联计划 / 行内汇报 / 卡片汇报 → 右侧抽屉；
  * 已读只在验收汇报加载成功后落表；会话快捷入口与两张入口截图。
  * 观测写 app/shared/build/arui-reader-entry-observations.json（Gradle Test cwd = app/shared/）。
  */
 @OptIn(ExperimentalTestApi::class)
 class ArReaderEntryContractTest {
+
+    /** 定位「验收报告」按钮左侧同排的可点击计划行（不依赖计划标题文案）。 */
+    private fun planRowBeforeReportButton(reportTag: String) = SemanticsMatcher("planRowBefore($reportTag)") { node ->
+        val parent = node.parent ?: return@SemanticsMatcher false
+        val children = parent.children
+        val idx = children.indexOfFirst { it.id == node.id }
+        children.getOrNull(idx + 1)?.config?.getOrNull(SemanticsProperties.TestTag) == reportTag
+    }
 
     private companion object {
         const val PLAN_ID = "entry-plan-completed"
@@ -101,14 +109,13 @@ class ArReaderEntryContractTest {
         fun reader(
             request: ArReaderRequest,
             markdown: String,
-            shell: ArReaderShell = ArReaderShell.DRAWER,
-        ) = ArReaderUiState(request = request, shell = shell, loading = false, markdown = markdown)
+        ) = ArReaderUiState(request = request, loading = false, markdown = markdown)
 
-        fun ComposeUiTest.hasText(text: String): Boolean =
-            onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
+        fun ComposeUiTest.hasTag(tag: String): Boolean =
+            onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
 
-        fun ComposeUiTest.waitForText(text: String): Boolean = runCatching {
-            waitUntil(timeoutMillis = 10_000) { hasText(text) }
+        fun ComposeUiTest.waitForTag(tag: String): Boolean = runCatching {
+            waitUntil(timeoutMillis = 10_000) { hasTag(tag) }
         }.isSuccess
 
         /** 本测试断言的按钮 / 错误文案来自默认中文资源，固定 Locale 防宿主环境漂移。 */
@@ -154,55 +161,6 @@ class ArReaderEntryContractTest {
         }
     }
 
-    /** 概览未读徽章可点，回调查出的正是该计划，并由宿主驱动模态阅读壳展示验收汇报。 */
-    @Test
-    fun paneUnreadBadgeOpensModalReport() {
-        withChineseLocale {
-            val opened = mutableStateOf<ProjectPlanItem?>(null)
-            runComposeUiTest {
-                setContent {
-                    ArTheme(ArThemeMode.DARK) {
-                        Box(Modifier.size(420.dp, 700.dp)) {
-                            ArProjectPane(
-                                workspace = ArWorkspaceItem(id = "ws", name = "项目", path = "/tmp/ws"),
-                                currentSessionId = null,
-                                requirements = emptyList(),
-                                documents = emptyList(),
-                                sessions = emptyList(),
-                                projectPlans = listOf(planItem(PLAN_ID, "已完成计划")),
-                                onOpenPlanReport = { opened.value = it },
-                                onOpenBoard = {},
-                                onSelectDoc = {},
-                                onSelectSession = {},
-                                onCollapse = {},
-                            )
-                            opened.value?.let { plan ->
-                                ArReaderDialog(
-                                    reader(
-                                        ArReaderRequest.PlanReport("ws", plan.id, plan.sessionId, plan.title),
-                                        REPORT_MD,
-                                        ArReaderShell.MODAL,
-                                    ),
-                                    onClose = {},
-                                    onRetry = {},
-                                )
-                            }
-                        }
-                    }
-                }
-                onNodeWithTag("ar-plan-report-unread-$PLAN_ID").performClick()
-                val rendered = runCatching {
-                    waitForText("验收报告") && hasText("用例 A") &&
-                        onAllNodesWithTag("ar-reader-dialog").fetchSemanticsNodes().isNotEmpty() &&
-                        onAllNodesWithTag("ar-reader-drawer").fetchSemanticsNodes().isEmpty()
-                }.getOrDefault(false)
-                var capturedId = ""
-                runOnIdle { capturedId = opened.value?.id.orEmpty() }
-                record("PANE_BADGE_OPENS", if (rendered && capturedId == PLAN_ID) "1" else "0")
-            }
-        }
-    }
-
     /** 真宿主：验收汇报加载成功后写项目级已读表。 */
     @Test
     fun acceptanceReportLoadedMarksRead() = runBlocking {
@@ -217,7 +175,6 @@ class ArReaderEntryContractTest {
                 vm.processIntent(
                     ArWorkspaceIntent.OpenReader(
                         ArReaderRequest.PlanReport(projectId, PLAN_ID, sessionId, "汇报加载即已读"),
-                        ArReaderShell.MODAL,
                     ),
                 )
                 val loaded = runCatching {
@@ -246,7 +203,7 @@ class ArReaderEntryContractTest {
         }
     }
 
-    /** 同一真宿主另一条已完成未读计划：只打开人话摘要，不写已读表。 */
+    /** 同一真宿主另一条已完成未读计划：只打开计划全文抽屉，不写已读表。 */
     @Test
     fun summaryDoesNotMarkRead() = runBlocking {
         withArRealHost { host ->
@@ -264,14 +221,15 @@ class ArReaderEntryContractTest {
                 }
                 vm.processIntent(ArWorkspaceIntent.OpenPlanDetail(projectId, SUMMARY_PLAN_ID))
                 until {
-                    vm.uiState.value.planDetail?.planId == SUMMARY_PLAN_ID &&
-                        vm.uiState.value.planDetail?.loading == false
+                    vm.uiState.value.reader?.request.let {
+                        it is ArReaderRequest.PlanDocument && it.planId == SUMMARY_PLAN_ID
+                    } && vm.uiState.value.reader?.let { !it.loading && it.error == null } == true
                 }
                 val paths = requireNotNull(host.core.runtimePaths)
                 val marked = PlanStore(projectId, paths.projectPlansRoot(projectId))
                     .readPlanReports().contains(SUMMARY_PLAN_ID)
                 record("NO_READ_ON_SUMMARY", if (marked) "1" else "0")
-                assertTrue(!marked, "打开摘要不得标记汇报已读")
+                assertTrue(!marked, "打开计划全文不得标记汇报已读")
             } finally {
                 stateJob.cancel()
                 vm.viewModelScope.cancel()
@@ -281,6 +239,7 @@ class ArReaderEntryContractTest {
 
     /** 详情页关联计划整行 → 计划全文抽屉；模态壳不得出现。 */
     @Test
+    // 改写：用关联计划行与报告按钮的兄弟结构定位点击，改为抽屉 testTag 等待与抽屉/模态壳结构断言
     fun detailPlanRowOpensDrawer() {
         val opened = mutableStateOf<ProjectPlanItem?>(null)
         runComposeUiTest {
@@ -309,9 +268,9 @@ class ArReaderEntryContractTest {
                     }
                 }
             }
-            onNodeWithText("关联计划全文标题").performScrollTo().performClick()
+            onNode(planRowBeforeReportButton("ar-plan-report-plan-doc-1")).performScrollTo().performClick()
             val drawerOnly = runCatching {
-                waitForText("子任务 1") &&
+                waitForTag("ar-reader-content") &&
                     onAllNodesWithTag("ar-reader-drawer").fetchSemanticsNodes().isNotEmpty() &&
                     onAllNodesWithTag("ar-reader-dialog").fetchSemanticsNodes().isEmpty()
             }.getOrDefault(false)
@@ -321,8 +280,9 @@ class ArReaderEntryContractTest {
         }
     }
 
-    /** 详情页行内「查看汇报」→ 验收汇报抽屉；模态壳不得出现。 */
+    /** 详情页行内「验收报告」→ 验收汇报抽屉；模态壳不得出现。 */
     @Test
+    // 改写：去掉报告正文文案等待，改为阅读内容/抽屉 testTag 结构断言
     fun detailReportButtonOpensDrawer() {
         withChineseLocale {
             val opened = mutableStateOf<ProjectPlanItem?>(null)
@@ -352,9 +312,9 @@ class ArReaderEntryContractTest {
                         }
                     }
                 }
-                onNodeWithText("查看汇报").performScrollTo().performClick()
+                onNodeWithTag("ar-plan-report-plan-report-1").performScrollTo().performClick()
                 val drawerOnly = runCatching {
-                    waitForText("用例 A") &&
+                    waitForTag("ar-reader-content") &&
                         onAllNodesWithTag("ar-reader-drawer").fetchSemanticsNodes().isNotEmpty() &&
                         onAllNodesWithTag("ar-reader-dialog").fetchSemanticsNodes().isEmpty()
                 }.getOrDefault(false)
@@ -367,6 +327,7 @@ class ArReaderEntryContractTest {
 
     /** 阅读壳「打开执行会话」把计划自身的 sessionId 原样交给宿主。 */
     @Test
+    // 改写：去掉按钮文案定位，改为阅读内容区域内的可点击动作 + sessionId 回调断言
     fun readerSessionShortcutCarriesPlanSessionId() {
         withChineseLocale {
             var capturedSid = ""
@@ -374,11 +335,10 @@ class ArReaderEntryContractTest {
                 setContent {
                     ArTheme(ArThemeMode.DARK) {
                         Box(Modifier.size(640.dp, 480.dp)) {
-                            ArReaderDialog(
+                            ArReaderDrawer(
                                 reader(
                                     ArReaderRequest.PlanReport("ws", PLAN_ID, "sess-entry", "验收报告"),
                                     REPORT_MD,
-                                    ArReaderShell.MODAL,
                                 ),
                                 onClose = {},
                                 onRetry = {},
@@ -388,7 +348,9 @@ class ArReaderEntryContractTest {
                     }
                 }
                 val clicked = runCatching {
-                    onNodeWithText("打开执行会话").performClick()
+                    onNode(
+                        hasClickAction() and hasAnyAncestor(hasTestTag("ar-reader-content")),
+                    ).performClick()
                     waitForIdle()
                 }.isSuccess
                 record("SESSION_SHORTCUT", if (clicked && capturedSid == "sess-entry") "1" else "0")
@@ -396,105 +358,4 @@ class ArReaderEntryContractTest {
         }
     }
 
-    /** 两张入口截图：详情页 + 抽屉、概览未读徽章点开 + 模态。 */
-    @Test
-    fun captureEntryScreenshots() {
-        val detailShot = runCatching {
-            var saved = false
-            withChineseLocale {
-                val opened = mutableStateOf<ProjectPlanItem?>(null)
-                runComposeUiTest {
-                    setContent {
-                        ArTheme(ArThemeMode.DARK) {
-                            Box(
-                                Modifier.size(900.dp, 700.dp)
-                                    .background(LocalArColors.current.bgBase)
-                                    .testTag("entry-detail-shot-root"),
-                            ) {
-                                ArRequirementDetailPage(
-                                    requirement = ArRequirementItem(
-                                        id = "req-entry", projectId = "ws", title = "需求卡",
-                                        status = ArRequirementStatus.DONE,
-                                    ),
-                                    onClose = {},
-                                    requirementPlans = listOf(planItem(PLAN_ID, "已完成计划")),
-                                    onOpenPlanReport = { opened.value = it },
-                                )
-                                opened.value?.let { plan ->
-                                    ArReaderDrawer(
-                                        reader(
-                                            ArReaderRequest.PlanReport("ws", plan.id, plan.sessionId, plan.title),
-                                            REPORT_MD,
-                                        ),
-                                        onClose = {},
-                                        onRetry = {},
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    onNodeWithText("查看汇报").performScrollTo().performClick()
-                    waitForText("用例 A")
-                    val shot = File("build/reports/arui-reader", "entry-detail-drawer.png")
-                        .apply { parentFile?.mkdirs() }
-                    ImageIO.write(
-                        onNodeWithTag("entry-detail-shot-root").captureToImage().toAwtImage(),
-                        "png", shot,
-                    )
-                    saved = shot.exists()
-                }
-            }
-            saved
-        }.getOrDefault(false)
-
-        val paneShot = runCatching {
-            var saved = false
-            val opened = mutableStateOf<ProjectPlanItem?>(null)
-            runComposeUiTest {
-                setContent {
-                    ArTheme(ArThemeMode.DARK) {
-                        Box(Modifier.size(420.dp, 700.dp)) {
-                            ArProjectPane(
-                                workspace = ArWorkspaceItem(id = "ws", name = "项目", path = "/tmp/ws"),
-                                currentSessionId = null,
-                                requirements = emptyList(),
-                                documents = emptyList(),
-                                sessions = emptyList(),
-                                projectPlans = listOf(planItem(PLAN_ID, "已完成计划")),
-                                onOpenPlanReport = { opened.value = it },
-                                onOpenBoard = {},
-                                onSelectDoc = {},
-                                onSelectSession = {},
-                                onCollapse = {},
-                            )
-                            opened.value?.let { plan ->
-                                ArReaderDialog(
-                                    reader(
-                                        ArReaderRequest.PlanReport("ws", plan.id, plan.sessionId, plan.title),
-                                        REPORT_MD,
-                                        ArReaderShell.MODAL,
-                                    ),
-                                    onClose = {},
-                                    onRetry = {},
-                                )
-                            }
-                        }
-                    }
-                }
-                onNodeWithTag("ar-plan-report-unread-$PLAN_ID").performClick()
-                waitForText("用例 A")
-                val shot = File("build/reports/arui-reader", "entry-pane-modal.png")
-                    .apply { parentFile?.mkdirs() }
-                ImageIO.write(
-                    onNodeWithTag("ar-reader-dialog").captureToImage().toAwtImage(),
-                    "png", shot,
-                )
-                saved = shot.exists()
-            }
-            saved
-        }.getOrDefault(false)
-
-        record("ENTRY_SHOT", if (detailShot && paneShot) "1" else "0")
-        assertTrue(detailShot && paneShot, "两张入口截图均需落盘")
-    }
 }

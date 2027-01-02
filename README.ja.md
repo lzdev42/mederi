@@ -23,8 +23,6 @@ Mederi™ は、Koog 実行エンジンの上に構築された Kotlin Multiplat
 ## ビルドとテスト
 
 ```bash
-./gradlew :inkcompose:jvmTest     # 主なテストの安全網
-./gradlew :inkcompose:assemble    # 全ターゲットのビルド
 ./gradlew :app:shared:jvmTest     # shared モジュールのテスト
 ./gradlew :core:jvmTest           # core のテスト
 ```

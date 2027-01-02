@@ -6,9 +6,9 @@ import kotlinx.serialization.json.Json
 import xyz.mederi.currentTimeMillis
 import xyz.mederi.core.contract.models.ProjectPlanItem
 import xyz.mederi.core.contract.models.ToolCallState
-import xyz.mederi.ui.PLAN_CREATION_TOOL_NAMES
+import xyz.mederi.ui.common.PLAN_CREATION_TOOL_NAMES
 import xyz.mederi.ui.aeroui.data.formatRelativeTime
-import xyz.mederi.ui.planCallIdentity
+import xyz.mederi.ui.common.planCallIdentity
 
 /** 从已持久化的本轮消息派生的生成物；[key] 供同轮去重（同一卡片保留最后一次状态）。 */
 @Immutable

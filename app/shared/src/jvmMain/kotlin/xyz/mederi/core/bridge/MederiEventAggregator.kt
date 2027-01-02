@@ -16,6 +16,7 @@ import xyz.mederi.core.contract.models.ConversationStatus
 import xyz.mederi.core.contract.models.ConversationWorkspaceInfo
 import xyz.mederi.core.contract.models.CoreEventType
 import xyz.mederi.core.contract.models.PlanApprovalRequest
+import xyz.mederi.core.contract.models.PlanVoidRequest
 import xyz.mederi.core.contract.models.QuestionRequest
 import xyz.mederi.core.contract.models.SubagentState
 import xyz.mederi.debug.DebugLog
@@ -158,6 +159,7 @@ object MederiEventAggregator {
     internal data class PlanApprovalHydration(
         val pending: PlanApprovalRequest?,
         val all: List<PlanApprovalRequest>,
+        val voidRequests: List<PlanVoidRequest> = emptyList(),
     )
 
     /**
@@ -223,6 +225,7 @@ object MederiEventAggregator {
             pendingPlanApproval = hydratedPlans.pending,
             pendingExecutionApprovals = executionApprovals(),
             planApprovals = hydratedPlans.all,
+            planVoidRequests = hydratedPlans.voidRequests,
             subagents = subagents(),
             pendingQuestion = livePending,
             requestCount = usage.requestCount,

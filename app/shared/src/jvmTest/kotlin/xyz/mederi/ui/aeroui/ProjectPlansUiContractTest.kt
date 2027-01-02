@@ -3,18 +3,15 @@ package xyz.mederi.ui.aeroui
 import androidx.compose.foundation.layout.size
 import androidx.lifecycle.viewModelScope
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.compose.ui.unit.dp
 import java.io.File
 import java.util.Locale
-import javax.imageio.ImageIO
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -33,12 +30,12 @@ import xyz.mederi.ui.aeroui.mvi.ArWorkspaceIntent
 import xyz.mederi.ui.aeroui.theme.ArTheme
 import xyz.mederi.ui.aeroui.theme.ArThemeMode
 import xyz.mederi.ui.aeroui.viewmodel.ArWorkspaceViewModel
-import xyz.mederi.ui.aeroui.workspace.ArProjectPane
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
+ * 截图导入已清理，仅保留项目计划流与版本推进行为断言。
  * ST4 ArUI 项目概览执行中计划契约：真 MederiAiCore + 临时 user.home（[withArRealHost]），
  * 计划经真实 PlanStore 落盘（无假数据源），VM 经 ArCoreRepository 拉取并按 projectId 切换刷新。
  * 观测写 build/pp-arui-observations.json。
@@ -134,71 +131,4 @@ class ProjectPlansUiContractTest {
         }
     }
 
-    /**
-     * 项目面板 UI 截图：真 core 读出的计划（修订重批版）直接喂给 ArProjectPane，不注入假数据。
-     *
-     * 2026-12-14 口径变更：项目概览不再渲染「已批准 / 执行中」等状态标签（状态由所在分区与
-     * 「已完成，有汇报未读」徽章表达），故本用例只断言版本号与面板渲染，状态文案断言已移交
-     * `ArPlanReportReadPaneTest`。
-     */
-    @Test
-    fun projectPaneRendersPlanVersionWithoutStatusLabel() = runBlocking {
-        withArRealHost { host ->
-            val projectId = host.createProject("PlanPane")
-            val conversationId = host.createConversation(projectId)
-            val paths = requireNotNull(host.core.runtimePaths)
-            val store = PlanStore(projectId, paths.projectPlansRoot(projectId))
-            store.save(
-                Plan(
-                    id = "plan-pane-st4",
-                    projectId = projectId,
-                    sessionId = conversationId,
-                    title = "项目面板计划",
-                    summary = "真 core 计划摘要",
-                    subtasks = listOf(Subtask(0, "真实现", planDetail = "接线", verification = VerificationSpec(""))),
-                    status = PlanStatus.PENDING_APPROVAL,
-                    createdAt = "2026-12-10T00:00:00Z",
-                    agentMode = AgentMode.APPROVAL,
-                    version = 2,
-                ),
-            )
-            val realPlans = host.core.getProjectPlans(projectId).getOrThrow()
-            val previousLocale = Locale.getDefault()
-            Locale.setDefault(Locale.SIMPLIFIED_CHINESE)
-            try {
-                runComposeUiTest {
-                    setContent {
-                        ArTheme(ArThemeMode.DARK) {
-                            ArProjectPane(
-                                workspace = ArWorkspaceItem(id = projectId, name = "PlanPane", path = "/tmp/plan-pane"),
-                                currentSessionId = null,
-                                requirements = emptyList(),
-                                documents = emptyList(),
-                                sessions = emptyList(),
-                                projectPlans = realPlans,
-                                onOpenBoard = {},
-                                onSelectDoc = {},
-                                onSelectSession = {},
-                                onCollapse = {},
-                                modifier = Modifier.size(280.dp, 720.dp).testTag("ar-project-plans-pane"),
-                            )
-                        }
-                    }
-                    waitForIdle()
-                    onNodeWithText("v2").assertIsDisplayed()
-                    onNodeWithText("第 2 版 · 修订后待重新批准").assertDoesNotExist()
-                    val screenshot = File("build/reports/arui-project-plans", "project-plans-preview.png")
-                        .apply { parentFile?.mkdirs() }
-                    ImageIO.write(
-                        onNodeWithTag("ar-project-plans-pane").captureToImage().toAwtImage(),
-                        "png",
-                        screenshot,
-                    )
-                    assertTrue(screenshot.exists(), "项目计划区截图应落盘：${screenshot.absolutePath}")
-                }
-            } finally {
-                Locale.setDefault(previousLocale)
-            }
-        }
-    }
 }

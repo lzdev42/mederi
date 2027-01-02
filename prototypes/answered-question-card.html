@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>已回答问答卡 · 一眼可辨设计演示</title>
+<style>
+  :root{
+    --bg:#0B0D0E;
+    --surface:#161A1C;
+    --surface-strong:#1B2023;
+    --input:#161A1C;
+    --line:rgba(255,255,255,.055);
+    --line-strong:rgba(255,255,255,.10);
+    --text:#E9EDEB;
+    --text-2:#A3ADA8;
+    --text-3:#6F7A75;
+    --accent:#8FBCA8;
+    --accent-strong:#AAD4C2;
+    --accent-solid:#6FA08B;
+    --accent-tint:rgba(143,188,168,.13);
+    --amber:#D6B170;
+    --amber-tint:rgba(214,177,112,.13);
+    --neutral-tint:rgba(255,255,255,.05);
+  }
+  *{box-sizing:border-box;margin:0;padding:0;}
+  body{
+    background:var(--bg);color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",Roboto,sans-serif;
+    display:flex;align-items:center;justify-content:center;padding:20px;min-height:100vh;
+    -webkit-font-smoothing:antialiased;
+  }
+  button{font:inherit;color:inherit;background:none;border:none;cursor:pointer;}
+  svg{display:block;}
+
+  .stage{display:flex;flex-direction:column;gap:12px;align-items:center;}
+  .demobar{display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--text-3);}
+  .dbtn{height:30px;padding:0 14px;border-radius:999px;border:1px solid var(--line);color:var(--text-2);font-size:12px;transition:all .14s ease;}
+  .dbtn:hover{color:var(--text);border-color:var(--line-strong);}
+  .dbtn.on{background:var(--accent-tint);border-color:rgba(143,188,168,.36);color:var(--accent-strong);}
+  .demobar .sep{width:1px;height:16px;background:var(--line);margin:0 4px;}
+  .demobar .hint{font-size:11px;color:var(--text-3);margin-left:6px;}
+
+  .app{
+    width:min(560px, calc(100vw - 32px));border-radius:14px;overflow:hidden;
+    background:var(--bg);border:1px solid var(--line);
+    display:flex;flex-direction:column;box-shadow:0 24px 60px rgba(0,0,0,.45);
+  }
+  .chat-scroll{padding:20px 18px;display:flex;flex-direction:column;gap:12px;}
+  .col{display:none;flex-direction:column;gap:14px;}
+  .col.on{display:flex;}
+  .caption{font-size:11px;color:var(--text-3);margin-bottom:-6px;padding-left:2px;}
+
+  /* ── 卡片外壳 ── */
+  .card{border-radius:12px;overflow:hidden;border:1px solid transparent;}
+  .card.pending{background:var(--surface-strong);}
+  .card.done{background:var(--surface);}
+  .head{display:flex;align-items:center;gap:6px;height:36px;padding:0 10px;cursor:pointer;user-select:none;}
+  .head .ic{flex:none;}
+  .head .ttl{font-size:13px;font-weight:500;max-lines:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .head .tag{font-size:11px;color:var(--text-2);white-space:nowrap;}
+  .head .spacer{flex:1;}
+  .badge{font-size:10px;font-weight:600;padding:2.5px 7px;border-radius:999px;white-space:nowrap;}
+  .badge-pending{background:var(--accent-tint);color:var(--accent-strong);}
+  .badge-answered{background:var(--neutral-tint);color:var(--text-2);}
+  .badge-declined{background:var(--amber-tint);color:var(--amber);}
+  .chev{flex:none;color:var(--text-3);transition:transform .16s ease;}
+  .card.collapsed .chev{transform:rotate(-90deg);}
+  .card.collapsed .body{display:none;}
+
+  .body{padding:2px 12px 12px;display:flex;flex-direction:column;gap:8px;}
+
+  /* ── 待答表单态 ── */
+  .pending .ttl{color:var(--text);}
+  .pending .ic{color:var(--accent-strong);}
+  .prompt{font-size:14px;color:var(--text);line-height:1.5;}
+  .opt{display:flex;align-items:center;gap:6px;min-height:36px;padding:8px 12px;border-radius:8px;background:var(--input);border:1px solid var(--line);}
+  .opt .dot{width:12px;height:12px;border-radius:50%;border:1px solid var(--text-3);flex:none;}
+  .opt .txt{font-size:13px;color:var(--text);}
+  .field{border:1px solid var(--line);border-radius:8px;background:var(--input);color:var(--text-3);font-size:13px;padding:9px 11px;}
+  .actions{display:flex;justify-content:flex-end;align-items:center;gap:8px;padding-top:2px;}
+  .btn{height:30px;padding:0 12px;border-radius:8px;font-size:12px;}
+  .btn.ghost{color:var(--text-2);}
+  .btn.ghost:hover{color:var(--text);}
+  .btn.outline{border:1px solid var(--line-strong);color:var(--text);}
+  .btn.primary{background:var(--accent-tint);color:var(--accent-strong);border:1px solid rgba(143,188,168,.36);}
+
+  /* ── 提案：记录态 ── */
+  .done .ttl{color:var(--text-2);}
+  .done .ic{color:var(--text-3);}
+  .done .prompt{color:var(--text-2);}
+  .done .opt{background:transparent;border-color:transparent;min-height:30px;padding:6px 11px;}
+  .done .opt .txt{color:var(--text-3);font-size:13px;}
+  .done .opt .dot{border-color:var(--text-3);}
+  .done .opt.sel{background:var(--accent-tint);border:1px solid rgba(143,188,168,.36);}
+  .done .opt.sel .txt{color:var(--text);}
+  .done .opt.sel .dot{background:var(--accent-solid);border-color:var(--accent-solid);}
+  .done .answer-box{border:1px solid var(--line);border-radius:8px;background:var(--input);color:var(--text-2);font-size:13px;padding:8px 11px;align-self:flex-start;min-width:180px;}
+  .done .pager{display:flex;justify-content:flex-end;gap:10px;padding-top:2px;}
+  .done .pager button{font-size:12px;color:var(--text-3);}
+  .done .pager button:hover{color:var(--text-2);}
+
+  /* ── 提案 B：收起一行 ── */
+  .summary{font-size:12px;color:var(--text-3);margin-left:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .note{font-size:11px;color:var(--text-3);line-height:1.6;}
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="demobar">
+    <button class="dbtn on" data-col="now">现在</button>
+    <button class="dbtn" data-col="propA">提案 A · 状态化外观</button>
+    <button class="dbtn" data-col="propAB">提案 A+B · 已答默认收起</button>
+    <span class="hint">点卡片头部可展开 / 收起</span>
+  </div>
+
+  <div class="app">
+    <div class="chat-scroll">
+
+      <!-- ───────────── 现在 ───────────── -->
+      <div class="col on" id="now">
+        <div class="caption">现在：待答卡与已回答卡只差徽标那两个字，外形几乎一模一样</div>
+
+        <!-- 待答 -->
+        <div class="card pending" onclick="toggle(this)">
+          <div class="head">
+            <svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+            <span class="ttl">交互提问 1/2</span>
+            <span class="tag">单选</span>
+            <span class="spacer"></span>
+            <span class="badge badge-pending">未回答</span>
+            <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+          </div>
+          <div class="body">
+            <div class="prompt">用哪种方式修？</div>
+            <div class="opt"><span class="dot"></span><span class="txt">方案 A</span></div>
+            <div class="opt"><span class="dot"></span><span class="txt">方案 B</span></div>
+            <div class="field">输入自定义回答…</div>
+            <div class="actions">
+              <button class="btn ghost">拒绝</button>
+              <button class="btn primary">下一步</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 已回答（现在） -->
+        <div class="card done" style="background:var(--surface-strong)" onclick="toggle(this)">
+          <div class="head">
+            <svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--accent-strong)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+            <span class="ttl" style="color:var(--text)">交互提问 1/2</span>
+            <span class="tag">单选</span>
+            <span class="spacer"></span>
+            <span class="badge badge-pending">已回答</span>
+            <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+          </div>
+          <div class="body">
+            <div class="prompt">用哪种方式修？</div>
+            <div class="opt" style="background:var(--accent-tint);border:1px solid rgba(143,188,168,.36)"><span class="dot" style="background:var(--accent-solid);border-color:var(--accent-solid)"></span><span class="txt" style="color:var(--text)">方案 B</span></div>
+            <div class="opt"><span class="dot"></span><span class="txt">方案 A</span></div>
+            <div class="actions"><button class="btn outline">下一步</button></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ───────────── 提案 A ───────────── -->
+      <div class="col" id="propA">
+        <div class="caption">提案 A：待答 = 表单（浮起、强调色、可点），已答 = 记录（沉下去、中性色、只读）</div>
+
+        <!-- 待答（不变） -->
+        <div class="card pending" onclick="toggle(this)">
+          <div class="head">
+            <svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+            <span class="ttl">交互提问 1/2</span>
+            <span class="tag">单选</span>
+            <span class="spacer"></span>
+            <span class="badge badge-pending">未回答</span>
+            <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+          </div>
+          <div class="body">
+            <div class="prompt">用哪种方式修？</div>
+            <div class="opt"><span class="dot"></span><span class="txt">方案 A</span></div>
+            <div class="opt"><span class="dot"></span><span class="txt">方案 B</span></div>
+            <div class="field">输入自定义回答…</div>
+            <div class="actions">
+              <button class="btn ghost">拒绝</button>
+              <button class="btn primary">下一步</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 已回答（提案） -->
+        <div class="card done" onclick="toggle(this)">
+          <div class="head">
+            <svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+            <span class="ttl">交互提问 1/2</span>
+            <span class="spacer"></span>
+            <span class="badge badge-answered">已回答</span>
+            <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+          </div>
+          <div class="body">
+            <div class="prompt">用哪种方式修？</div>
+            <div class="opt"><span class="dot"></span><span class="txt">方案 A</span></div>
+            <div class="opt sel"><span class="dot"></span><span class="txt">方案 B</span></div>
+            <div class="pager"><button>上一题</button><button>下一题 ›</button></div>
+          </div>
+        </div>
+
+        <!-- 已拒绝（提案） -->
+        <div class="card done" onclick="toggle(this)">
+          <div class="head">
+            <svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
+            <span class="ttl">交互提问 1/2</span>
+            <span class="spacer"></span>
+            <span class="badge badge-declined">已拒绝回答</span>
+            <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+          </div>
+          <div class="body">
+            <div class="prompt">用哪种方式修？</div>
+            <div class="opt"><span class="dot"></span><span class="txt">方案 A</span></div>
+            <div class="opt"><span class="dot"></span><span class="txt">方案 B</span></div>
+            <div class="answer-box">不想改</div>
+          </div>
+        </div>
+
+        <div class="note">A 的要点：✓ / ✗ 图标；已答徽标中性色（未答仍强调色）；已答头去掉题型标签；题干与文字降一级；未选项不再像输入框（无底无框）；外壳从浮起的 strong 面换成平的 surface 面。</div>
+      </div>
+
+      <!-- ───────────── 提案 A+B ───────────── -->
+      <div class="col" id="propAB">
+        <div class="caption">提案 A+B：已答只能在点开后才展开（默认收成一行，带答案摘要）</div>
+
+        <div class="card done" onclick="toggle(this)">
+          <div class="head">
+            <svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+            <span class="ttl">交互提问 1/2</span>
+            <span class="summary">方案 B</span>
+            <span class="spacer"></span>
+            <span class="badge badge-answered">已回答</span>
+            <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+          </div>
+          <div class="body">
+            <div class="prompt">用哪种方式修？</div>
+            <div class="opt"><span class="dot"></span><span class="txt">方案 A</span></div>
+            <div class="opt sel"><span class="dot"></span><span class="txt">方案 B</span></div>
+          </div>
+        </div>
+        <div class="card done collapsed" onclick="toggle(this)">
+          <div class="head">
+            <svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
+            <span class="ttl">交互提问 1/2</span>
+            <span class="spacer"></span>
+            <span class="badge badge-declined">已拒绝回答</span>
+            <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+          </div>
+          <div class="body">
+            <div class="prompt">用哪种方式修？</div>
+            <div class="answer-box">不想改</div>
+          </div>
+        </div>
+        <div class="note">B 是在 A 之上把已答 / 已拒绝卡的默认状态改成收起（一行头）：头部带答案摘要（或「已拒绝」无摘要），点一下再展开。</div>
+      </div>
+
+    </div>
+  </div>
+</div>
+
+<script>
+  function toggle(card){ card.classList.toggle('collapsed'); }
+  document.querySelectorAll('.dbtn').forEach(function(btn){
+    btn.addEventListener('click', function(){
+      document.querySelectorAll('.dbtn').forEach(function(b){ b.classList.remove('on'); });
+      btn.classList.add('on');
+      document.querySelectorAll('.col').forEach(function(c){ c.classList.remove('on'); });
+      document.getElementById(btn.dataset.col).classList.add('on');
+    });
+  });
+</script>
+</body>
+</html>

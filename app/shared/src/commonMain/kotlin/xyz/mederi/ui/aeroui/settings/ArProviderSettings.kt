@@ -48,7 +48,7 @@ import xyz.mederi.ui.aeroui.components.ArSurface
 import xyz.mederi.ui.aeroui.components.ArSwitch
 import xyz.mederi.ui.aeroui.theme.ArDimens
 import xyz.mederi.ui.aeroui.theme.LocalArColors
-import xyz.mederi.ui.components.formatReasoningLevelLabel
+import xyz.mederi.ui.common.formatReasoningLevelLabel
 
 @Composable
 internal fun ArProviderSettings(

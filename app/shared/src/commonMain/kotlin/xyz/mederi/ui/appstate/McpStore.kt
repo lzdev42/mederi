@@ -17,7 +17,7 @@ import mederi.app.shared.generated.resources.mcp_validate_failed
 import xyz.mederi.core.contract.AiCore
 import xyz.mederi.core.contract.models.McpServerItem
 import xyz.mederi.ui.DebugLog
-import xyz.mederi.ui.UiMessage
+import xyz.mederi.ui.common.UiMessage
 
 /**
  * MCP 服务唯一真理源（Single Source of Truth）。
@@ -56,7 +56,7 @@ class McpStore(
             _isRefreshing.value = true
             try {
                 DebugLog.info("McpStore", "refreshMcpServers started. aiCore.isReady=${aiCore.isReady.value}")
-                val res = aiCore.listMcpServers()
+                val res = aiCore.listMcpServers("")
                 if (res.isSuccess) {
                     val list = res.getOrDefault(emptyList())
                     DebugLog.info("McpStore", "refreshMcpServers success. Found ${list.size} servers: ${list.map { it.name }}")
@@ -77,7 +77,7 @@ class McpStore(
     fun toggleEnabled(name: String, enabled: Boolean) {
         scope.launch {
             _mcpServers.value = _mcpServers.value.map { if (it.name == name) it.copy(enabled = enabled) else it }
-            val res = aiCore.setMcpServerEnabled(name, enabled)
+            val res = aiCore.setMcpServerEnabledForProject("", name, enabled)
             if (res.isFailure) {
                 _errorMessage.value = res.exceptionOrNull()?.message?.let { UiMessage(Res.string.err_generic, listOf(it)) }
                     ?: UiMessage(Res.string.mcp_toggle_failed)

@@ -18,7 +18,8 @@ data class Question(
     val id: String,
     val prompt: String,
     val options: List<String> = emptyList(),
-    val multiSelect: Boolean = false
+    val multiSelect: Boolean = false,
+    val description: String = ""
 )
 
 /**
@@ -26,10 +27,12 @@ data class Question(
  *
  * @param answers 每个问题的答案列表（多选时有多个）。顺序与 questions 列表一致。
  * @param rejected 用户拒绝回答
+ * @param reason 拒绝时用户填写的原因
  */
 data class QuestionResult(
     val answers: List<List<String>>,
-    val rejected: Boolean = false
+    val rejected: Boolean = false,
+    val reason: String? = null
 )
 
 /** 当前挂起的一条提问请求（core 内存真相，Bridge 据此构建快照）。 */
@@ -107,9 +110,9 @@ open class QuestionRequester(
         return true
     }
 
-    fun reject(questionId: String): Boolean {
+    fun reject(questionId: String, reason: String? = null): Boolean {
         val entry = pending.remove(questionId) ?: return false
-        entry.deferred.complete(QuestionResult(answers = emptyList(), rejected = true))
+        entry.deferred.complete(QuestionResult(answers = emptyList(), rejected = true, reason = reason))
         if (lastRequestedId.get() == questionId) lastRequestedId.set(null)
         // 与 [resolve] 对称：拒绝也补发 QUESTION_RESOLVED 事件，UI 据此清除问题卡片。
         // 契约层无独立 reject 通道，UI 拒绝当前走 resolveQuestion(emptyList)；

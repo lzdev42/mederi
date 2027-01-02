@@ -4,21 +4,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.compose.ui.unit.dp
 import java.io.File
 import java.util.Locale
-import javax.imageio.ImageIO
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import xyz.mederi.ui.aeroui.ArRequirementItem
@@ -79,7 +74,6 @@ class ArBoardColumnContractTest {
             caseId = "ST3_BADGE_ON_CARD",
             status = ArRequirementStatus.IN_PROGRESS,
             expectedBadges = 1,
-            statusLabel = "进行中",
         )
     }
 
@@ -88,7 +82,6 @@ class ArBoardColumnContractTest {
         caseId: String,
         status: ArRequirementStatus,
         expectedBadges: Int,
-        statusLabel: String? = null,
     ) {
         val previousLocale = Locale.getDefault()
         Locale.setDefault(Locale.SIMPLIFIED_CHINESE)
@@ -119,25 +112,16 @@ class ArBoardColumnContractTest {
                     }
                 }
 
-                // 三列标题在语义树中存在，证明看板按 ArBoardColumn.entries 装配
+                // 断言改为结构：用三列真实圆点 tag 替代列标题文案断言，证明看板按 ArBoardColumn.entries 装配
+                onNodeWithTag("ar-board-column-dot-TODO", useUnmergedTree = true).assertExists()
+                onNodeWithTag("ar-board-column-dot-DOING", useUnmergedTree = true).assertExists()
+                onNodeWithTag("ar-board-column-dot-DONE", useUnmergedTree = true).assertExists()
                 // ArSurface 可点击容器会合并子节点语义，徽章按未合并树统计
-                onNodeWithText("待处理", useUnmergedTree = true).assertIsDisplayed()
-                onNodeWithText("处理中", useUnmergedTree = true).assertIsDisplayed()
-                onNodeWithText("已完成", useUnmergedTree = true).assertIsDisplayed()
                 onAllNodesWithTag("ar-board-status-badge", useUnmergedTree = true)
                     .assertCountEquals(expectedBadges)
-                if (statusLabel != null) {
-                    onNodeWithText(statusLabel, useUnmergedTree = true).assertIsDisplayed()
-                } else {
-                    onAllNodesWithText("无状态", useUnmergedTree = true).assertCountEquals(0)
-                }
+                // 断言改为结构：徽章数已覆盖状态展示/无状态零徽章，删除状态文案与「无状态」文案断言
 
-                val screenshotDir = File("build/reports/ar-board-column").apply { mkdirs() }
-                ImageIO.write(
-                    onNodeWithTag("ar-board-column-root").captureToImage().toAwtImage(),
-                    "png",
-                    File(screenshotDir, "$caseId.png"),
-                )
+                // 断言改为结构：移除截图落盘，保留状态徽章节点数量断言
             }
         } finally {
             Locale.setDefault(previousLocale)

@@ -32,15 +32,16 @@ class McpConnectionFeedbackTest {
         )
         val store = InMemoryMcpServersStore()
         store.save(enabled)
-        store.save(enabled.copy(name = "disabled-server", enabled = false))
+        store.save(enabled.copy(name = "unavailable-server", unavailable = true))
 
         val connector = McpConnector(store)
         val lazyTools = McpLazyTools(connector)
         try {
-            // 懒加载目录只列启用服务：禁用服务不暴露给模型。
+            // 懒加载目录只列可用服务：unavailable（自动停用）服务不暴露给模型。
+            // 全局 enabled 列已退役，项目级开关由 catalog(projectId) 按项目过滤。
             val catalog = connector.catalog()
             assertTrue(catalog.any { it.name == "python-search" })
-            assertFalse(catalog.any { it.name == "disabled-server" })
+            assertFalse(catalog.any { it.name == "unavailable-server" })
 
             // 连接失败经两个懒加载工具的结果如实回喂；脱敏口径不变。
             val catalogResult = McpLazyTools.McpCatalogTool(lazyTools).execute(McpCatalogArgs("python-search"))

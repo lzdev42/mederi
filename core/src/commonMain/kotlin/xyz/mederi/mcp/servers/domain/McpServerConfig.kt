@@ -20,7 +20,9 @@ data class McpServerConfig(
     val name: String,
     val enabled: Boolean = true,
     val raw: JsonElement,
-    val connection: McpConnection
+    val connection: McpConnection,
+    /** 服务自身不可用（调用连接失败被自动停用）。全局、与项目关闭正交；仅手动重新检测成功清除。 */
+    val unavailable: Boolean = false,
 )
 
 /**

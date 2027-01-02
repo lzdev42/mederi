@@ -6,7 +6,6 @@ import xyz.mederi.core.contract.models.CoreEventType
 import xyz.mederi.core.contract.models.SubagentBlock
 import xyz.mederi.core.contract.models.SubagentState
 import xyz.mederi.core.contract.models.ToolCallState
-import xyz.mederi.ui.SubagentReportMarkdown
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull

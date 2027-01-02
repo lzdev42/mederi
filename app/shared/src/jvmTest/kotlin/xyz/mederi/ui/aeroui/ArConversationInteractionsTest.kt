@@ -6,6 +6,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.compose.ui.unit.dp
@@ -72,6 +73,7 @@ class ArConversationInteractionsTest {
     }
 
     @Test
+    // 改写：去掉选项与按钮文案定位，改为选项 testTag 与卡片动作区结构定位，保留答案顺序行为断言
     fun questionPagesSubmitOneOrderedAnswerListFromTheMessageStream() = runComposeUiTest {
         val assistant = "conversation-question"
         val messages = listOf(assistantQuestion(assistant))
@@ -82,15 +84,14 @@ class ArConversationInteractionsTest {
                     interactions = ArInteractionUiState(), onInteraction = { actions.add(it) })
             }
         }
-        val next = hasText("下一步") or hasText("Next")
-        onNode(next).assertIsNotEnabled()
-        onNodeWithText("顶栏").performClick()
-        onNode(next).performClick()
-        onNodeWithText("物理内存").performClick()
-        onNodeWithText("JVM 堆内存").performClick()
-        onNode(next).performClick()
+        primaryQuestionAction().assertIsNotEnabled()
+        onNodeWithTag("ar-question-option-0").performClick()
+        primaryQuestionAction().performClick()
+        onNodeWithTag("ar-question-option-0").performClick()
+        onNodeWithTag("ar-question-option-1").performClick()
+        primaryQuestionAction().performClick()
         onNode(hasSetTextAction()).performTextInput("保留导航")
-        onNode(hasText("提交全部答案") or hasText("Submit answers")).performClick()
+        primaryQuestionAction().performClick()
         runOnIdle {
             val response = actions.single() as ArWorkspaceIntent.AnswerQuestion
             assertEquals(assistant, response.key.conversationId)
@@ -99,6 +100,7 @@ class ArConversationInteractionsTest {
     }
 
     @Test
+    // 改写：去掉查看/批准按钮文案定位，改为卡片动作区内的按钮序号结构定位与意图断言
     fun viewingPlanAndDecidingDispatchDifferentActions() = runComposeUiTest {
         val session = "conversation-plan"
         val plan = workspacePlan(session)
@@ -109,11 +111,22 @@ class ArConversationInteractionsTest {
                     interactions = ArInteractionUiState(), onInteraction = { actions.add(it) })
             }
         }
-        onNode(hasText("阅读 plan.md 全文") or hasText("Read plan.md")).performClick()
+        planCardActions().assertCountEquals(3)[0].performClick()
         runOnIdle { assertTrue(actions.single() is ArWorkspaceIntent.OpenPlanDocument) }
-        onNode(hasText("批准并执行") or hasText("Approve & run")).performClick()
+        planCardActions().assertCountEquals(3)[2].performClick()
         runOnIdle { assertTrue((actions.last() as ArWorkspaceIntent.DecidePlan).approved) }
     }
+
+    private fun ComposeUiTest.primaryQuestionAction(): SemanticsNodeInteraction {
+        val candidates = onAllNodes(
+            hasClickAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.Text),
+        )
+        return candidates[candidates.fetchSemanticsNodes().lastIndex]
+    }
+
+    private fun ComposeUiTest.planCardActions() = onAllNodes(
+        hasClickAction() and hasAnyAncestor(hasTestTag("ar-event-card-actions")),
+    )
 
     /** 交互卡输入按契约模型直接构造，测的是流/卡片响应，而非演示数据内容。 */
     private fun assistantQuestion(conversationId: String) = ArMessageItem(

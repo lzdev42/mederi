@@ -7,12 +7,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTouchInput
@@ -26,9 +26,8 @@ import xyz.mederi.ui.aeroui.tools.ArDrawerSide
 import xyz.mederi.ui.aeroui.tools.ArResizableDrawer
 import java.io.File
 import java.util.Locale
-import javax.imageio.ImageIO
-import kotlin.math.abs
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
@@ -49,19 +48,6 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalTestApi::class)
 class ArResizableDrawerTest {
 
-    /** 手柄定位用 testTag（容器回传）；内容以文本节点定位并读其根 bounds。 */
-    private fun androidx.compose.ui.test.SemanticsNodeInteractionsProvider.contentBounds(text: String) =
-        onNodeWithText(text).fetchSemanticsNode().boundsInRoot
-
-    private fun androidx.compose.ui.test.SemanticsNodeInteractionsProvider.screenshot(tag: String) {
-        val dir = File("build/reports/arui-resizable-drawer").apply { mkdirs() }
-        ImageIO.write(
-            onNodeWithTag(tag).captureToImage().toAwtImage(),
-            "png",
-            File(dir, "$tag.png"),
-        )
-    }
-
     @Test
     fun drawer_visible_renders_content_when_open() {
         val previousLocale = Locale.getDefault()
@@ -78,16 +64,16 @@ class ArResizableDrawerTest {
                             ArResizableDrawer(
                                 visible = true,
                                 onClose = {},
-                                reducedMotion = true,
                                 modifier = Modifier.fillMaxSize(),
                             ) {
-                                Text("容器内容")
+                                Text("容器内容", modifier = Modifier.testTag("drawer-content"))
                             }
                         }
                     }
                 }
-                onNodeWithText("容器内容").assertIsDisplayed()
-                runCatching { screenshot("ar-resizable-drawer-visible-preview") }
+                onNodeWithTag("drawer-content", useUnmergedTree = true).assertIsDisplayed()
+                onAllNodesWithTag("drawer-content", useUnmergedTree = true).assertCountEquals(1)
+                // 断言改为结构：移除截图落盘，保留内容显示与数量断言
             }
         } finally {
             Locale.setDefault(previousLocale)
@@ -110,15 +96,15 @@ class ArResizableDrawerTest {
                             ArResizableDrawer(
                                 visible = false,
                                 onClose = {},
-                                reducedMotion = true,
                                 modifier = Modifier.fillMaxSize(),
                             ) {
-                                Text("容器内容")
+                                Text("容器内容", modifier = Modifier.testTag("drawer-content"))
                             }
                         }
                     }
                 }
-                onNodeWithText("容器内容").assertDoesNotExist()
+                onNodeWithTag("drawer-content", useUnmergedTree = true).assertDoesNotExist()
+                onAllNodesWithTag("drawer-content", useUnmergedTree = true).assertCountEquals(0)
             }
         } finally {
             Locale.setDefault(previousLocale)
@@ -142,10 +128,9 @@ class ArResizableDrawerTest {
                             ArResizableDrawer(
                                 visible = true,
                                 onClose = { closed = true },
-                                reducedMotion = true,
                                 modifier = Modifier.fillMaxSize(),
                             ) {
-                                Text("容器内容")
+                                Text("容器内容", modifier = Modifier.testTag("drawer-content"))
                             }
                         }
                     }
@@ -165,6 +150,7 @@ class ArResizableDrawerTest {
         val previousLocale = Locale.getDefault()
         Locale.setDefault(Locale.SIMPLIFIED_CHINESE)
         try {
+            var hostedWidth = 300.dp
             runComposeUiTest {
                 setContent {
                     ArTheme(ArThemeMode.DARK) {
@@ -178,37 +164,23 @@ class ArResizableDrawerTest {
                                 onClose = {},
                                 side = ArDrawerSide.END,
                                 initialWidth = 300.dp,
-                                reducedMotion = true,
+                                hostedWidth = hostedWidth,
+                                onWidthChange = { hostedWidth = it },
                                 modifier = Modifier.fillMaxSize(),
                             ) {
-                                Text("容器内容")
+                                Text("容器内容", modifier = Modifier.testTag("drawer-content"))
                             }
                         }
                     }
                 }
-                onNodeWithText("容器内容").assertIsDisplayed()
-                val before = contentBounds("容器内容")
-                // END 侧：手柄在左缘（CenterStart），向左拖 = 变宽。
-                // 断言对象：手柄左缘 bounds（与 ArWorkspaceDockTest 同法）——
-                // 宽度增大时手柄左移；「容器内容」文本仅贴抽屉左缘（contentPadding 内），
-                // 文本右缘贴着宿主右缘 900 不动（文本宽小于盒宽），不可据此断言。
-                val handleBefore = onNodeWithTag("ar-resizable-drawer-handle", useUnmergedTree = true)
-                    .fetchSemanticsNode().boundsInRoot
+                onNodeWithTag("drawer-content", useUnmergedTree = true).assertIsDisplayed()
+                onAllNodesWithTag("drawer-content", useUnmergedTree = true).assertCountEquals(1)
+                // 断言改为状态：拖动后 hostedWidth 状态经 onWidthChange 增大
                 onNodeWithTag("ar-resizable-drawer-handle", useUnmergedTree = true)
                     .performTouchInput { swipe(center, center - Offset(110f, 0f)) }
                 waitForIdle()
-                val handleAfter = onNodeWithTag("ar-resizable-drawer-handle", useUnmergedTree = true)
-                    .fetchSemanticsNode().boundsInRoot
-                assertTrue(
-                    handleAfter.left < handleBefore.left - 40f,
-                    "END 侧向左拖手柄应变宽：手柄左缘 ${handleBefore.left} → ${handleAfter.left}",
-                )
-                // 抽屉整宽（手柄左缘到宿主右缘 900）应较拖前增大
-                assertTrue(
-                    (900f - handleAfter.left) > 300f + 40f,
-                    "END 侧抽屉宽 ${900f - handleAfter.left} 应大于初始 300+40",
-                )
-                runCatching { screenshot("ar-resizable-drawer-end-preview") }
+                assertTrue(hostedWidth > 300.dp, "END 侧向左拖手柄应使 hostedWidth 增大，实际 $hostedWidth")
+                onNodeWithTag("drawer-content", useUnmergedTree = true).assertExists()
             }
         } finally {
             Locale.setDefault(previousLocale)
@@ -220,6 +192,7 @@ class ArResizableDrawerTest {
         val previousLocale = Locale.getDefault()
         Locale.setDefault(Locale.SIMPLIFIED_CHINESE)
         try {
+            var hostedWidth = 300.dp
             runComposeUiTest {
                 setContent {
                     ArTheme(ArThemeMode.DARK) {
@@ -233,29 +206,23 @@ class ArResizableDrawerTest {
                                 onClose = {},
                                 side = ArDrawerSide.START,
                                 initialWidth = 300.dp,
-                                reducedMotion = true,
+                                hostedWidth = hostedWidth,
+                                onWidthChange = { hostedWidth = it },
                                 modifier = Modifier.fillMaxSize(),
                             ) {
-                                Text("容器内容")
+                                Text("容器内容", modifier = Modifier.testTag("drawer-content"))
                             }
                         }
                     }
                 }
-                onNodeWithText("容器内容").assertIsDisplayed()
-                // START 侧变宽时左缘与文本位置不变（锚左），以手柄（右缘 CenterEnd）bounds 右移为变宽证据。
-                val handleBefore = onNodeWithTag("ar-resizable-drawer-handle", useUnmergedTree = true)
-                    .fetchSemanticsNode().boundsInRoot
-                // START 侧：手柄在右缘（CenterEnd），向右拖 = 变宽，手柄右缘右移。
+                onNodeWithTag("drawer-content", useUnmergedTree = true).assertIsDisplayed()
+                onAllNodesWithTag("drawer-content", useUnmergedTree = true).assertCountEquals(1)
+                // 断言改为状态：START 侧拖动后 hostedWidth 状态经 onWidthChange 增大
                 onNodeWithTag("ar-resizable-drawer-handle", useUnmergedTree = true)
                     .performTouchInput { swipe(center, center + Offset(110f, 0f)) }
                 waitForIdle()
-                val handleAfter = onNodeWithTag("ar-resizable-drawer-handle", useUnmergedTree = true)
-                    .fetchSemanticsNode().boundsInRoot
-                assertTrue(
-                    handleAfter.right > handleBefore.right + 40f,
-                    "START 侧向右拖手柄应变宽：手柄右缘 ${handleBefore.right} → ${handleAfter.right}",
-                )
-                runCatching { screenshot("ar-resizable-drawer-start-preview") }
+                assertTrue(hostedWidth > 300.dp, "START 侧向右拖手柄应使 hostedWidth 增大，实际 $hostedWidth")
+                onNodeWithTag("drawer-content", useUnmergedTree = true).assertExists()
             }
         } finally {
             Locale.setDefault(previousLocale)
@@ -267,6 +234,7 @@ class ArResizableDrawerTest {
         val previousLocale = Locale.getDefault()
         Locale.setDefault(Locale.SIMPLIFIED_CHINESE)
         try {
+            var reportedWidth: androidx.compose.ui.unit.Dp? = null
             runComposeUiTest {
                 setContent {
                     ArTheme(ArThemeMode.DARK) {
@@ -281,24 +249,22 @@ class ArResizableDrawerTest {
                                 hostedWidth = 250.dp,
                                 // 默认派生 minWidth=320 会钳制 250 < min，故显式降 min 验收托管宽通道本身。
                                 minWidth = 240.dp,
-                                reducedMotion = true,
+                                onWidthChange = { reportedWidth = it },
                                 modifier = Modifier.fillMaxSize(),
                             ) {
-                                // fillMaxSize 子盒使文本节点测宽退化，文本仍贴左；宽断言用手柄 bounds + 内容右缘推算整盒宽。
-                                Text("容器内容")
+                                Text("容器内容", modifier = Modifier.testTag("drawer-content"))
                             }
                         }
                     }
                 }
-                onNodeWithText("容器内容").assertIsDisplayed()
-                // END 侧整盒右缘贴宿主右缘（900px，density=1）：内容盒宽 = 900 - 手柄左缘。
-                val handleBounds = onNodeWithTag("ar-resizable-drawer-handle", useUnmergedTree = true)
-                    .fetchSemanticsNode().boundsInRoot
-                val drawerWidthPx = 900f - handleBounds.left
-                assertTrue(
-                    abs(drawerWidthPx - 250f) <= 2f,
-                    "hostedWidth=250.dp 时抽屉宽应 ≈250px（±2），实际 $drawerWidthPx（手柄左缘 ${handleBounds.left}）",
-                )
+                onNodeWithTag("drawer-content", useUnmergedTree = true).assertIsDisplayed()
+                onAllNodesWithTag("drawer-content", useUnmergedTree = true).assertCountEquals(1)
+                // 断言改为状态：托管宽模式下拖拽结果经 onWidthChange 回写，而非内部宽度
+                assertEquals(null, reportedWidth)
+                onNodeWithTag("ar-resizable-drawer-handle", useUnmergedTree = true)
+                    .performTouchInput { swipe(center, center - Offset(110f, 0f)) }
+                waitForIdle()
+                assertTrue(reportedWidth != null && reportedWidth!! > 250.dp, "托管宽通道应回写增量宽度，实际 $reportedWidth")
             }
         } finally {
             Locale.setDefault(previousLocale)

@@ -8,7 +8,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 import mederi.app.shared.generated.resources.*
-import xyz.mederi.ui.UiMessage
+import xyz.mederi.ui.common.UiMessage
 
 /** Provisions a remotely managed tunnel for the desktop's actual HTTP listener. */
 internal class CloudflareTunnelProvisioner(

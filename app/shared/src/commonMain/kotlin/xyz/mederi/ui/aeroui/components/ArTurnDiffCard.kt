@@ -30,6 +30,7 @@ import mederi.app.shared.generated.resources.ar_dock_view_diff
 import org.jetbrains.compose.resources.stringResource
 import xyz.mederi.core.contract.models.TurnDiffSummaryUi
 import xyz.mederi.ui.aeroui.theme.ArDimens
+import xyz.mederi.ui.aeroui.theme.ArType
 import xyz.mederi.ui.aeroui.theme.LocalArColors
 
 /**
@@ -50,6 +51,7 @@ internal fun ArTurnDiffCard(
         isExpanded = isExpanded,
         onToggle = onToggle,
         modifier = modifier,
+        titleFontSize = ArType.Body,
         leadingContent = {
             Icon(
                 imageVector = FeatherIcons.GitPullRequest,
@@ -99,7 +101,7 @@ internal fun ArTurnDiffCard(
                                 text = file.path,
                                 modifier = Modifier.weight(1f),
                                 color = colors.textPrimary,
-                                fontSize = 12.sp,
+                                fontSize = ArType.Body,
                                 fontFamily = FontFamily.Monospace,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -123,7 +125,7 @@ private fun DiffLineStats(additions: Int, deletions: Int) {
         Text(
             text = "+$additions",
             color = colors.diffAddedText,
-            fontSize = 11.5.sp,
+            fontSize = ArType.Footnote,
             fontFamily = FontFamily.Monospace,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
@@ -131,7 +133,7 @@ private fun DiffLineStats(additions: Int, deletions: Int) {
         Text(
             text = "-$deletions",
             color = colors.diffRemovedText,
-            fontSize = 11.5.sp,
+            fontSize = ArType.Footnote,
             fontFamily = FontFamily.Monospace,
             fontWeight = FontWeight.Medium,
             maxLines = 1,

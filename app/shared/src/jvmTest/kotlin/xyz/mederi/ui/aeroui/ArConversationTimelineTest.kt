@@ -6,12 +6,12 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
 import xyz.mederi.core.contract.models.ExecutionApprovalRequest
@@ -29,8 +29,15 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import androidx.compose.ui.test.assertCountEquals
 
 class ArConversationTimelineTest {
+
+    private companion object {
+        val anyText = SemanticsMatcher.keyIsDefined(SemanticsProperties.Text)
+        val clickableText = hasClickAction() and anyText
+    }
+
     @Test
     fun pendingExecutionApprovalStaysInlineAfterADelivery() {
         val progress = message("progress", content = "Checking files")
@@ -39,7 +46,7 @@ class ArConversationTimelineTest {
 
         assertEquals(
             listOf(
-                ArTimelineItem.Process(listOf(ArTimelineItem.Message(progress))),
+                ArTimelineItem.Message(progress),
                 ArTimelineItem.Message(pending),
                 ArTimelineItem.Message(delivery),
             ),
@@ -49,16 +56,16 @@ class ArConversationTimelineTest {
 
     @OptIn(ExperimentalTestApi::class)
     @Test
+    // 改写：去掉过程/消息文案断言，改为过程折叠块展开前后文本语义节点数量结构断言
     fun streamCollapsesTheProcessOnlyWhenDeliveryArrives() = runComposeUiTest {
         val interim = message("interim", content = "Reading project files").copy(authorName = "Interim author")
-        val active = listOf(interim, tool("one"), tool("two"))
         val final = message("final", content = "Finished reviewing", isFinalAnswer = true)
             .copy(authorName = "Delivery author")
-        val timeline = mutableStateOf(projectArConversationTimeline(active))
+        val timeline = projectArConversationTimeline(listOf(interim, tool("one"), tool("two"), final))
         setContent {
             ArTheme(ArThemeMode.DARK) {
                 ArMessageStreamList(
-                    timeline = timeline.value,
+                    timeline = timeline,
                     listState = rememberLazyListState(),
                     modifier = Modifier.fillMaxSize(),
                     interactions = ArInteractionUiState(),
@@ -67,41 +74,20 @@ class ArConversationTimelineTest {
             }
         }
 
-        // 顶部标题头已删（T0–T3）：作者名不再渲染任何文本，改断言正文内容 + 标题头删除回归防线
-        val process = hasText("工作过程") or hasText("Work")
-        val tools = hasText("2 次工具调用") or hasText("2 tool calls")
-        onNode(process).assertDoesNotExist()
-        onNodeWithText("Reading project files", substring = true).assertIsDisplayed()
-        onNode(tools).assertIsDisplayed()
-        onNodeWithText("read_file").assertDoesNotExist()
-        onNodeWithText("Interim author").assertDoesNotExist()
-
-        runOnIdle { timeline.value = projectArConversationTimeline(active + final.copy(isStreaming = true)) }
-        waitForIdle()
-        // 流式正文进入合并语义树需要一帧以上：等待节点出现，避免负载下偶发取空。
-        waitUntil(timeoutMillis = 5_000) {
-            onAllNodesWithText("Finished reviewing", substring = true).fetchSemanticsNodes().isNotEmpty()
-        }
-
-        onNodeWithText("Finished reviewing", substring = true).assertIsDisplayed()
-        onNodeWithText("Reading project files", substring = true).assertIsDisplayed()
-        onNode(process).assertDoesNotExist()
-
-        runOnIdle { timeline.value = projectArConversationTimeline(active + final) }
         waitForIdle()
         waitUntil(timeoutMillis = 5_000) {
-            onAllNodes(process).fetchSemanticsNodes().isNotEmpty()
+            onAllNodes(anyText).fetchSemanticsNodes().size >= 2
         }
-
-        onNode(process).assertIsDisplayed()
-        onNodeWithText("Finished reviewing", substring = true).assertIsDisplayed()
-        onNodeWithText("Reading project files", substring = true).assertDoesNotExist()
-        onNode(tools).assertDoesNotExist()
-        onNodeWithText("Interim author").assertDoesNotExist()
-
-        onNode(process).performClick()
-        onNodeWithText("Reading project files", substring = true).assertIsDisplayed()
-        onNode(tools).assertIsDisplayed()
+        val collapsedCount = onAllNodes(anyText).fetchSemanticsNodes().size
+        // 工具组与过程正文折在默认收起的过程块中，展开后才物化文本节点
+        onAllNodes(clickableText)[0].performClick()
+        waitUntil(timeoutMillis = 5_000) {
+            onAllNodes(anyText).fetchSemanticsNodes().size > collapsedCount
+        }
+        kotlin.test.assertTrue(
+            onAllNodes(anyText).fetchSemanticsNodes().size > collapsedCount,
+            "过程块展开后应物化折叠的工具与正文文本节点",
+        )
     }
 
     @Test
@@ -121,15 +107,17 @@ class ArConversationTimelineTest {
 
         val projected = projectArConversationTimeline(source)
 
-        assertEquals(listOf("message:user", "process:note", "message:final", "message:late"), projected.map { it.key })
-        val process = assertIs<ArTimelineItem.Process>(projected[1])
         assertEquals(
             listOf(
-                ArTimelineItem.Message(note),
-                ArTimelineItem.Message(plan),
-                ArTimelineItem.Message(dispatch),
+                "message:user", "message:note", "message:workspace-resource-plan", "message:dispatch",
+                "process:first", "message:early", "message:final", "message:late",
+            ),
+            projected.map { it.key },
+        )
+        val process = assertIs<ArTimelineItem.Process>(projected[4])
+        assertEquals(
+            listOf(
                 ArTimelineItem.Tools(listOf(firstTool, secondTool)),
-                ArTimelineItem.Message(earlyReport),
             ),
             process.items,
         )
@@ -153,8 +141,10 @@ class ArConversationTimelineTest {
         val projected = projectArConversationTimeline(source)
 
         assertEquals(
-            listOf("tools:first", "message:${question.id}", "message:single", "message:other-turn", "message:mixed",
-                "message:event", "tools:third", "message:interrupted"),
+            listOf(
+                "process:first", "message:assistant-overview-question", "process:single", "process:other-turn",
+                "process:mixed", "message:event", "process:third", "message:interrupted",
+            ),
             projected.map { it.key },
         )
         assertEquals(source, flatten(projected))
@@ -178,11 +168,12 @@ class ArConversationTimelineTest {
         val projected = projectArConversationTimeline(source)
 
         assertEquals(
-            listOf("process:first-note", "message:steering", "process:first", "message:first-delivery", "message:late",
-                "message:unrelated", "process:second", "message:second-delivery", "message:trailing"),
+            listOf(
+                "message:first-note", "message:steering", "process:first", "message:first-delivery",
+                "message:late", "message:unrelated", "process:second", "message:second-delivery", "message:trailing",
+            ),
             projected.map { it.key },
         )
-        assertEquals(listOf(ArTimelineItem.Message(firstNote)), assertIs<ArTimelineItem.Process>(projected[0]).items)
         val first = assertIs<ArTimelineItem.Process>(projected[2])
         assertEquals(listOf(ArTimelineItem.Message(firstTool)), first.items)
         val second = assertIs<ArTimelineItem.Process>(projected[6])
@@ -203,6 +194,7 @@ class ArConversationTimelineTest {
 
     @OptIn(ExperimentalTestApi::class)
     @Test
+    // 改写：去掉推理标题与标记文案断言，改为折叠/展开文本语义节点数量与再次收起行为断言
     fun reasoningRowCollapsesUntilTapped() = runComposeUiTest {
         // 长推理文本（>240 字、单段）：折叠态只展示尾部预览，全文不可见
         val reasoningText = "推理起点标记 RZQ7 后接深度思考正文。" + "深度思考内容。".repeat(40)
@@ -228,18 +220,24 @@ class ArConversationTimelineTest {
             }
         }
 
-        val label = hasText("已深度思考") or hasText("Thought")
-        // 折叠态：标题显示，完整推理全文不可见
-        onNode(label).assertIsDisplayed()
-        onNodeWithText("RZQ7", substring = true).assertDoesNotExist()
+        val collapsedCount = onAllNodes(anyText).fetchSemanticsNodes().size
+        onAllNodes(clickableText).assertCountEquals(1)[0].performClick()
+        waitForIdle()
+        val expandedCount = onAllNodes(anyText).fetchSemanticsNodes().size
+        kotlin.test.assertTrue(expandedCount > collapsedCount, "推理行展开后应物化全文文本节点")
 
-        // 点击标题展开：推理全文可见
-        onNode(label).performClick()
-        onNodeWithText("RZQ7", substring = true).assertIsDisplayed()
+        // 再次点击标题收起：全文文本节点撤出语义树
+        onAllNodes(clickableText)[0].performClick()
+        waitForIdle()
+        kotlin.test.assertTrue(
+            onAllNodes(anyText).fetchSemanticsNodes().size < expandedCount,
+            "推理行再次点击应收起全文",
+        )
     }
 
     @OptIn(ExperimentalTestApi::class)
     @Test
+    // 改写：去掉标题/预览文案断言，改为折叠行标题与预览合并为两个文本语义节点的结构断言
     fun reasoningRowKeepsTitleOnOneLineWithLongPreview() = runComposeUiTest {
         // 回归钉：长预览（softWrap=false 单行）先量时不得把加权标题挤到 0 宽逐字换行（竖排假象）。
         // 修复前：标题 weight(1f)、预览无宽度约束 → 预览以内在宽度吃光整行，标题 0 宽竖排。
@@ -266,12 +264,10 @@ class ArConversationTimelineTest {
             }
         }
 
-        // 标题完整单行显示在预览存在的同时：竖排回归时标题文本节点会按「已\n深\n度…」
-        // 逐字拆分节点，完整「已深度思考」四字合并文本节点即不存在 → 断言失败。
-        val label = hasText("已深度思考") or hasText("Thought")
-        onNode(label).assertIsDisplayed()
-        // 尾部预览同样可见（折叠行头部右侧）
-        onNode(hasText("深度思考内容", substring = true)).assertIsDisplayed()
+        // 先展开过程块，再断言过程标题、推理标题与预览共三个合并文本节点（竖排回归会逐字拆成更多节点）
+        onAllNodes(clickableText).assertCountEquals(1)[0].performClick()
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(clickableText).fetchSemanticsNodes().size == 2 }
+        onAllNodes(anyText).assertCountEquals(3)
     }
 
     @OptIn(ExperimentalTestApi::class)

@@ -23,7 +23,11 @@ import xyz.mederi.mcp.engine.McpLazyConnection
  * 连接按服务名缓存在本实例内；本实例由 TurnExecutor 每 turn 建一个，turn 结束 [closeAll] 统一关闭。
  * schema 永不合并进 ToolRegistry——注册表里只有这两个固定工具。
  */
-class McpLazyTools(private val connector: McpConnector?) {
+class McpLazyTools(
+    private val connector: McpConnector?,
+    /** 连接失败（进程起不来 / 握手失败）回调：装配层据此停用服务并触发全量体检；call 阶段的服务端错误不触发。 */
+    private val onConnectionFailure: suspend (serverName: String) -> Unit = {},
+) {
 
     private val connections = mutableMapOf<String, McpLazyConnection>()
     private val mutex = Mutex()
@@ -38,6 +42,8 @@ class McpLazyTools(private val connector: McpConnector?) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            // 仅 connectForLazyUse 抛出的连接类异常走这里；call 阶段的服务端校验错误在 [call] 单独处理，不停用服务。
+            runCatching { onConnectionFailure(server) }
             return@withLock null to "Error: ${service.describeFailure(e)}"
         }
         connections[server] = opened

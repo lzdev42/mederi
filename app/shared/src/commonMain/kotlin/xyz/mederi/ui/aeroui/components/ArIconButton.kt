@@ -13,8 +13,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
+import xyz.mederi.ui.aeroui.theme.ArControlSize
 import xyz.mederi.ui.aeroui.theme.LocalArColors
 
 /**
@@ -26,15 +25,14 @@ fun ArIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     contentDescription: String? = null,
-    size: Dp = 28.dp,
+    size: ArControlSize = ArControlSize.M,
     tint: Color = LocalArColors.current.textMuted,
     backgroundColor: Color = Color.Transparent,
-    shape: Shape = RoundedCornerShape(6.dp),
-    iconSize: Dp? = null
+    shape: Shape = RoundedCornerShape(size.radius),
 ) {
     Box(
         modifier = modifier
-            .size(size)
+            .size(size.height)
             .clip(shape)
             .background(backgroundColor)
             .clickable(onClick = onClick),
@@ -44,7 +42,7 @@ fun ArIconButton(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = tint,
-            modifier = Modifier.size(iconSize ?: (size * 0.55f))
+            modifier = Modifier.size(size.iconSize)
         )
     }
 }

@@ -35,7 +35,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
@@ -105,11 +104,14 @@ import xyz.mederi.ui.aeroui.ArSessionItem
 import xyz.mederi.ui.aeroui.ArRequirementStatus
 import xyz.mederi.ui.aeroui.ArRequirementType
 import xyz.mederi.ui.aeroui.components.ArBadge
+import xyz.mederi.ui.aeroui.components.arStatusColor
 import xyz.mederi.ui.aeroui.components.ArButton
 import xyz.mederi.ui.aeroui.components.ArButtonVariant
 import xyz.mederi.ui.aeroui.components.ArIconButton
 import xyz.mederi.ui.aeroui.components.ArModalShell
+import xyz.mederi.ui.aeroui.components.ArTextField
 import xyz.mederi.ui.aeroui.mvi.ArReviewDecision
+import xyz.mederi.ui.aeroui.theme.ArControlSize
 import xyz.mederi.ui.aeroui.theme.ArDimens
 import xyz.mederi.ui.aeroui.theme.LocalArColors
 import compose.icons.FeatherIcons
@@ -119,7 +121,7 @@ import compose.icons.feathericons.Trash2
 /**
  * Aero UI 需求详情整窗推入页（对齐 mederi.html 原型 requirementDetail）。
  * 页面覆盖整个窗口，顶部以返回箭头退出；正文 / 修订 / 关联会话 / 关联计划 / 汇报 /
- * 人工验收区块保持原样。关联计划整行 / 行内「查看汇报」/ 卡片汇报三条阅读入口
+ * 人工验收区块保持原样。关联计划整行 / 行内「验收报告」/ 卡片汇报三条阅读入口
  * 只上报精确目标回调，由宿主以右侧抽屉阅读壳承接；本页不再自建汇报弹窗。
  *
  * 单一写入路径：标题 / 摘要 / 详情 / 类型 / 状态与人工验收「通过 / 驳回」都只改本地草稿，不发起写请求；
@@ -153,7 +155,7 @@ fun ArRequirementDetailPage(
     onLoadRequirementPlans: ((String) -> Unit)? = null,
     /** 关联计划整行点击：打开计划全文（详情页 → 抽屉阅读壳）。 */
     onOpenPlanDocument: ((ProjectPlanItem) -> Unit)? = null,
-    /** 行内「查看汇报」点击：打开该计划的验收汇报（详情页 → 抽屉阅读壳）。 */
+    /** 行内「验收报告」点击：打开该计划的验收汇报（详情页 → 抽屉阅读壳）。 */
     onOpenPlanReport: ((ProjectPlanItem) -> Unit)? = null,
     /** 卡片汇报条目点击：以行内 Markdown 打开阅读壳。 */
     onOpenInlineReport: ((ArRequirementReport) -> Unit)? = null,
@@ -280,7 +282,7 @@ fun ArRequirementDetailPage(
                         icon = FeatherIcons.ArrowLeft,
                         onClick = onClose,
                         contentDescription = stringResource(Res.string.ar_requirement_detail_back),
-                        size = 26.dp,
+                        size = ArControlSize.M,
                         modifier = Modifier.testTag("ar-requirement-detail-back"),
                     )
                     Text(
@@ -310,13 +312,13 @@ fun ArRequirementDetailPage(
                         Box(
                             modifier = Modifier
                                 .size(8.dp)
-                                .background(color = editStatus.color, shape = RoundedCornerShape(50))
+                                .background(color = editStatus.arStatusColor(), shape = RoundedCornerShape(50))
                         )
                         Text(
                             text = editStatus.label,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = editStatus.color
+                            color = editStatus.arStatusColor()
                         )
                         // 验收结果在顶部即见（与看板卡片同口径），不必翻到状态区才知道是否已人工验收
                         if (savedAsDone || review?.status == "REJECTED") {
@@ -338,8 +340,7 @@ fun ArRequirementDetailPage(
                                 onClick = { onDelete(req.id) },
                                 contentDescription = stringResource(Res.string.ar_task_drawer_delete),
                                 tint = colors.textMuted,
-                                size = 22.dp
-                            )
+                                size = ArControlSize.S)
                         }
                     }
 
@@ -351,7 +352,8 @@ fun ArRequirementDetailPage(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(ArDimens.RadiusSm))
                                 .background(colors.amberTint)
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                .testTag("ar-task-rejected-reason"),
                         ) {
                             Text(
                                 text = stringResource(
@@ -381,16 +383,12 @@ fun ArRequirementDetailPage(
                     Spacer(modifier = Modifier.height(14.dp))
 
                     // 需求标题
-                    OutlinedTextField(
+                    ArTextField(
                         value = editTitle,
                         onValueChange = { editTitle = it },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("ar-task-title-field"),
-                        textStyle = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = colors.accent,
-                            unfocusedBorderColor = colors.borderSubtle
-                        )
+                        modifier = Modifier.fillMaxWidth(),
+                        size = ArControlSize.L,
+                        inputTestTag = "ar-task-title-field",
                     )
 
                     Spacer(modifier = Modifier.height(12.dp))
@@ -410,18 +408,12 @@ fun ArRequirementDetailPage(
                         color = colors.textMuted.copy(alpha = 0.7f)
                     )
                     Spacer(modifier = Modifier.height(6.dp))
-                    OutlinedTextField(
+                    ArTextField(
                         value = editSummary,
-                        onValueChange = {
-                            editSummary = it
-                        },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("ar-task-summary-field"),
-                        textStyle = TextStyle(fontSize = 12.sp, color = colors.textSecondary),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = colors.accent,
-                            unfocusedBorderColor = colors.borderSubtle
-                        )
+                        onValueChange = { editSummary = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        size = ArControlSize.L,
+                        inputTestTag = "ar-task-summary-field",
                     )
 
                     Spacer(modifier = Modifier.height(12.dp))
@@ -512,11 +504,11 @@ fun ArRequirementDetailPage(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(ArDimens.RadiusSm))
                                 .background(
-                                    if (selected) status.color.copy(alpha = 0.10f) else Color.Transparent
+                                    if (selected) status.arStatusColor().copy(alpha = 0.10f) else Color.Transparent
                                 )
                                 .border(
                                     width = ArDimens.BorderThin,
-                                    color = if (selected) status.color.copy(alpha = 0.5f) else colors.borderSubtle,
+                                    color = if (selected) status.arStatusColor().copy(alpha = 0.5f) else colors.borderSubtle,
                                     shape = RoundedCornerShape(ArDimens.RadiusSm)
                                 )
                                 .clickable {
@@ -529,13 +521,13 @@ fun ArRequirementDetailPage(
                             Box(
                                 modifier = Modifier
                                     .size(8.dp)
-                                    .background(color = status.color, shape = RoundedCornerShape(50))
+                                    .background(color = status.arStatusColor(), shape = RoundedCornerShape(50))
                             )
                             Text(
                                 text = status.label,
                                 fontSize = 11.5.sp,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (selected) status.color else colors.textSecondary
+                                color = if (selected) status.arStatusColor() else colors.textSecondary
                             )
                         }
                         Spacer(modifier = Modifier.height(6.dp))
@@ -723,7 +715,7 @@ fun ArRequirementDetailPage(
                                         fontSize = 11.5.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = colors.textPrimary,
-                                        maxLines = 2,
+                                        maxLines = 3,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.testTag("ar-task-session-record-${record.sessionId}"),
                                     )
@@ -778,7 +770,7 @@ fun ArRequirementDetailPage(
                                             fontSize = 11.5.sp,
                                             fontWeight = FontWeight.Medium,
                                             color = colors.textPrimary,
-                                            maxLines = 2,
+                                            maxLines = 3,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         Spacer(modifier = Modifier.height(4.dp))
@@ -792,11 +784,14 @@ fun ArRequirementDetailPage(
                                         }
                                     }
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    ArButton(
-                                        text = stringResource(Res.string.ar_task_drawer_view_report),
-                                        variant = ArButtonVariant.OUTLINE,
-                                        onClick = { onOpenPlanReport?.invoke(plan) },
-                                    )
+                                    if (plan.status.equals("COMPLETED", ignoreCase = true)) {
+                                        ArButton(
+                                            modifier = Modifier.testTag("ar-plan-report-${plan.id}"),
+                                            text = stringResource(Res.string.ar_task_drawer_view_report),
+                                            variant = ArButtonVariant.OUTLINE,
+                                            onClick = { onOpenPlanReport?.invoke(plan) },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -830,7 +825,8 @@ fun ArRequirementDetailPage(
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(ArDimens.RadiusSm))
                                         .clickable { onOpenInlineReport?.invoke(report) }
-                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                                        .testTag("ar-task-inline-report"),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
@@ -865,26 +861,15 @@ fun ArRequirementDetailPage(
                     letterSpacing = 0.5.sp
                 )
                 Spacer(modifier = Modifier.height(6.dp))
-                OutlinedTextField(
+                ArTextField(
                     value = editNote,
                     onValueChange = { editNote = it },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .focusRequester(noteFocus)
-                        .testTag("ar-task-revision-note"),
-                    placeholder = {
-                        Text(
-                            text = stringResource(Res.string.ar_task_drawer_revision_note_optional_hint),
-                            fontSize = 11.sp
-                        )
-                    },
-                    textStyle = TextStyle(fontSize = 12.sp, color = colors.textSecondary),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = colors.accent,
-                        unfocusedBorderColor =
-                            if (noteRequired && editNote.isBlank() && saveAttempted) colors.amber else colors.borderSubtle
-                    )
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = stringResource(Res.string.ar_task_drawer_revision_note_optional_hint),
+                    size = ArControlSize.L,
+                    focusRequester = noteFocus,
+                    error = noteRequired && editNote.isBlank() && saveAttempted,
+                    inputTestTag = "ar-task-revision-note",
                 )
 
                 Spacer(modifier = Modifier.height(8.dp))
@@ -1012,6 +997,7 @@ fun ArRequirementDetailPage(
                                     rejectReason = ""
                                 }
                             },
+                            modifier = Modifier.testTag("ar-task-reject-confirm-button"),
                             text = stringResource(Res.string.ar_task_drawer_reject_confirm),
                             variant = ArButtonVariant.PRIMARY,
                             enabled = rejectReason.isNotBlank() && !reviewSubmitting,
@@ -1069,15 +1055,3 @@ private fun planStatusLabel(status: String): String = when (status.uppercase()) 
     else -> stringResource(Res.string.ar_project_plan_status_unknown)
 }
 
-/** 状态色（本地色板，对齐 ArRequirementStatus 语义色） */
-private val ArRequirementStatus.color: Color
-    get() = when (this) {
-        ArRequirementStatus.BACKLOG -> Color(0xFF8B95A8)
-        ArRequirementStatus.IN_PROGRESS -> Color(0xFF4A9EFF)
-        ArRequirementStatus.IN_REVIEW -> Color(0xFFFFB74D)
-        ArRequirementStatus.BLOCKED -> Color(0xFFEF5350)
-        ArRequirementStatus.FAILED -> Color(0xFFAB47BC)
-        ArRequirementStatus.DONE -> Color(0xFF66BB6A)
-        ArRequirementStatus.VOIDED -> Color(0xFF8B95A8)
-        ArRequirementStatus.NONE -> Color(0xFF8B95A8)
-    }

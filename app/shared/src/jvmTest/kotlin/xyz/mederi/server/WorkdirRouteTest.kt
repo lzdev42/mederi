@@ -58,7 +58,7 @@ class WorkdirRouteTest {
             val home = File(root, "home").apply { mkdirs() }
             System.setProperty("user.home", home.absolutePath)
             val configDir = File(root, "config")
-            val core = MederiAiCore(configDir.path)
+            val core = MederiAiCore(configDir.path, disableStartupNetwork = true)
             try {
                 core.initialize().getOrThrow()
                 application { serverModule(aiCore = core, ready = ReadyInfo(ready = true, configDir = configDir.path)) }

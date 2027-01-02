@@ -33,7 +33,7 @@ class ExecutionWorkspaceResolver(
         val wsId = session.workspaceId
         if (wsId == null) {
             // 旧会话兼容：惰性绑定 LOCAL
-            val localWsId = "ws_local_${project.id}"
+            val localWsId = WorkspaceIds.localId(project.id)
             var localWs = workspaceStore.getWorkspace(localWsId)
             if (localWs == null) {
                 localWs = Workspace(

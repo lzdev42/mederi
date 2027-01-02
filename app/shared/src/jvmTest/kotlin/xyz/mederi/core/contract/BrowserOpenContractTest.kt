@@ -18,7 +18,6 @@ import xyz.mederi.core.contract.models.CoreEventType
 import xyz.mederi.core.contract.models.CostSummary
 import xyz.mederi.core.contract.models.TokenUsage
 import xyz.mederi.domain.model.MederiEvent
-import xyz.mederi.ui.RightDockPanel
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -85,7 +84,6 @@ class BrowserOpenContractTest {
             messages = listOf(message),
             tokenUsage = TokenUsage(),
             cost = CostSummary(),
-            activeDockPanel = RightDockPanel.FILES,
         )
         val event = CoreEvent(
             type = CoreEventType.BROWSER_OPENED,

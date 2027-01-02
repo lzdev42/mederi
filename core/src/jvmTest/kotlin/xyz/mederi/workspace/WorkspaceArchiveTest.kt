@@ -93,18 +93,117 @@ class WorkspaceArchiveTest {
         sessStore.insert(session)
 
         // 归档会话
-        val op = manager.setConversationArchived(session.id, true, "req_al")
-        assertEquals(WorkspaceOperationState.SUCCEEDED, op.state)
+        manager.setConversationArchived(session.id, true, "req_al")
 
         val sessAfter = sessStore.get(session.id)!!
         assertNotNull(sessAfter.archivedAt, "会话记录归档时间戳")
 
         val wsAfter = wsStore.getWorkspace(localWs.id)!!
-        assertEquals(WorkspaceState.ARCHIVED, wsAfter.state, "工作区状态置为 ARCHIVED")
+        assertEquals(WorkspaceState.READY, wsAfter.state, "共享 LOCAL 工作区保持 READY，不因单会话归档而停用")
+        assertEquals(0, wsStore.listOperations(session.projectId).count { it.kind == WorkspaceOperationKind.ARCHIVE }, "纯会话归档不写假 ARCHIVE 流水")
 
         // 核心不变量：Local 目录与文件绝不被删除
         assertTrue(srcRepo.exists(), "Local 源代码目录完好保留")
         assertTrue(File(srcRepo, "README.md").exists(), "Local 源代码文件完好保留")
+    }
+
+    @Test
+    fun restoresLocalConversationAndAllowsNewConversationExecution(): Unit = fixture { tempFolder ->
+        val srcRepo = File(tempFolder, "src-repo").apply { mkdirs() }
+        runGit(srcRepo, "init")
+        File(srcRepo, "README.md").writeText("Local Important Work")
+        runGit(srcRepo, "add", "README.md")
+        runGit(srcRepo, "commit", "-m", "Initial")
+
+        val projectStore = xyz.mederi.store.InMemoryProjectStore()
+        val proj = Project(
+            id = "proj_9e793a1a",
+            name = "TestProj",
+            directory = srcRepo.absolutePath,
+            createdAt = Instant.now().toString(),
+            updatedAt = Instant.now().toString()
+        )
+        projectStore.save(proj)
+
+        val (manager, wsStore, sessStore) = createManager(tempFolder)
+        val resolver = ExecutionWorkspaceResolver(wsStore, projectStore, sessStore)
+
+        val s1 = sampleSession("sess_old", proj.id)
+        sessStore.insert(s1)
+        val ws1 = manager.createWorkspace(proj.id, srcRepo.absolutePath, selection = WorkspaceSelection(kind = WorkspaceKind.LOCAL), sessionId = s1.id)
+
+        // 1. 归档对话 s1，共享 LOCAL 工作区仍为 READY
+        manager.setConversationArchived(s1.id, true, "req_arc")
+        assertNotNull(sessStore.get(s1.id)?.archivedAt)
+        assertEquals(WorkspaceState.READY, wsStore.getWorkspace(ws1.id)?.state)
+
+        // 2. 新建对话 s2 可正常解析执行工作区
+        val s2 = sampleSession("sess_a2322240", proj.id)
+        sessStore.insert(s2)
+        manager.createWorkspace(proj.id, srcRepo.absolutePath, selection = WorkspaceSelection(kind = WorkspaceKind.LOCAL), sessionId = s2.id)
+        val resolvedNew = resolver.resolve(s2.id)
+        assertEquals(ws1.id, resolvedNew.workspaceId)
+
+        // 3. 恢复已归档对话 s1 不再报 has no lastSnapshotId
+        manager.setConversationArchived(s1.id, false, "req_rest")
+        assertNull(sessStore.get(s1.id)?.archivedAt)
+        assertEquals(ws1.id, resolver.resolve(s1.id).workspaceId)
+
+        // 4. 直接对 LOCAL 工作区调用 archiveWorkspace 被显式拒绝
+        val directErr = assertFailsWith<MederiWorkspaceException> {
+            manager.archiveWorkspace(ws1.id, ArchiveWorkspaceInput(requestId = "req_direct_local"))
+        }
+        assertEquals(WorkspaceErrorCode.INVALID_REQUEST, directErr.code)
+    }
+
+    @Test
+    fun healsLegacyArchivedLocalWorkspaceOnStartupCreateAndRestore(): Unit = fixture { tempFolder ->
+        val srcRepo = File(tempFolder, "src-repo").apply { mkdirs() }
+        runGit(srcRepo, "init")
+        File(srcRepo, "README.md").writeText("Local Important Work")
+        runGit(srcRepo, "add", "README.md")
+        runGit(srcRepo, "commit", "-m", "Initial")
+
+        val projectStore = xyz.mederi.store.InMemoryProjectStore()
+        val proj = Project(
+            id = "proj_9e793a1a",
+            name = "TestProj",
+            directory = srcRepo.absolutePath,
+            createdAt = Instant.now().toString(),
+            updatedAt = Instant.now().toString()
+        )
+        projectStore.save(proj)
+
+        val (manager, wsStore, sessStore) = createManager(tempFolder)
+        val resolver = ExecutionWorkspaceResolver(wsStore, projectStore, sessStore)
+
+        val s1 = sampleSession("sess_old", proj.id).copy(archivedAt = Instant.now().toString())
+        val s2 = sampleSession("sess_a2322240", proj.id)
+        val localWs = manager.createWorkspace(proj.id, srcRepo.absolutePath, selection = WorkspaceSelection(kind = WorkspaceKind.LOCAL))
+        sessStore.insert(s1.copy(workspaceId = localWs.id))
+        sessStore.insert(s2.copy(workspaceId = localWs.id))
+
+        // 模拟旧版本遗留坏态：LOCAL 工作区停留在 ARCHIVED 且无 lastSnapshotId
+        wsStore.saveWorkspace(localWs.copy(state = WorkspaceState.ARCHIVED, lastSnapshotId = null))
+
+        // 路径 A：点击恢复已归档对话 -> 自愈为 READY 且解除归档
+        manager.setConversationArchived(s1.id, false, "req_heal_restore")
+        assertNull(sessStore.get(s1.id)?.archivedAt)
+        assertEquals(WorkspaceState.READY, wsStore.getWorkspace(localWs.id)?.state)
+
+        // 路径 B：再次模拟坏态，启动恢复扫描 -> 自动自愈为 READY，新对话可直接解析执行
+        wsStore.saveWorkspace(wsStore.getWorkspace(localWs.id)!!.copy(state = WorkspaceState.ARCHIVED))
+        manager.scanAndRecoverPendingOperations()
+        assertEquals(WorkspaceState.READY, wsStore.getWorkspace(localWs.id)?.state)
+        assertEquals(localWs.id, resolver.resolve(s2.id).workspaceId)
+
+        // 路径 C：再次模拟坏态，新建对话绑定 LOCAL -> createWorkspace 自动自愈为 READY
+        wsStore.saveWorkspace(wsStore.getWorkspace(localWs.id)!!.copy(state = WorkspaceState.ARCHIVED))
+        val s3 = sampleSession("sess_new", proj.id)
+        sessStore.insert(s3)
+        val ws3 = manager.createWorkspace(proj.id, srcRepo.absolutePath, selection = WorkspaceSelection(kind = WorkspaceKind.LOCAL), sessionId = s3.id)
+        assertEquals(WorkspaceState.READY, ws3.state)
+        assertEquals(localWs.id, resolver.resolve(s3.id).workspaceId)
     }
 
     @Test
@@ -148,6 +247,7 @@ class WorkspaceArchiveTest {
         assertEquals(WorkspaceState.ARCHIVED, wsAfterArc.state)
         assertNotNull(wsAfterArc.lastSnapshotId)
         assertFalse(managedDir.exists(), "Managed 检出目录已从磁盘安全移除")
+        assertNull(sessStore.get(session.id)?.archivedAt, "归档工作区不再反向归档绑定会话")
 
         // 2. 执行还原
         val restOp = manager.restoreWorkspace(managedWs.id, RestoreWorkspaceInput(requestId = "req_am_rest"))
@@ -155,6 +255,7 @@ class WorkspaceArchiveTest {
 
         val wsAfterRest = wsStore.getWorkspace(managedWs.id)!!
         assertEquals(WorkspaceState.READY, wsAfterRest.state)
+        assertNull(sessStore.get(session.id)?.archivedAt, "恢复工作区不再改动绑定会话归档态")
 
         val restoredDir = File(wsAfterRest.checkoutRoot)
         assertTrue(restoredDir.exists(), "恢复后的检出目录存在")
@@ -228,6 +329,8 @@ class WorkspaceArchiveTest {
 
         assertEquals(WorkspaceState.READY, wsStore.getWorkspace(ws1Id)!!.state, "固定会话副本完好")
         assertEquals(WorkspaceState.READY, wsStore.getWorkspace(ws2Id)!!.state, "运行中会话副本完好")
+        assertNull(sessStore.get(sess1.id)?.archivedAt, "限额清理不改动绑定会话归档态")
+        assertNull(sessStore.get(sess2.id)?.archivedAt, "限额清理不改动绑定会话归档态")
     }
 
     @Test
@@ -407,5 +510,6 @@ class WorkspaceArchiveTest {
         assertEquals(1, cleanedOps.size)
         assertEquals(ws1.id, cleanedOps[0].workspaceId)
         assertEquals(WorkspaceState.ARCHIVED, wsStore.getWorkspace(ws1.id)!!.state)
+        assertNull(sessStore.get(sess1.id)?.archivedAt, "限额回收只动 worktree，绑定对话仍留在活跃列表")
     }
 }

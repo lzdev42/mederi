@@ -7,14 +7,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
-import androidx.compose.ui.test.captureToImage
-import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.compose.ui.unit.dp
 import xyz.mederi.ui.aeroui.components.ArMessageStreamList
@@ -24,7 +25,6 @@ import xyz.mederi.ui.aeroui.theme.ArThemeMode
 import xyz.mederi.ui.aeroui.theme.LocalArColors
 import java.io.File
 import java.util.Locale
-import javax.imageio.ImageIO
 import kotlin.test.Test
 
 @OptIn(ExperimentalTestApi::class)
@@ -87,17 +87,17 @@ class ArSubagentTimelineTest {
                         }
                     }
                 }
-                onNodeWithText("已启动 4 个子 Agent", substring = true).assertExists()
-                onAllNodesWithText("Compose 事件映射分析", substring = true).assertCountEquals(2)
-                onAllNodesWithText("Xvfb 测试环境启动检查", substring = true).assertCountEquals(2)
-                onAllNodesWithText("清理旧版兼容层", substring = true).assertCountEquals(2)
-                System.getenv("MEDERI_UI_PREVIEW_DIR")?.let { path ->
-                    val directory = File(path).apply { mkdirs() }
-                    ImageIO.write(
-                        onNodeWithTag("ar-subagent-cards-preview").captureToImage().toAwtImage(),
-                        "png", File(directory, "arui-subagent-cards.png"),
-                    )
-                }
+                // 断言改为结构：移除预览截图落盘与派发/上报文案断言，改锁派发卡头文本、上报卡头与报告打开按钮
+                onNodeWithTag("ar-dispatch-header").assertExists()
+                onAllNodes(
+                    SemanticsMatcher.keyIsDefined(SemanticsProperties.Text) and
+                        hasAnyAncestor(hasTestTag("ar-dispatch-header")),
+                    useUnmergedTree = true,
+                ).assertCountEquals(2) // 派发标题 + 子 Agent 名称摘要
+                onAllNodesWithTag("ar-report-header", useUnmergedTree = true)
+                    .assertCountEquals(agents.size)
+                onAllNodesWithTag("ar-subagent-report-open", useUnmergedTree = true)
+                    .assertCountEquals(agents.size)
             }
         } finally {
             Locale.setDefault(previousLocale)

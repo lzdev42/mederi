@@ -4,7 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,6 +35,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import xyz.mederi.ui.aeroui.components.ArSurface
+import xyz.mederi.ui.aeroui.theme.ArControlSize
 import xyz.mederi.ui.aeroui.theme.ArDimens
 import xyz.mederi.ui.aeroui.theme.LocalArColors
 
@@ -48,6 +49,7 @@ internal fun ArDockTextField(
     icon: ImageVector? = null,
     prompt: String? = null,
     monospace: Boolean = false,
+    size: ArControlSize = ArControlSize.M,
 ) {
     val colors = LocalArColors.current
     var focused by remember { mutableStateOf(false) }
@@ -80,7 +82,7 @@ internal fun ArDockTextField(
                 .semantics { contentDescription = label },
             decorationBox = { inner ->
                 Row(
-                    Modifier.heightIn(min = 36.dp).padding(horizontal = ArDimens.SpacingSm),
+                    Modifier.height(size.height).padding(horizontal = ArDimens.SpacingSm),
                     horizontalArrangement = Arrangement.spacedBy(ArDimens.SpacingSm),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

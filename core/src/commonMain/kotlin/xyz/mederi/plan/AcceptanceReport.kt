@@ -72,6 +72,7 @@ internal fun buildAcceptanceReport(plan: Plan): String = buildString {
             SubtaskStatus.IN_PROGRESS -> "进行中"
             SubtaskStatus.COMPLETED -> if (task.cases.isEmpty()) "旧版任务已结束，缺少结构化证据" else "已完成"
             SubtaskStatus.FAILED -> "验收未通过"
+            SubtaskStatus.REMEDIATED -> "已补救"
         }
         appendLine("**任务状态**　$taskState")
         appendLine()

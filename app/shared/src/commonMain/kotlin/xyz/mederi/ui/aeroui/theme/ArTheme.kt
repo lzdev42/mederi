@@ -100,6 +100,12 @@ data class ArColors(
     val diffAddedText: Color = if (isDark) Color(0xFF4ADE80) else Color(0xFF15803D),
     val diffRemovedText: Color = if (isDark) Color(0xFFF87171) else Color(0xFFB91C1C),
 
+    /**
+     * 代码语法色压制系数：0 = 原样使用语法主题色；>0 = 每个语法色向代码块底色混合的比例。
+     * 深色模式里语法高亮自带的亮色（OneDark 的黄/绿比正文还亮）压到与正文同一亮度区间。
+     */
+    val codeTokenDim: Float = 0f,
+
     // 前景对比与遮罩语义色
     val onAccent: Color = Color.White,
     val scrim: Color = Color.Black.copy(alpha = 0.55f),
@@ -147,151 +153,197 @@ data class ArTerminalColors(
 private val DefaultTerminalColors = ArTerminalColors()
 private val ActiveSessionDotColor = Color(0xFF2997FF)
 
+/** 深色（开灯）终端视窗配色：与 ArDarkColors 同一亮度基线。 */
+private val ArDarkTerminalColors = ArTerminalColors(
+    bg = Color(0xFF141618),
+    headerBg = Color(0xFF1B1F21),
+    border = Color(0xFF2A2F33),
+    text = Color(0xFFACAEAE),
+    muted = Color(0xFF7B8289),
+    success = Color(0xFF41A952),
+    info = Color(0xFF5C9BCC),
+    warn = Color(0xFFD48C3E),
+    gold = Color(0xFFC4A32B),
+    prompt = Color(0xFFE28125),
+    dotClose = Color(0xFFDE524A),
+    dotMinimize = Color(0xFFB9881E),
+    dotExpand = Color(0xFF1A952C),
+)
+
+/** 纯黑（关灯）终端视窗配色：亮度再压一档，低照度环境下不刺眼。 */
+private val ArBlackTerminalColors = ArTerminalColors(
+    bg = Color(0xFF08090A),
+    headerBg = Color(0xFF0C0E0F),
+    border = Color(0xFF181B1D),
+    text = Color(0xFF808181),
+    muted = Color(0xFF5C6268),
+    success = Color(0xFF2E7F3C),
+    info = Color(0xFF44749A),
+    warn = Color(0xFFA1692D),
+    gold = Color(0xFF93791E),
+    prompt = Color(0xFFAD611A),
+    dotClose = Color(0xFFB5413B),
+    dotMinimize = Color(0xFF976F17),
+    dotExpand = Color(0xFF137922),
+)
+
 val ArDarkColors = ArColors(
-    bgBase = Color(0xFF131415),
-    bgSurface = Color(0xC7191B1C),          // rgba(25, 27, 28, 0.78)
-    bgSurfaceStrong = Color(0xFF1C1E20),
-    bgPanel = Color(0xDC131516),            // rgba(19, 21, 22, 0.86)
-    bgInput = Color(0xEB161819),            // rgba(22, 24, 25, 0.92)
-    bgSubtle = Color(0x0CFFFFFF),           // rgba(255, 255, 255, 0.045)
-    bgHover = Color(0x11FFFFFF),            // rgba(255, 255, 255, 0.065)
+    // 开灯深色：底色略抬离纯黑，前景峰值压到中亮区（看不到 16:1 那种刺白黑对比）
+    bgBase = Color(0xFF131618),
+    bgSurface = Color(0xFF1B1F22),
+    bgSurfaceStrong = Color(0xFF22272B),
+    bgPanel = Color(0xFF171A1D),
+    bgInput = Color(0xFF1B1F22),
+    bgSubtle = Color(0x0BFFFFFF),
+    bgHover = Color(0x14FFFFFF),
 
-    borderSubtle = Color(0x14FFFFFF),       // rgba(255, 255, 255, 0.08)
-    borderStrong = Color(0x24FFFFFF),       // rgba(255, 255, 255, 0.14)
+    borderSubtle = Color(0x0DFFFFFF),
+    borderStrong = Color(0x17FFFFFF),
 
-    textPrimary = Color(0xFFECEEEB),
-    textSecondary = Color(0xFF989F9B),
-    textMuted = Color(0xFF686F6B),
+    textPrimary = Color(0xFFB9BCBB),
+    textSecondary = Color(0xFF87908C),
+    textMuted = Color(0xFF6C7772),
 
-    accent = Color(0xFF7EA698),
-    accentStrong = Color(0xFF9EBDB0),
-    accentSolid = Color(0xFF5E8779),
-    accentTint = Color(0x247EA698),         // rgba(126, 166, 152, 0.14)
+    accent = Color(0xFF7DA593),
+    accentStrong = Color(0xFF91B5A6),
+    accentSolid = Color(0xFF628E7B),
+    accentTint = Color(0x1E7DA593),
 
-    purple = Color(0xFFA79CD4),
-    purpleTint = Color(0x24A79CD4),         // rgba(167, 156, 212, 0.14)
-    amber = Color(0xFFD4AE64),
-    amberTint = Color(0x26D4AE64),          // rgba(212, 174, 100, 0.15)
-    blue = Color(0xFF7EA3CF),
-    blueTint = Color(0x267EA3CF),           // rgba(126, 163, 207, 0.15)
-    red = Color(0xFFD47E75),
-    redTint = Color(0x26D47E75),            // rgba(212, 126, 117, 0.15)
+    purple = Color(0xFF9C96C7),
+    purpleTint = Color(0x1E9C96C7),
+    amber = Color(0xFFB99960),
+    amberTint = Color(0x1EB99960),
+    blue = Color(0xFF7B98B7),
+    blueTint = Color(0x1E7B98B7),
+    red = Color(0xFFC27B74),
+    redTint = Color(0x1EC27B74),
 
-    glow1 = Color(0x572D5C4E),              // rgba(45, 92, 78, 0.34)
-    glow2 = Color(0x127EA698),              // rgba(126, 166, 152, 0.07)
-    wave1 = Color(0x06FFFFFF),
-    wave2 = Color(0x0AFFFFFF),
+    glow1 = Color(0x2A2D5C4E),
+    glow2 = Color(0x0C7DA593),
+    wave1 = Color(0x05FFFFFF),
+    wave2 = Color(0x08FFFFFF),
 
-    segmentTrack = Color(0x0FFFFFFF),       // rgba(255, 255, 255, 0.06)
-    segmentPill = Color(0xFF25282A),
+    segmentTrack = Color(0x0FFFFFFF),
+    segmentPill = Color(0xFF262B2F),
 
-    dotIdle = Color(0xFF686F6B),
-    dotTodo = Color(0xFF8A938E),
-    dotWorking = Color(0xFF5E8779),
-    dotReview = Color(0xFFD4AE64),
-    dotDone = Color(0xFF7EA698),
-    dotError = Color(0xFFD47E75),
+    dotIdle = Color(0xFF6C7772),
+    dotTodo = Color(0xFF7B837F),
+    dotWorking = Color(0xFF628E7B),
+    dotReview = Color(0xFFB99960),
+    dotDone = Color(0xFF7DA593),
+    dotError = Color(0xFFC27B74),
     activeDot = ActiveSessionDotColor,
-    terminal = DefaultTerminalColors,
-    isDark = true
+    terminal = ArDarkTerminalColors,
+    isDark = true,
+    diffAddedBg = Color(0x3022C55E),
+    diffRemovedBg = Color(0x30EF4444),
+    diffAddedText = Color(0xFF3AB366),
+    diffRemovedText = Color(0xFFF56F6F),
+    codeTokenDim = 0.2f
 )
 
 val ArLightColors = ArColors(
-    bgBase = Color(0xFFF6F7F5),
-    bgSurface = Color(0xE0FFFFFF),          // rgba(255, 255, 255, 0.88)
+    bgBase = Color(0xFFF4F5F3),
+    bgSurface = Color(0xFFFFFFFF),
     bgSurfaceStrong = Color(0xFFFFFFFF),
-    bgPanel = Color(0xE0FAFBF9),            // rgba(250, 251, 249, 0.88)
-    bgInput = Color(0xF5FFFFFF),            // rgba(255, 255, 255, 0.96)
-    bgSubtle = Color(0x0B161C19),           // rgba(22, 28, 25, 0.042)
-    bgHover = Color(0x11161C19),            // rgba(22, 28, 25, 0.068)
+    bgPanel = Color(0xFFFBFBFA),
+    bgInput = Color(0xFFFFFFFF),
+    bgSubtle = Color(0x09000000),
+    bgHover = Color(0x0E000000),
 
-    borderSubtle = Color(0x14161C19),       // rgba(22, 28, 25, 0.08)
-    borderStrong = Color(0x26161C19),       // rgba(22, 28, 25, 0.15)
+    borderSubtle = Color(0x12000000),
+    borderStrong = Color(0x1F000000),
 
-    textPrimary = Color(0xFF171A18),
-    textSecondary = Color(0xFF5A635E),
-    textMuted = Color(0xFF8A938E),
+    textPrimary = Color(0xFF1C2022),
+    textSecondary = Color(0xFF58625D),
+    textMuted = Color(0xFF7C8681),
 
-    accent = Color(0xFF5E8779),
-    accentStrong = Color(0xFF43675B),
-    accentSolid = Color(0xFF537A6D),
-    accentTint = Color(0x1F5E8779),         // rgba(94, 135, 121, 0.12)
+    accent = Color(0xFF3F7A63),
+    accentStrong = Color(0xFF2F6A54),
+    accentSolid = Color(0xFF3F7A63),
+    accentTint = Color(0x1A3F7A63),
 
-    purple = Color(0xFF7D70B5),
-    purpleTint = Color(0x1F7D70B5),
-    amber = Color(0xFFB3883C),
-    amberTint = Color(0x21B3883C),
-    blue = Color(0xFF4F79AB),
-    blueTint = Color(0x1F4F79AB),
-    red = Color(0xFFBE5F54),
-    redTint = Color(0x1FBE5F54),
+    purple = Color(0xFF5F5A99),
+    purpleTint = Color(0x1A5F5A99),
+    amber = Color(0xFF8A6420),
+    amberTint = Color(0x1F8A6420),
+    blue = Color(0xFF3F78A8),
+    blueTint = Color(0x1F3F78A8),
+    red = Color(0xFFB04A40),
+    redTint = Color(0x1FB04A40),
 
-    glow1 = Color(0x387EA698),              // rgba(126, 166, 152, 0.22)
-    glow2 = Color(0x177EA698),              // rgba(126, 166, 152, 0.09)
-    wave1 = Color(0x0D5E8779),
-    wave2 = Color(0x165E8779),
+    glow1 = Color(0x2E3F7A63),
+    glow2 = Color(0x143F7A63),
+    wave1 = Color(0x0B3F7A63),
+    wave2 = Color(0x123F7A63),
 
-    segmentTrack = Color(0x0F161C19),
+    segmentTrack = Color(0x0F000000),
     segmentPill = Color(0xFFFFFFFF),
 
-    dotIdle = Color(0xFF8A938E),
-    dotTodo = Color(0xFF6F7873),
-    dotWorking = Color(0xFF5E8779),
-    dotReview = Color(0xFFB3883C),
-    dotDone = Color(0xFF43675B),
-    dotError = Color(0xFFBE5F54),
+    dotIdle = Color(0xFF7C8681),
+    dotTodo = Color(0xFF6E7873),
+    dotWorking = Color(0xFF3F7A63),
+    dotReview = Color(0xFF8A6420),
+    dotDone = Color(0xFF2F6A54),
+    dotError = Color(0xFFB04A40),
     activeDot = ActiveSessionDotColor,
     terminal = DefaultTerminalColors,
     isDark = false
 )
 
 val ArBlackColors = ArColors(
-    bgBase = Color(0xFF050606),
-    bgSurface = Color(0xEB101212),          // rgba(16, 18, 18, 0.92)
-    bgSurfaceStrong = Color(0xFF121415),
-    bgPanel = Color(0xF50B0D0D),            // rgba(11, 13, 13, 0.96)
-    bgInput = Color(0xF5101213),            // rgba(16, 18, 19, 0.96)
-    bgSubtle = Color(0x0CFFFFFF),           // rgba(255, 255, 255, 0.045)
-    bgHover = Color(0x13FFFFFF),            // rgba(255, 255, 255, 0.075)
+    // 关灯纯黑：底色贴黑、前景整体压到低亮区（暗适应眼睛下不刺）
+    bgBase = Color(0xFF040506),
+    bgSurface = Color(0xFF0A0C0D),
+    bgSurfaceStrong = Color(0xFF0F1213),
+    bgPanel = Color(0xFF060708),
+    bgInput = Color(0xFF0A0C0D),
+    bgSubtle = Color(0x0BFFFFFF),
+    bgHover = Color(0x14FFFFFF),
 
-    borderSubtle = Color(0x17FFFFFF),       // rgba(255, 255, 255, 0.09)
-    borderStrong = Color(0x29FFFFFF),       // rgba(255, 255, 255, 0.16)
+    borderSubtle = Color(0x0EFFFFFF),
+    borderStrong = Color(0x18FFFFFF),
 
-    textPrimary = Color(0xFFEEF2EF),
-    textSecondary = Color(0xFF8F9994),
-    textMuted = Color(0xFF5D6662),
+    textPrimary = Color(0xFF8A8C8B),
+    textSecondary = Color(0xFF676E6A),
+    textMuted = Color(0xFF535B57),
 
-    accent = Color(0xFF7EA698),
-    accentStrong = Color(0xFFA7C6BA),
-    accentSolid = Color(0xFF5E8779),
-    accentTint = Color(0x267EA698),
+    accent = Color(0xFF608071),
+    accentStrong = Color(0xFF708D80),
+    accentSolid = Color(0xFF4F7464),
+    accentTint = Color(0x1C608071),
 
-    purple = Color(0xFFAA10D6),
-    purpleTint = Color(0x24AA10D6),
-    amber = Color(0xFFD8B46C),
-    amberTint = Color(0x26D8B46C),
-    blue = Color(0xFF8DB0D8),
-    blueTint = Color(0x268DB0D8),
-    red = Color(0xFFDC867C),
-    redTint = Color(0x26DC867C),
+    purple = Color(0xFF78739A),
+    purpleTint = Color(0x1C78739A),
+    amber = Color(0xFF907649),
+    amberTint = Color(0x1C907649),
+    blue = Color(0xFF617891),
+    blueTint = Color(0x1C617891),
+    red = Color(0xFF975F59),
+    redTint = Color(0x1C975F59),
 
-    glow1 = Color(0x2E264C41),
-    glow2 = Color(0x087EA698),
+    glow1 = Color(0x1E2D5C4E),
+    glow2 = Color(0x08608071),
     wave1 = Color(0x04FFFFFF),
     wave2 = Color(0x06FFFFFF),
 
     segmentTrack = Color(0x12FFFFFF),
-    segmentPill = Color(0xFF1B1E1F),
+    segmentPill = Color(0xFF121618),
 
-    dotIdle = Color(0xFF5D6662),
-    dotTodo = Color(0xFF8A938E),
-    dotWorking = Color(0xFF7EA698),
-    dotReview = Color(0xFFD8B46C),
-    dotDone = Color(0xFF76BA9E),
-    dotError = Color(0xFFDC867C),
-    activeDot = ActiveSessionDotColor,
-    terminal = DefaultTerminalColors,
-    isDark = true
+    dotIdle = Color(0xFF535B57),
+    dotTodo = Color(0xFF676E6A),
+    dotWorking = Color(0xFF4F7464),
+    dotReview = Color(0xFF907649),
+    dotDone = Color(0xFF658677),
+    dotError = Color(0xFF975F59),
+    activeDot = Color(0xFF1F78CC),
+    terminal = ArBlackTerminalColors,
+    isDark = true,
+    diffAddedBg = Color(0x2422C55E),
+    diffRemovedBg = Color(0x24EF4444),
+    diffAddedText = Color(0xFF309956),
+    diffRemovedText = Color(0xFFD86161),
+    codeTokenDim = 0.55f
 )
 
 @Immutable

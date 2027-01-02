@@ -13,6 +13,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -23,24 +24,25 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import mederi.app.shared.generated.resources.Res
 import mederi.app.shared.generated.resources.ar_status_compacting
 import mederi.app.shared.generated.resources.ar_status_working
 import org.jetbrains.compose.resources.stringResource
+import xyz.mederi.ui.aeroui.theme.ArType
 import xyz.mederi.ui.aeroui.theme.LocalArColors
 
 /**
  * 会话流尾两态标签：[compacting] = true 显示「正在压缩上下文...」（覆盖等待态），否则显示
- * 「工作中...」——主模型请求在途且首个输出未到达时挂在消息流末尾；AI 正文/推理开始流式即由
+ * 「等待 AI 回复中...」——主模型请求在途且首个输出未到达时挂在消息流末尾；AI 正文/推理开始流式即由
  * [shouldShowArWorkingIndicator] 收起，避免与 ArReasoningRow / ArAssistantBubble 流式占位重复。
  *
- * 视觉：单行「工作中」文案（消息头像删除后已去图标，与消息正文左缘对齐）——
+ * 视觉：单行「等待 AI 回复中...」文案（消息头像删除后已去图标，与消息正文左缘对齐）——
  * 默认 1400ms 线性扫光（Brush.linearGradient 三档 textMuted→textPrimary→textMuted）；
- * [reducedMotion] = true 时退化为静态 textSecondary 文本。
  */
 @Composable
 fun ArWorkingIndicator(
-    reducedMotion: Boolean = false,
     compacting: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
@@ -53,27 +55,35 @@ fun ArWorkingIndicator(
         horizontalArrangement = Arrangement.Start,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (reducedMotion) {
-            WorkingLabelText(text = text, color = colors.textSecondary)
-        } else {
-            WorkingLabelShimmer(text = text, dim = colors.textMuted, highlight = colors.textPrimary)
-        }
+        ArSweepText(text = text, dim = colors.textMuted, highlight = colors.textPrimary)
     }
 }
 
+/**
+ * 扫光文字（流尾等待标签与「工作中」过程块标题共用）：1400ms 线性色带（dim→highlight→dim，
+ * 带宽 2×实测文本宽）自左向右横扫。
+ */
 @Composable
-private fun WorkingLabelText(text: String, color: Color) {
-    Text(
-        text = text,
-        color = color,
-        style = TextStyle(),
-    )
-}
-
-@Composable
-private fun WorkingLabelShimmer(text: String, dim: Color, highlight: Color) {
+internal fun ArSweepText(
+    text: String,
+    dim: Color,
+    highlight: Color,
+    modifier: Modifier = Modifier,
+    style: TextStyle = TextStyle(fontSize = ArType.Footnote),
+    /** 最多行数：折叠行标题与普通标题同规则（默认 1 行起、放不下换行、最多 3 行）。 */
+    maxLines: Int = Int.MAX_VALUE,
+) {
     // 实测文本宽度（Row 剩余宽度 ≠ 文本宽，色带必须按真实宽度横扫）
     var textWidth by remember { mutableFloatStateOf(0f) }
+    // 换行后行距稍微放开（与 ArWrapTitle 同规则）：单行吃字体自身行高，多行按 MULTI_LINE_HEIGHT_FACTOR 倍字号
+    var lineCount by remember { mutableIntStateOf(1) }
+    val effectiveStyle = if (style.lineHeight != TextUnit.Unspecified) {
+        style
+    } else if (lineCount > 1 && style.fontSize != TextUnit.Unspecified) {
+        style.copy(lineHeight = style.fontSize * MULTI_LINE_HEIGHT_FACTOR)
+    } else {
+        style
+    }
     val transition = rememberInfiniteTransition(label = "ar-working-shimmer")
     val sweep by transition.animateFloat(
         initialValue = -1f,
@@ -90,13 +100,16 @@ private fun WorkingLabelShimmer(text: String, dim: Color, highlight: Color) {
     Text(
         text = text,
         color = dim,
-        style = TextStyle(
+        style = effectiveStyle.copy(
             brush = Brush.linearGradient(
                 colors = listOf(dim, highlight, dim),
                 start = Offset(bandCenter - width, 0f),
                 end = Offset(bandCenter + width, 0f),
             ),
         ),
-        modifier = Modifier.onSizeChanged { textWidth = it.width.toFloat() },
+        maxLines = maxLines,
+        overflow = TextOverflow.Ellipsis,
+        onTextLayout = { lineCount = it.lineCount },
+        modifier = modifier.onSizeChanged { textWidth = it.width.toFloat() },
     )
 }

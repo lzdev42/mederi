@@ -31,6 +31,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.Serializable
 import xyz.mederi.api.AgentConfig
 import xyz.mederi.api.SendMessageRequest
 import xyz.mederi.api.exception.MederiWorkspaceException
@@ -126,6 +127,13 @@ internal val mederiToolSerializer = ai.koog.serialization.kotlinx.KotlinxSeriali
     }
 )
 
+/** 跨轮收答案时只需读取旧 ask_user 入参的 question id，容忍新字段缺失。 */
+@Serializable
+private data class StoredAskUserArgs(val questions: List<StoredAskUserQuestion> = emptyList())
+
+@Serializable
+private data class StoredAskUserQuestion(val id: String = "")
+
 /**
  * 已激活 skill 名与启用名单求交；[enabledSkillNames] 为 null 表示 skills 管理器不可用，
  * 此时原样返回（保持既有行为，不让引擎因管理器缺失丢失已激活正文）。
@@ -208,6 +216,8 @@ class TurnExecutor(
     private val artifactMaterializer: ArtifactMaterializer? = null,
     /** 影子仓库服务（生产装配单例注入；null = 不建仓/不提交，子代理保持 null 由父 turn 统一提交）。 */
     private val shadowRepoService: xyz.mederi.shadow.ShadowRepoService? = null,
+    /** MCP 连接失败回调（装配层接 markUnavailable + 体检重置），透传每 turn 的 [McpLazyTools]。 */
+    private val mcpOnConnectionFailure: suspend (String) -> Unit = {},
 ) {
 
     /**
@@ -225,6 +235,7 @@ class TurnExecutor(
         providerManager = providerManager,
         projectManager = projectManager,
         mcpConnector = mcpConnector,
+        mcpOnConnectionFailure = mcpOnConnectionFailure,
         skills = skills,
         compactionThresholdPercent = compactionThresholdPercent,  // 新增
         // RF-02：子代理继承同一 workspaceResolver，解析父会话绑定的 managed 工作区，
@@ -703,26 +714,30 @@ class TurnExecutor(
                 }
             }
         }
-        // 无活跃计划且模型维护过 todo 时挂载轻量进度段（有 Plan 时 Plan 即 tracker，不挂第二份）。
-        // session 实例在 turn 开始时读取，本段按 turn 边界刷新；turn 内模型调 update_todo 后
-        // 状态就在对话历史里，无需重建 prompt
-        val activeTodoContent = if (activePlan == null && session.todos.isNotEmpty()) buildString {
-            session.todos.forEach { item ->
-                appendLine("- [${item.status.name}] ${item.content}")
-                if (item.status == xyz.mederi.domain.model.TodoStatus.IN_PROGRESS && item.detail != null) {
-                    val d = item.detail
-                    d.background?.let { appendLine("    background: $it") }
-                    d.requirement?.let { appendLine("    requirement: $it") }
-                    d.approach?.let { appendLine("    approach: $it") }
-                    d.scope?.let { appendLine("    scope: $it") }
-                    d.done?.let { appendLine("    done: $it") }
-                    d.notes?.let { appendLine("    notes: $it") }
-                    d.attempts?.let { appendLine("    attempts: $it") }
+        // todo 列表渲染（初装与请求前刷新共用同一渲染，保证两处字节级一致）
+        fun renderTodoContent(todos: List<xyz.mederi.domain.model.TodoItem>): String? {
+            if (todos.isEmpty()) return null
+            return buildString {
+                todos.forEach { item ->
+                    appendLine("- [${item.status.name}] ${item.content}")
+                    if (item.status == xyz.mederi.domain.model.TodoStatus.IN_PROGRESS && item.detail != null) {
+                        val d = item.detail
+                        d.background?.let { appendLine("    background: $it") }
+                        d.requirement?.let { appendLine("    requirement: $it") }
+                        d.approach?.let { appendLine("    approach: $it") }
+                        d.scope?.let { appendLine("    scope: $it") }
+                        d.done?.let { appendLine("    done: $it") }
+                        d.notes?.let { appendLine("    notes: $it") }
+                        d.attempts?.let { appendLine("    attempts: $it") }
+                    }
                 }
-            }
-            val done = session.todos.count { it.status == xyz.mederi.domain.model.TodoStatus.COMPLETED }
-            appendLine("Progress: $done/${session.todos.size} completed.")
-        }.trimEnd() else null
+                val done = todos.count { it.status == xyz.mederi.domain.model.TodoStatus.COMPLETED }
+                appendLine("Progress: $done/${todos.size} completed.")
+            }.trimEnd()
+        }
+        // 无活跃计划且模型维护过 todo 时挂载轻量进度段（有 Plan 时 Plan 即 tracker，不挂第二份）。
+        // 初装读 turn 开始时的 session 快照；turn 内 update_todo 落库后由请求前刷新重算。
+        val activeTodoContent = if (activePlan == null) renderTodoContent(session.todos) else null
         // 解析最终模型和推理等级
         val effectiveModel = request.agentConfig.aiModel ?: session.aiModel
             ?: throw NoSuchElementException("No AI model selected for session $sessionId")
@@ -767,38 +782,46 @@ class TurnExecutor(
             null
         }
         val skillList = if (isAssistantMain) emptyList() else enabledSkillList
-        val activeSkillNames = enabledActiveSkills(
-            session.activeSkills,
-            enabledSkillList?.map { it.name }?.toSet(),
+        // Skill 中途装卸即时生效（2027-01 用户拍板，方案 A）：load_skill/unload_skill 只写会话
+        // 激活列表；这里把「按当前激活列表装配 skills 段」抽成闭包，每次向 LLM 发请求前重算——
+        // 同一 turn 内下一请求即携带装卸后的 skill 全文，主代理与子代理（自加载场景）同时受益。
+        // 稳态等价性：未装卸时每次重算结果与 turn 开始装配一致（字节级相同），前缀缓存不受影响。
+        val enabledSkillNames = enabledSkillList?.map { it.name }?.toSet()
+        suspend fun currentActiveSkillNames(): List<String> = enabledActiveSkills(
+            sessionStore.get(sessionId)?.activeSkills ?: emptyList(),
+            enabledSkillNames,
         )
-        // 读会话已激活 skill 全文，注入系统提示词（不进对话历史，不参与压缩）；禁用项不加载。
-        val activeFullTexts = activeSkillNames.mapNotNull { name ->
+        suspend fun currentActiveFullTexts(names: List<String>): List<Pair<String, String>> = names.mapNotNull { name ->
             runCatching { skills?.loadFullText(name) }
                 .onFailure { e -> DebugLog.error("TurnExec", "加载 skill 全文失败: name=$name, ${e.message}", e) }
                 .getOrNull()
                 ?.let { name to it }
         }
-        val systemPromptWithSkills = SystemPrompts.withSkillsForRole(
-            basePrompt, skillList.orEmpty(), activeFullTexts, isAssistantMain
-        )
         // AGENTS.md 指令链注入（代码级自动读取）：git 根 → 项目目录浅→深。
         // 每轮重建（文件可能被用户/模型改过）；读取失败不阻塞 turn。
         // 仅工作主代理注入；助理主代理是纯聊天面，子代理（executor/researcher）由任务/spec 携带约束。
-        val systemPromptBase = if (isWorkingMain) {
+        // turn 内不重读文件（装卸重建只重算 skills 段）：AGENTS.md 每轮 turn 边界刷新已够。
+        val agentsFiles = if (isWorkingMain) {
             runCatching {
-                SystemPrompts.withProjectRules(
-                    systemPromptWithSkills,
-                    agentsFileLoader.loadInstructionChain(project.directory).filter {
+                agentsFileLoader.loadInstructionChain(project.directory).filter {
                         instructionReadPolicy.allowsRead(java.io.File(it.path).canonicalFile.toPath())
                     }
-                )
             }.getOrElse { e ->
                 DebugLog.error("TurnExec", "加载 AGENTS.md 失败（不阻塞 turn）: ${e.message}", e)
-                systemPromptWithSkills
+                emptyList()
             }
-        } else {
-            systemPromptWithSkills
+        } else emptyList()
+        // 「按当前激活 skill 列表装配整个 basePrompt」的单一装配点：turn 开始与每请求刷新共用。
+        suspend fun assembleBase(names: List<String>): String {
+            val withSkills = SystemPrompts.withSkillsForRole(
+                basePrompt, skillList.orEmpty(), currentActiveFullTexts(names), isAssistantMain,
+                isSubagent = subagentRole != null,
+            )
+            return if (agentsFiles.isEmpty()) withSkills
+            else SystemPrompts.withProjectRules(withSkills, agentsFiles)
         }
+        val activeSkillNames = currentActiveSkillNames()
+        val systemPromptBase = assembleBase(activeSkillNames)
         // 装配顺序不变量 = 静态骨架 + 全部动态段，动态段永远在最后（OpenAI 按最长前缀缓存）。
         // 具体顺序由 SystemPrompts.composeSystemPrompt 单点定义并被 TurnExecutorPromptOrderTest 锁定：
         // 主代理 plan/todo → 看板 → 环境；子代理（planLast）看板 → 环境 → plan/todo（Spec 末位）。
@@ -830,7 +853,7 @@ class TurnExecutor(
         val activePlansSuffix = if (isWorkingMain) xyz.mederi.prompt.ActivePlansSuffix.forProject(planStore) else ""
         // MCP 目录段（状态段）：只读 store，不连接、不列工具；主代理 / EXECUTOR / RESEARCHER 注入，助理排除。
         // 读取失败不阻塞 turn（与 AGENTS.md / 看板同例）。
-        val mcpCatalogServers = runCatching { mcpConnector?.catalog() }
+        val mcpCatalogServers = runCatching { mcpConnector?.catalog(session.projectId) }
             .onFailure { e -> DebugLog.error("TurnExec", "加载 MCP 目录失败（不阻塞 turn）: ${e.message}", e) }
             .getOrNull()
             .orEmpty()
@@ -848,6 +871,48 @@ class TurnExecutor(
             // 子代理：Spec 是唯一需求来源，排在系统提示词最后；主代理保持 计划/看板/活跃计划 → 环境。
             planLast = subagentRole != null,
         )
+        // Skill 中途装卸即时生效 + todo 列表中途刷新（2027-01）：每次向 LLM 发请求前重算
+        //   1) activeSkills 段（load_skill/unload_skill 改了会话激活列表）；
+        //   2) 主代理的 # Current Todo 列表（update_todo 落了新列表）。
+        // 两者都未变时返回 null（不重建 system，前缀缓存字节级不变）。
+        // 有活跃计划（activePlan != null，turn 开始判定）时 todo 段恒不挂载，刷新不改这一判据。
+        var lastInjectedSkillNames = activeSkillNames
+        var lastInjectedTodoContent = effectiveActiveTodo
+        val refreshSystemPrompt: (suspend () -> Pair<String, List<String>>?)? =
+            if (skills == null && !isWorkingMain) null else {
+                suspend {
+                    val names = currentActiveSkillNames()
+                    val todoNow = if (isWorkingMain && activePlan == null) {
+                        val todos = runCatching { sessionStore.get(sessionId)?.todos }
+                            .onFailure { e -> DebugLog.error("TurnExec", "todo 刷新读取失败（按空列表处理）: ${e.message}", e) }
+                            .getOrNull().orEmpty()
+                        renderTodoContent(todos)
+                    } else effectiveActiveTodo
+                    val skillsChanged = names != lastInjectedSkillNames
+                    val todoChanged = todoNow != lastInjectedTodoContent
+                    if (!skillsChanged && !todoChanged) null
+                    else {
+                        val planTodo = SystemPrompts.dynamicSuffix(effectiveActivePlan, todoNow)
+                        SystemPrompts.composeSystemPrompt(
+                            base = assembleBase(names),
+                            kanban = kanbanSuffix,
+                            environment = envSuffix,
+                            planTodo = planTodo,
+                            activePlans = activePlansSuffix,
+                            mcpCatalog = mcpCatalogSuffix,
+                            planLast = subagentRole != null,
+                        ).also {
+                            lastInjectedSkillNames = names
+                            lastInjectedTodoContent = todoNow
+                        } to names
+                    }
+                }
+            }
+        // 按轮数触发的 todo 提醒（2027-01）：仅工作主代理；子代理/助理不注入；有活跃计划（turn 开始判定）不提醒。
+        val todoReminder: (suspend (List<ai.koog.prompt.message.Message>) -> TodoReminderInjection?)? =
+            if (!isWorkingMain) null else {
+                { messages -> evaluateTodoReminder(sessionId, messages, activePlan != null) { todos -> renderTodoContent(todos) } }
+            }
         DebugLog.data("TurnExec", "agentMode", agentMode)
         DebugLog.data("TurnExec", "activePlan", activePlan?.id ?: "none")
         DebugLog.data("TurnExec", "systemPrompt (first 100)", "${systemPrompt.take(100)}...")
@@ -923,6 +988,8 @@ class TurnExecutor(
                         apiKeyId = activeApiKeyId,
                         verifiedWorkspaceRootProvider = verifiedWorkspaceRootProvider,
                         activeSkillNames = activeSkillNames,
+                        refreshSystemPrompt = refreshSystemPrompt,
+                        todoReminder = todoReminder,
                     )
                     if (outcome == null) break
                     val shouldContinue = inputLock.withLock {
@@ -1166,21 +1233,31 @@ class TurnExecutor(
         }
     }
 
-    suspend fun resolveQuestion(sessionId: String, questionId: String, answers: List<List<String>>): Boolean {
+    suspend fun resolveQuestion(
+        sessionId: String,
+        questionId: String,
+        answers: List<List<String>>,
+        declined: Boolean = false,
+        declineReason: String? = null,
+    ): Boolean {
         // 诊断插桩：UI 侧 resolveQuestion 曾经"按钮没反应"（静默 false），此链路原本零日志。
         // hasRequester=false → 会话无挂起问题请求器（会话 ID 不匹配或 turn 已结束）；
         // hasRequester=true 且 resolved=false → questionId 不匹配（问题已被回答/拒绝）。
         val requester = questionRequesters[sessionId]
-        val resolved = requester?.resolve(questionId, answers) == true
+        val resolved = if (declined) {
+            requester?.reject(questionId, declineReason) == true
+        } else {
+            requester?.resolve(questionId, answers) == true
+        }
         DebugLog.event(
             "TurnExec",
-            "resolveQuestion sessionId=$sessionId questionId=$questionId hasRequester=${requester != null} resolved=$resolved"
+            "resolveQuestion sessionId=$sessionId questionId=$questionId hasRequester=${requester != null} resolved=$resolved declined=$declined"
         )
         if (resolved) return true
         // requester 存活但仍挂起 → questionId 不匹配，如实返回 false，绝不跨 turn 兜底。
         if (requester?.hasPending() == true) return false
         // requester 已亡故（旧 turn 结束/进程重启）或无挂起：按历史最新无结果 ask_user 收答案。
-        return resolveQuestionAcrossTurns(sessionId, answers)
+        return resolveQuestionAcrossTurns(sessionId, answers, declined, declineReason)
     }
 
     /**
@@ -1191,7 +1268,12 @@ class TurnExecutor(
      * 答案落库即成功：工具结果已让下一轮 AI 视图拿到完整工具循环，续跑失败只记日志不向外抛，
      * 否则会把用户的真实答复伪装成"未提交"，导致 UI 反复提示而历史里答案已存在。
      */
-    private suspend fun resolveQuestionAcrossTurns(sessionId: String, answers: List<List<String>>): Boolean {
+    private suspend fun resolveQuestionAcrossTurns(
+        sessionId: String,
+        answers: List<List<String>>,
+        declined: Boolean = false,
+        declineReason: String? = null,
+    ): Boolean {
         val session = sessionStore.get(sessionId) ?: return false
         val history = historyStore.load(sessionId)
         val answeredIds = history.flatMap { it.parts }.filterIsInstance<MessagePart.ToolResult>().mapNotNull { it.id }.toSet()
@@ -1201,14 +1283,16 @@ class TurnExecutor(
         } ?: return false
         val callId = requireNotNull(call.id) // 上述过滤已保证非空
 
-        val json = Json { ignoreUnknownKeys = true }
+        val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
         val answersSerializer = ListSerializer(ListSerializer(String.serializer()))
         val answersJson = json.encodeToString(answersSerializer, answers)
-        val resultText = if (answers.isEmpty()) {
-            "User declined to answer the questions."
-        } else {
-            // 与 AskUserTool.execute 同源：解码真实工具入参，按问题 id 逐项映射答案，禁止手拼 JSON。
-            runCatching { json.decodeFromString(AgentTools.AskUserArgs.serializer(), call.args) }
+        val resultText = when {
+            declined -> json.encodeToString(
+                AgentTools.AskUserResult.serializer(),
+                AgentTools.AskUserResult(declined = true, declineReason = declineReason?.takeIf { it.isNotBlank() }),
+            )
+            answers.isEmpty() -> "User declined to answer the questions." // 保持旧行为（无原因拒绝的旧路径）
+            else -> runCatching { json.decodeFromString(StoredAskUserArgs.serializer(), call.args) }
                 .map { args ->
                     val askUserResult = AgentTools.AskUserResult(
                         answers = args.questions.mapIndexedNotNull { i, q ->
@@ -1271,6 +1355,15 @@ class TurnExecutor(
     fun pendingQuestion(sessionId: String): PendingQuestion? =
         questionRequesters[sessionId]?.pendingQuestion()
 
+    /**
+     * 会话是否正等待用户（core 内存真相）：挂起的提问 / 待批计划 / 待批执行批准任一存在即 true。
+     * 纯内存读，不触发 IO、不依赖事件送达。
+     */
+    fun isWaitingOnUser(sessionId: String): Boolean =
+        questionRequesters[sessionId]?.hasPending() == true ||
+            planApprovalRequesters[sessionId]?.hasPending() == true ||
+            sandboxManager.pendingApprovals(sessionId).isNotEmpty()
+
     fun getSubagentReport(agentId: String): xyz.mederi.tools.subagent.SubagentManager.SubagentReportData? =
         subagentManager.getReport(agentId)
 
@@ -1293,6 +1386,28 @@ class TurnExecutor(
     private fun planStoreForProjectOrNull(projectId: String): xyz.mederi.plan.PlanStore? {
         val root = projectsDir ?: return null
         return xyz.mederi.plan.PlanStore(projectId, MederiPaths.projectPlansRoot(root, projectId))
+    }
+
+    /**
+     * 按轮数触发的 todo 提醒评估：仅工作主代理调用（其它角色不传闭包）。
+     * 有活跃计划（turn 开始 loadBySession 非空）时不提醒；读会话失败按空列表处理；文案附当前 todo 列表渲染。
+     */
+    private suspend fun evaluateTodoReminder(
+        sessionId: String,
+        messages: List<ai.koog.prompt.message.Message>,
+        hasActivePlan: Boolean,
+        renderTodo: (List<xyz.mederi.domain.model.TodoItem>) -> String?,
+    ): TodoReminderInjection? {
+        if (hasActivePlan) return null
+        val counts = TodoReminder.count(messages)
+        if (!TodoReminder.shouldRemind(counts)) return null
+        val todos = runCatching { sessionStore.get(sessionId)?.todos }
+            .onFailure { e -> DebugLog.error("TurnExec", "todo 提醒读取会话失败（按空列表处理）: ${e.message}", e) }
+            .getOrNull().orEmpty()
+        return TodoReminderInjection(
+            messageId = "msg_${UUID.randomUUID()}",
+            text = TodoReminder.text(counts.turnsSinceWrite, renderTodo(todos)),
+        )
     }
 
     private suspend fun sessionPlanStore(sessionId: String): xyz.mederi.plan.PlanStore {
@@ -1334,6 +1449,66 @@ class TurnExecutor(
 
         val inputLock = inputLockFor(sessionId)
         return inputLock.withLock { resumeApprovedPlan(sessionId, planId, inputLock) }
+    }
+
+    /**
+     * APPROVAL 模式下 void_plan 的待批作废请求 resolve 入口（与 [resolvePlanApproval] 同款可执行/会话门禁）。
+     * 批准：透传落盘的待批 voidReason 调 voidPlanById，真正作废并留痕；
+     * 拒绝：计划保持原状、清掉待批 voidReason，发可区分的终态事件。
+     */
+    suspend fun resolveVoidRequest(
+        sessionId: String,
+        planId: String,
+        approved: Boolean
+    ): Boolean {
+        DebugLog.info("TurnExec", "resolveVoidRequest: sessionId=$sessionId, planId=$planId, approved=$approved")
+        if (workspaceResolver != null && !workspaceResolver.isExecutable(sessionId)) {
+            DebugLog.info("TurnExec", "resolveVoidRequest: workspace not executable for $sessionId, gated")
+            return false
+        }
+        val session = sessionStore.get(sessionId) ?: return false
+        val planStore = planStoreForProjectOrNull(session.projectId) ?: return false
+        val outcome = withContext(Dispatchers.IO) {
+            val pending = planStore.load(planId)?.takeIf {
+                it.sessionId == sessionId && !it.isTerminal && !it.voidReason.isNullOrBlank()
+            } ?: return@withContext null
+            if (approved) {
+                val voided = planStore.voidPlanById(planId, pending.voidReason!!) ?: return@withContext null
+                Pair(voided.id, pending.voidReason!!)
+            } else {
+                val kept = planStore.updatePlan(planId) { current ->
+                    if (current.sessionId == sessionId && !current.isTerminal && !current.voidReason.isNullOrBlank())
+                        current.copy(voidReason = null, voidRequestStatus = xyz.mederi.plan.VoidRequestStatus.REJECTED) else null
+                } ?: return@withContext null
+                Pair(kept.id, kept.version.toString())
+            }
+        } ?: return false
+        if (approved) {
+            eventBus.emit(MederiEvent(
+                type = EventType.PLAN_PROGRESS,
+                sessionId = sessionId,
+                payload = mapOf(
+                    "planId" to outcome.first,
+                    "action" to "voided",
+                    "reason" to outcome.second,
+                ),
+                timestamp = Instant.now().toString()
+            ))
+        } else {
+            eventBus.emit(MederiEvent(
+                type = EventType.PLAN_APPROVAL_RESOLVED,
+                sessionId = sessionId,
+                payload = mapOf(
+                    "planId" to outcome.first,
+                    "approved" to "false",
+                    "requestKind" to "void",
+                    "version" to outcome.second,
+                ),
+                timestamp = Instant.now().toString()
+            ))
+        }
+        DebugLog.event("TurnExec", "void request resolved (planId=$planId, sessionId=$sessionId, approved=$approved)")
+        return true
     }
 
     private suspend fun rejectPendingPlan(sessionId: String, planId: String): Boolean {
@@ -1702,6 +1877,9 @@ class TurnExecutor(
         apiKeyId: String? = null,
         /** 本轮注入系统提示词的已激活 skill 名单（enabled 过滤后），随落库快照一起写入 assistant 消息。 */
         activeSkillNames: List<String> = emptyList(),
+        /** Skill 中途装卸即时生效：每次 LLM 请求前重算系统提示词；null = 本轮 skills 不可变。 */
+        refreshSystemPrompt: (suspend () -> Pair<String, List<String>>?)? = null,
+        todoReminder: (suspend (List<ai.koog.prompt.message.Message>) -> TodoReminderInjection?)? = null,
     ): TurnOutcome? {
         val newContextWindowFlag = AtomicBoolean(false)
         val turnId = activeTurnIds[sessionId] ?: "turn_${UUID.randomUUID()}"
@@ -1779,7 +1957,7 @@ class TurnExecutor(
 
         // MCP 懒加载后端：每 turn 一个实例，连接按需建立并按服务名缓存，finally 统一关闭。
         // 不再在装配阶段预连所有 MCP server，也不再把 MCP schema 整包并入工具表。
-        val mcpLazyTools = McpLazyTools(mcpConnector)
+        val mcpLazyTools = McpLazyTools(mcpConnector, mcpOnConnectionFailure)
         try {
             // 统一经 ApiKeyResolver 解析（显式归属命中→写记忆 / 记忆 / 默认 key 三级兜底；
             // 全无则抛 IllegalStateException，不静默伪装成功）
@@ -1918,6 +2096,15 @@ class TurnExecutor(
                 frameChannel = frameChannel,
                 streamWarning = streamWarning,
                 incrementalPersister = incrementalPersister,
+                refreshSystemPrompt = if (refreshSystemPrompt != null) {
+                    // 落库诊断快照同步走到最新名单：装卸后随后的消息记录最新 activeSkills
+                    {
+                        refreshSystemPrompt.invoke()?.also { (_, names) ->
+                            incrementalPersister.updateActiveSkills(names)
+                        }?.first
+                    }
+                } else null,
+                todoReminder = todoReminder,
                 clientRef = clientRef
             )
 
@@ -2409,6 +2596,8 @@ class TurnExecutor(
         frameChannel: Channel<ResponseStreamItem>,
         streamWarning: AtomicReference<String?>,
         incrementalPersister: TurnIncrementalPersister,
+        refreshSystemPrompt: (suspend () -> String?)? = null,
+        todoReminder: (suspend (List<ai.koog.prompt.message.Message>) -> TodoReminderInjection?)? = null,
         clientRef: AtomicReference<ai.koog.prompt.executor.clients.LLMClient?> = AtomicReference(null)
     ): AIAgent<String, String> {
         val client = llmClient
@@ -2491,9 +2680,19 @@ class TurnExecutor(
             .toolRegistry(toolRegistry)
             .graphStrategy(
                 if (compressionConfig != null) {
-                    mederiSingleRunStrategyWithCompression(compressionConfig, incrementalPersister, pollSteering = { pollSteering(sessionId) })
+                    mederiSingleRunStrategyWithCompression(
+                        compressionConfig, incrementalPersister,
+                        pollSteering = { pollSteering(sessionId) },
+                        refreshSystemPrompt = refreshSystemPrompt,
+                        todoReminder = todoReminder,
+                    )
                 } else {
-                    mederiSingleRunStrategy(incrementalPersister, pollSteering = { pollSteering(sessionId) })
+                    mederiSingleRunStrategy(
+                        incrementalPersister,
+                        pollSteering = { pollSteering(sessionId) },
+                        refreshSystemPrompt = refreshSystemPrompt,
+                        todoReminder = todoReminder,
+                    )
                 }
             )
             .install(ChatMemory.Feature) { config ->

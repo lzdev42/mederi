@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -35,15 +36,11 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import mederi.app.shared.generated.resources.Res
-import mederi.app.shared.generated.resources.ar_delete_session_message
-import mederi.app.shared.generated.resources.ar_delete_session_title
-import mederi.app.shared.generated.resources.ar_delete_workspace_message
-import mederi.app.shared.generated.resources.ar_delete_workspace_title
 import mederi.app.shared.generated.resources.ar_toast_compact_done
 import mederi.app.shared.generated.resources.ar_toast_compact_skipped_low_tokens
 import mederi.app.shared.generated.resources.ar_toast_compact_skipped_too_few
-import mederi.app.shared.generated.resources.ar_session_rename
-import mederi.app.shared.generated.resources.ar_workspace_rename
+import mederi.app.shared.generated.resources.ar_session_new
+import mederi.app.shared.generated.resources.ar_session_new_side_chat
 import org.jetbrains.compose.resources.stringResource
 import xyz.mederi.core.contract.models.SubagentGlobalSettings
 import xyz.mederi.isMacPlatform
@@ -57,44 +54,33 @@ import xyz.mederi.ui.aeroui.interaction.ArConversationInteraction
 import xyz.mederi.ui.aeroui.components.ArAddTaskModal
 import xyz.mederi.ui.aeroui.components.ArAmbientGlow
 import xyz.mederi.ui.aeroui.components.ArCompactConfirmModal
-import xyz.mederi.ui.aeroui.components.ArItemActionKind
-import xyz.mederi.ui.aeroui.components.ArItemActionModals
 import xyz.mederi.ui.aeroui.settings.ArSessionAgentSettingsDialog
 import xyz.mederi.ui.aeroui.components.ArConversationDiagnosticDialog
-import xyz.mederi.ui.aeroui.components.ArPlanDetailDialog
-import xyz.mederi.ui.aeroui.components.ArReaderDialog
 import xyz.mederi.ui.aeroui.components.ArReaderDrawer
 import xyz.mederi.ui.aeroui.components.ArWorkspaceModal
-import xyz.mederi.ui.aeroui.components.arSessionDisplayTitle
 import xyz.mederi.ui.aeroui.data.AppStateArPreferencesSource
 import xyz.mederi.ui.aeroui.data.ArCoreRepository
 import xyz.mederi.ui.aeroui.data.AppStateArRemoteHost
 import xyz.mederi.ui.aeroui.home.ArHomeScreen
+import xyz.mederi.ui.aeroui.home.ArLeftRailFooter
 import xyz.mederi.ui.aeroui.mvi.ArWorkspaceEffect
-import xyz.mederi.ui.aeroui.mvi.ArReaderShell
 import xyz.mederi.ui.aeroui.mvi.ArReaderRequest
 import xyz.mederi.ui.aeroui.mvi.resolveArReasoningMenus
 import xyz.mederi.ui.aeroui.mvi.ArWorkspaceIntent
 import xyz.mederi.ui.aeroui.navigation.ArNavEntries
 import xyz.mederi.ui.aeroui.navigation.ArNavHost
 import xyz.mederi.ui.aeroui.settings.ArSettingsScreen
-import xyz.mederi.ui.aeroui.settings.ArSettingsTab
 import xyz.mederi.ui.aeroui.theme.ArDimens
 import xyz.mederi.ui.aeroui.theme.ArTheme
 import xyz.mederi.ui.aeroui.theme.LocalArColors
-import xyz.mederi.ui.aeroui.topbar.ArTopBar
 import xyz.mederi.ui.aeroui.viewmodel.ArWorkspaceViewModel
 import xyz.mederi.ui.aeroui.welcome.ArWelcomeModal
 import xyz.mederi.ui.aeroui.workspace.ArWorkspaceScreen
+import xyz.mederi.ui.aeroui.workspace.ArWorktreeDrawer
 import xyz.mederi.ui.appstate.AppState
 import xyz.mederi.ui.appstate.LocalAppState
-
-/** 顶栏当前项目/会话名旁 ⋮ 的瞬态动作（只活在本 Composable，不进 VM 状态）。 */
-private data class ArPendingTopBarAction(
-    val kind: ArItemActionKind,
-    val workspace: ArWorkspaceItem? = null,
-    val session: ArSessionItem? = null,
-)
+import xyz.mederi.util.LocalCopyFailureToast
+import xyz.emuci.inkcompose.LocalInkImageBaseDirs
 
 /**
  * Aero UI 顶层总入口屏幕
@@ -152,9 +138,20 @@ private fun ArMainScreenContent(
     val compactToastText = stringResource(Res.string.ar_toast_compact_done)
     val compactLowTokensText = stringResource(Res.string.ar_toast_compact_skipped_low_tokens)
     val compactTooFewText = stringResource(Res.string.ar_toast_compact_skipped_too_few)
+    val sessionNewLabel = stringResource(Res.string.ar_session_new)
+    val sessionNewSideChatLabel = stringResource(Res.string.ar_session_new_side_chat)
     // 全局一次性提示（Effect 消费：ShowToast）；视觉克制，随 State 驱动出现与消隐
     var toastMessage by remember { mutableStateOf<String?>(null) }
-    var topBarAction by remember { mutableStateOf<ArPendingTopBarAction?>(null) }
+    // 复制失败提示：由 rememberClipboardCopy 经 LocalCopyFailureToast 上浮，复用同一 Toast 浮层
+    var copyFailure by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    val showCopyFailureToast: (String) -> Unit = remember { { message ->
+        copyFailure = copyFailure?.let { (_, seq) -> message to (seq + 1) } ?: (message to 1)
+    } }
+    LaunchedEffect(copyFailure) {
+        val current = copyFailure ?: return@LaunchedEffect
+        delay(2600)
+        if (copyFailure == current) copyFailure = null
+    }
     LaunchedEffect(viewModel, compactToastText, compactLowTokensText, compactTooFewText) {
         viewModel.effects.collect { effect ->
             if (effect is ArWorkspaceEffect.OpenBrowserInHost) {
@@ -204,7 +201,36 @@ private fun ArMainScreenContent(
     val missingToolsCount = remember(uiState.runtimeTools) {
         uiState.runtimeTools.count { it.status != ArToolInstallStatus.READY }
     }
+    val railFooter: @Composable () -> Unit = {
+        ArLeftRailFooter(
+            themeMode = uiState.themeMode,
+            notification = uiState.settingsData.notification,
+            missingRuntimeToolsCount = missingToolsCount,
+            onOpenHome = { viewModel.processIntent(ArWorkspaceIntent.NavigateTo(ArScreenRoute.HOME)) },
+            onOpenSettings = { viewModel.processIntent(ArWorkspaceIntent.OpenSettings()) },
+            onThemeToggle = { viewModel.processIntent(ArWorkspaceIntent.ToggleTheme) },
+            onDismissNotification = {
+                uiState.settingsData.notification?.let {
+                    viewModel.processIntent(ArWorkspaceIntent.DismissNotification(it.id))
+                }
+            },
+            onOpenWelcomeModal = { viewModel.processIntent(ArWorkspaceIntent.OpenWelcomeModal) },
+        )
+    }
 
+    // 图片相对路径基准目录：项目目录在前、软件工作目录在后（滤掉 "-"/空白，去重）。
+    // inkcompose 的图片解析按此顺序拼候选找文件，第一处命中的用；找不到仍按原样交给 Coil 报错占位。
+    val imageBaseDirs = remember(uiState.currentWorkspace.path, uiState.workingDirectory) {
+        listOfNotNull(
+            uiState.currentWorkspace.path.trim().takeIf { it.isNotEmpty() && it != "-" },
+            uiState.workingDirectory?.trim()?.takeIf { it.isNotEmpty() && it != "-" },
+        ).distinct()
+    }
+
+    CompositionLocalProvider(
+        LocalInkImageBaseDirs provides imageBaseDirs,
+        LocalCopyFailureToast provides showCopyFailureToast,
+    ) {
     ArTheme(mode = uiState.themeMode) {
         val colors = LocalArColors.current
 
@@ -245,65 +271,7 @@ private fun ArMainScreenContent(
                     .fillMaxSize()
                     .padding(top = titleBarInset)
             ) {
-                // 1. 全局极简顶栏（Logo 自然处于左侧红黄绿按钮正下方）
-                ArTopBar(
-                    route = uiState.activeRoute,
-                    appMode = uiState.appMode,
-                    themeMode = uiState.themeMode,
-                    currentWorkspace = uiState.currentWorkspace,
-                    workspaces = uiState.workspaces,
-                    currentSession = uiState.currentSession,
-                    sessions = uiState.sessions,
-                    isLeftPaneVisible = uiState.isLeftPaneVisible,
-                    isRightPaneVisible = uiState.isRightPaneVisible,
-                    system = uiState.settingsData.system,
-                    notification = uiState.settingsData.notification,
-                    onOpenSettings = { viewModel.processIntent(ArWorkspaceIntent.OpenSettings()) },
-                    onOpenSystem = { viewModel.processIntent(ArWorkspaceIntent.OpenSettings(ArSettingsTab.SYSTEM)) },
-                    onDismissNotification = {
-                        uiState.settingsData.notification?.let {
-                            viewModel.processIntent(ArWorkspaceIntent.DismissNotification(it.id))
-                        }
-                    },
-                    reducedMotion = uiState.settingsData.reducedMotion,
-                    missingRuntimeToolsCount = missingToolsCount,
-                    onOpenWelcomeModal = { viewModel.processIntent(ArWorkspaceIntent.OpenWelcomeModal) },
-                    onNavigateHome = {
-                        viewModel.processIntent(ArWorkspaceIntent.NavigateTo(ArScreenRoute.HOME))
-                    },
-                    onSwitchAppMode = { mode ->
-                        viewModel.processIntent(ArWorkspaceIntent.SwitchAppMode(mode))
-                    },
-                    onThemeToggle = {
-                        viewModel.processIntent(ArWorkspaceIntent.ToggleTheme)
-                    },
-                    onToggleLeftPane = {
-                        viewModel.processIntent(ArWorkspaceIntent.ToggleLeftPane)
-                    },
-                    onToggleRightPane = {
-                        viewModel.processIntent(ArWorkspaceIntent.ToggleRightPane)
-                    },
-                    onSelectWorkspace = { ws ->
-                        viewModel.processIntent(ArWorkspaceIntent.SelectWorkspace(ws.id))
-                    },
-                    onWorkspaceAction = { ws, kind ->
-                        topBarAction = ArPendingTopBarAction(kind, workspace = ws)
-                    },
-                    onOpenWorkspaceModal = {
-                        viewModel.processIntent(ArWorkspaceIntent.OpenWorkspaceModal)
-                    },
-                    onSelectSession = { s ->
-                        viewModel.processIntent(ArWorkspaceIntent.SelectSession(s.id))
-                    },
-                    onCreateSession = { title ->
-                        viewModel.processIntent(ArWorkspaceIntent.CreateSession(title))
-                    },
-                    onSessionAction = { s, kind ->
-                        topBarAction = ArPendingTopBarAction(kind, session = s)
-                    }
-                )
-
-                // 2. 核心路由视图
+                // 核心路由视图
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     ArNavHost(
                         backStack = viewModel.arBackStack,
@@ -311,11 +279,10 @@ private fun ArMainScreenContent(
                         entries = ArNavEntries(
                             home = {
                                 ArHomeScreen(
-                                    appMode = uiState.appMode,
+                                    listMode = uiState.sessionListMode,
                                     workspaces = uiState.workspaces,
                                     currentWorkspace = uiState.currentWorkspace,
                                     assistantSessions = uiState.assistantSessions,
-                                    recentSessions = uiState.recentSessions,
                                     allWorkSessions = uiState.allWorkSessions,
                                     currentBranch = uiState.currentBranch,
                                     currentSandbox = uiState.currentSandbox,
@@ -328,11 +295,24 @@ private fun ArMainScreenContent(
                                     onSelectSession = { session ->
                                         viewModel.processIntent(ArWorkspaceIntent.SelectSession(session.id))
                                     },
+                                    currentSession = uiState.currentSession,
+                                    isLeftPaneVisible = uiState.isLeftPaneVisible,
+                                    onToggleLeftPane = { viewModel.processIntent(ArWorkspaceIntent.ToggleLeftPane) },
+                                    onCreateWorkSession = { viewModel.processIntent(ArWorkspaceIntent.CreateSession(sessionNewLabel)) },
+                                    onCreateSideChat = { viewModel.processIntent(ArWorkspaceIntent.CreateSession(sessionNewSideChatLabel)) },
+                                    onRenameSession = { s, title -> viewModel.processIntent(ArWorkspaceIntent.RenameSession(s.id, title)) },
+                                    onDeleteSession = { s -> viewModel.processIntent(ArWorkspaceIntent.DeleteSession(s.id)) },
+                                    archivedSessions = uiState.worktree.archivedSessions,
+                                    onTogglePinSession = { s -> viewModel.processIntent(ArWorkspaceIntent.ToggleConversationPinned(s.id)) },
+                                    onArchiveSession = { s -> viewModel.processIntent(ArWorkspaceIntent.ArchiveConversation(s.id)) },
+                                    onRestoreArchivedSession = { s -> viewModel.processIntent(ArWorkspaceIntent.RestoreArchivedConversation(s.id)) },
+                                    onEnsureMainChat = { viewModel.processIntent(ArWorkspaceIntent.EnsureMainChat) },
+                                    onSwitchMode = { mode -> viewModel.processIntent(ArWorkspaceIntent.SwitchSessionListMode(mode)) },
                                     onWorkspaceChipClick = {
                                         viewModel.processIntent(ArWorkspaceIntent.OpenWorkspaceModal)
                                     },
-                                    onSelectBranch = { branch ->
-                                        viewModel.processIntent(ArWorkspaceIntent.ChangeBranch(branch))
+                                    onBranchChipClick = {
+                                        viewModel.processIntent(ArWorkspaceIntent.OpenWorktreeDrawer)
                                     },
                                     onSelectSandbox = { sandbox ->
                                         viewModel.processIntent(ArWorkspaceIntent.ChangeSandbox(sandbox))
@@ -362,7 +342,6 @@ private fun ArMainScreenContent(
                                     onInsertSkill = { name, baseText ->
                                         viewModel.processIntent(ArWorkspaceIntent.InsertSkillCommand(name, baseText = baseText))
                                     },
-                                    reducedMotion = uiState.settingsData.reducedMotion,
                                     pendingImages = uiState.pendingImages,
                                     pendingPastedTexts = uiState.pendingPastedTexts,
                                     modelSupportsImages = uiState.modelSupportsImages,
@@ -372,21 +351,24 @@ private fun ArMainScreenContent(
                                     onAttachPastedText = { viewModel.processIntent(ArWorkspaceIntent.AttachPastedText(it)) },
                                     onRemovePastedText = { viewModel.processIntent(ArWorkspaceIntent.RemovePastedText(it)) },
                                     onDismissImageStrippedNotice = { viewModel.processIntent(ArWorkspaceIntent.DismissImageStrippedNotice) },
+                                    railFooter = railFooter,
                                 )
                             },
                             workspace = {
                                 ArWorkspaceScreen(
                                     appMode = uiState.appMode,
+                                    sessionListMode = uiState.sessionListMode,
                                     assistantSessions = uiState.assistantSessions,
                                     currentWorkspace = uiState.currentWorkspace,
                                     currentSession = uiState.currentSession,
                                     requirements = uiState.requirements,
                                     documents = uiState.documents,
                                     sessions = uiState.sessions,
+                                    allWorkSessions = uiState.allWorkSessions,
                                     timeline = uiState.timeline,
                                     isTimelineLoaded = uiState.isTimelineLoaded,
                                     dock = uiState.dock,
-                                    reducedMotion = uiState.settingsData.reducedMotion,
+                                    system = uiState.settingsData.system,
                                     interactions = uiState.interactions,
                                     run = uiState.run,
                                     rollbackDraft = uiState.rollbackDraft,
@@ -425,12 +407,12 @@ private fun ArMainScreenContent(
                                                      sessionId = plan.sessionId,
                                                      title = plan.title,
                                                  ),
-                                                 ArReaderShell.MODAL,
                                              ),
                                          )
                                      },
                                     todos = uiState.todos,
                                     mcps = uiState.mcps,
+                                     mcpEditDraft = uiState.mcpEditDraft,
                                     skills = uiState.skills,
                                     rawMessages = uiState.rawMessages,
                                     expandedRawSeqs = uiState.expandedRawSeqs,
@@ -460,6 +442,10 @@ private fun ArMainScreenContent(
                                     subagentPanel = uiState.subagentPanel,
                                     sessionAgentDialog = uiState.sessionAgentDialog,
                                     settingsProviders = uiState.settingsData.providers,
+                                    archivedSessions = uiState.worktree.archivedSessions,
+                                    worktreeStatus = uiState.worktree.status,
+                                    worktreeStatusFailed = uiState.worktree.statusError != null,
+                                    railFooter = railFooter,
                                 )
                             },
                             board = {
@@ -557,10 +543,14 @@ private fun ArMainScreenContent(
             val openCard = uiState.activeRequirementDrawer
             // 退出动画需要上一张卡做末帧；退出时（openCard==null）保留旧值直到动画收尾，仅由动画分支消费
             if (openCard != null) detailPageCard = openCard
-            if (uiState.settingsData.reducedMotion) {
-                if (openCard != null) {
+            AnimatedVisibility(
+                visible = openCard != null,
+                enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
+                exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(),
+            ) {
+                detailPageCard?.let { card ->
                     ArRequirementDetailPage(
-                        requirement = openCard,
+                        requirement = card,
                         detail = uiState.activeRequirementDetail,
                         onClose = {
                             viewModel.processIntent(ArWorkspaceIntent.CloseRequirementDetail)
@@ -585,7 +575,7 @@ private fun ArMainScreenContent(
                         onSaveChanges = { staged, note, decision ->
                             viewModel.processIntent(
                                 ArWorkspaceIntent.SaveRequirementChanges(
-                                    requirementId = openCard.id,
+                                    requirementId = card.id,
                                     staged = staged,
                                     revisionNote = note,
                                     reviewDecision = decision,
@@ -604,7 +594,6 @@ private fun ArMainScreenContent(
                                         sessionId = plan.sessionId,
                                         title = plan.title,
                                     ),
-                                    ArReaderShell.DRAWER,
                                 ),
                             )
                         },
@@ -617,7 +606,6 @@ private fun ArMainScreenContent(
                                         sessionId = plan.sessionId,
                                         title = plan.title,
                                     ),
-                                    ArReaderShell.DRAWER,
                                 ),
                             )
                         },
@@ -629,97 +617,11 @@ private fun ArMainScreenContent(
                                         title = report.title,
                                         markdown = report.content,
                                     ),
-                                    ArReaderShell.DRAWER,
                                 ),
                             )
                         },
                         topInset = titleBarInset,
                     )
-                }
-            } else {
-                AnimatedVisibility(
-                    visible = openCard != null,
-                    enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
-                    exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(),
-                ) {
-                    detailPageCard?.let { card ->
-                        ArRequirementDetailPage(
-                            requirement = card,
-                            detail = uiState.activeRequirementDetail,
-                            onClose = {
-                                viewModel.processIntent(ArWorkspaceIntent.CloseRequirementDetail)
-                            },
-                            onDeleteRequirement = { id ->
-                                viewModel.processIntent(ArWorkspaceIntent.DeleteRequirement(id))
-                            },
-                            onLoadDetail = { id ->
-                                viewModel.processIntent(ArWorkspaceIntent.LoadRequirementDetail(id))
-                            },
-                            reviewSubmitting = uiState.activeRequirementDrawer?.id?.let { id ->
-                                id in uiState.reviewSubmittingRequirementIds
-                            } ?: false,
-                            requirementPlans = uiState.activeRequirementPlans.takeIf {
-                                uiState.activeRequirementPlansForId == uiState.activeRequirementDrawer?.id
-                            }.orEmpty(),
-                            // 当前项目工作会话流：页面内「正在处理」由 RUNNING 实时派生，不落库
-                            sessions = uiState.sessions,
-                            onPlanDevelopment = { id, title ->
-                                viewModel.processIntent(ArWorkspaceIntent.StartRequirementPlanning(id, title))
-                            },
-                            onSaveChanges = { staged, note, decision ->
-                                viewModel.processIntent(
-                                    ArWorkspaceIntent.SaveRequirementChanges(
-                                        requirementId = card.id,
-                                        staged = staged,
-                                        revisionNote = note,
-                                        reviewDecision = decision,
-                                    ),
-                                )
-                            },
-                            onLoadRequirementPlans = { id ->
-                                viewModel.processIntent(ArWorkspaceIntent.LoadRequirementPlans(id))
-                            },
-                            onOpenPlanDocument = { plan ->
-                                viewModel.processIntent(
-                                    ArWorkspaceIntent.OpenReader(
-                                        ArReaderRequest.PlanDocument(
-                                            projectId = uiState.currentWorkspace.id,
-                                            planId = plan.id,
-                                            sessionId = plan.sessionId,
-                                            title = plan.title,
-                                        ),
-                                        ArReaderShell.DRAWER,
-                                    ),
-                                )
-                            },
-                            onOpenPlanReport = { plan ->
-                                viewModel.processIntent(
-                                    ArWorkspaceIntent.OpenReader(
-                                        ArReaderRequest.PlanReport(
-                                            projectId = uiState.currentWorkspace.id,
-                                            planId = plan.id,
-                                            sessionId = plan.sessionId,
-                                            title = plan.title,
-                                        ),
-                                        ArReaderShell.DRAWER,
-                                    ),
-                                )
-                            },
-                            onOpenInlineReport = { report ->
-                                viewModel.processIntent(
-                                    ArWorkspaceIntent.OpenReader(
-                                        ArReaderRequest.Inline(
-                                            id = "req-report:${report.createdAt}:${report.title}",
-                                            title = report.title,
-                                            markdown = report.content,
-                                        ),
-                                        ArReaderShell.DRAWER,
-                                    ),
-                                )
-                            },
-                            topInset = titleBarInset,
-                        )
-                    }
                 }
             }
 
@@ -737,7 +639,7 @@ private fun ArMainScreenContent(
                 }
             )
 
-            // 统一阅读外壳：抽屉位于需求详情页之后（绘制在其上），模态位置不限
+            // 统一阅读壳：右侧抽屉位于需求详情页之后（绘制在其上）
             uiState.reader?.let { reader ->
                 val close = { viewModel.processIntent(ArWorkspaceIntent.CloseReader) }
                 val retry = { viewModel.processIntent(ArWorkspaceIntent.RetryReader) }
@@ -745,34 +647,38 @@ private fun ArMainScreenContent(
                     viewModel.processIntent(ArWorkspaceIntent.CloseReader)
                     viewModel.processIntent(ArWorkspaceIntent.SelectSession(sid))
                 }
-                when (reader.shell) {
-                    ArReaderShell.MODAL -> ArReaderDialog(reader, close, retry, openSession)
-                    ArReaderShell.DRAWER -> ArReaderDrawer(reader, close, retry, openSession)
-                }
-            }
-
-            uiState.planDetail?.let { detail ->
-                ArPlanDetailDialog(
-                    detail = detail,
-                    onClose = { viewModel.processIntent(ArWorkspaceIntent.ClosePlanDetail) },
-                    onOpenFull = { viewModel.processIntent(ArWorkspaceIntent.OpenPlanDetailDocument) },
-                    onOpenReport = {
-                        uiState.planDetail?.let { d ->
-                            viewModel.processIntent(
-                                ArWorkspaceIntent.OpenReader(
-                                    ArReaderRequest.PlanReport(
-                                        projectId = d.projectId,
-                                        planId = d.planId,
-                                        sessionId = d.sessionId,
-                                        title = d.title,
-                                    ),
-                                    ArReaderShell.MODAL,
-                                ),
-                            )
+                ArReaderDrawer(
+                    reader = reader,
+                    onClose = close,
+                    onRetry = retry,
+                    onOpenSession = openSession,
+                    footer = uiState.readerFooter,
+                    onDecidePlan = { f, approved ->
+                        f.decisionKey?.let { key ->
+                            viewModel.processIntent(ArWorkspaceIntent.DecidePlan(key, approved))
                         }
+                    },
+                    onOpenReport = { f ->
+                        viewModel.processIntent(
+                            ArWorkspaceIntent.OpenReader(
+                                ArReaderRequest.PlanReport(
+                                    projectId = f.projectId,
+                                    planId = f.planId,
+                                    sessionId = f.sessionId,
+                                    title = f.title,
+                                ),
+                            ),
+                        )
                     },
                 )
             }
+
+            // 托管工作区管理抽屉（全局抽屉层，与文档/阅读抽屉同层；内部按 drawerOpen 显隐）
+            ArWorktreeDrawer(
+                state = uiState.worktree,
+                projectName = uiState.currentWorkspace.name,
+                onIntent = { intent -> viewModel.processIntent(intent) },
+            )
 
             val diagnostic = uiState.openDiagnostic
             uiState.run.feedback?.takeIf {
@@ -886,7 +792,7 @@ private fun ArMainScreenContent(
             }
 
             // 底部居中轻量 Toast 浮层（消费 ShowToast Effect，不破坏既有布局与样式）
-            toastMessage?.let { message ->
+            (toastMessage ?: copyFailure?.first)?.let { message ->
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -905,49 +811,7 @@ private fun ArMainScreenContent(
                 }
             }
 
-            // 顶栏当前项目/会话名旁 ⋮ 的确认与改名弹窗：挂在全屏根容器，避免被顶栏高度裁剪
-            val pendingWorkspace = topBarAction?.workspace
-            val pendingSession = topBarAction?.session
-            ArItemActionModals(
-                action = topBarAction?.kind,
-                currentName = pendingWorkspace?.name ?: pendingSession?.title.orEmpty(),
-                deleteTitle = stringResource(
-                    if (pendingWorkspace != null) Res.string.ar_delete_workspace_title
-                    else Res.string.ar_delete_session_title
-                ),
-                deleteMessage = when {
-                    pendingWorkspace != null -> stringResource(
-                        Res.string.ar_delete_workspace_message,
-                        pendingWorkspace.name
-                    )
-                    pendingSession != null -> stringResource(
-                        Res.string.ar_delete_session_message,
-                        arSessionDisplayTitle(pendingSession.title)
-                    )
-                    else -> ""
-                },
-                renameTitle = stringResource(
-                    if (pendingWorkspace != null) Res.string.ar_workspace_rename
-                    else Res.string.ar_session_rename
-                ),
-                onDelete = {
-                    when {
-                        pendingWorkspace != null ->
-                            viewModel.processIntent(ArWorkspaceIntent.DeleteWorkspace(pendingWorkspace.id))
-                        pendingSession != null ->
-                            viewModel.processIntent(ArWorkspaceIntent.DeleteSession(pendingSession.id))
-                    }
-                },
-                onRename = { name ->
-                    when {
-                        pendingWorkspace != null ->
-                            viewModel.processIntent(ArWorkspaceIntent.RenameWorkspace(pendingWorkspace.id, name))
-                        pendingSession != null ->
-                            viewModel.processIntent(ArWorkspaceIntent.RenameSession(pendingSession.id, name))
-                    }
-                },
-                onClose = { topBarAction = null },
-            )
         }
+    }
     }
 }

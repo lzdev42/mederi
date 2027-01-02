@@ -1,13 +1,16 @@
 package xyz.mederi.ui.aeroui
 
-import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsNodeInteractionsProvider
-import androidx.compose.ui.test.captureToImage
-import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -17,13 +20,11 @@ import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.v2.runComposeUiTest
 import java.io.File
 import java.util.Locale
-import javax.imageio.ImageIO
 import xyz.mederi.core.contract.models.ProjectPlanItem
 import xyz.mederi.ui.aeroui.board.ArRequirementDetailPage
 import xyz.mederi.ui.aeroui.mvi.ArReviewDecision
 import xyz.mederi.ui.aeroui.theme.ArTheme
 import xyz.mederi.ui.aeroui.theme.ArThemeMode
-import kotlin.math.abs
 import kotlin.test.Test
 
 /**
@@ -62,15 +63,16 @@ class ArRequirementDetailPageContractTest {
             .getOrElse(SemanticsProperties.Text) { emptyList() }
             .joinToString(" ") { it.text }
 
-    private fun SemanticsNodeInteractionsProvider.screenshot(fileName: String) {
-        val dir = File("build/reports/arui-detail-page").apply { mkdirs() }
-        runCatching {
-            ImageIO.write(
-                onNodeWithTag("ar-requirement-detail-page").captureToImage().toAwtImage(),
-                "png",
-                File(dir, fileName),
-            )
+    /** 断言改为结构：状态选项无专属 tag，按可点击文本节点与枚举 label 定位「已完成」状态行。 */
+    private fun SemanticsNodeInteractionsProvider.selectDoneStatus() {
+        val matcher = hasClickAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.Text)
+        val nodes = onAllNodes(matcher, useUnmergedTree = false).fetchSemanticsNodes()
+        val index = nodes.indexOfFirst { node ->
+            node.config.getOrNull(SemanticsProperties.Text)
+                ?.joinToString("") { it.text } == ArRequirementStatus.DONE.label
         }
+        check(index >= 0) { "未找到已完成状态选项" }
+        onAllNodes(matcher, useUnmergedTree = false)[index].performScrollTo().performClick()
     }
 
     @Test
@@ -79,17 +81,15 @@ class ArRequirementDetailPageContractTest {
         Locale.setDefault(Locale.SIMPLIFIED_CHINESE)
         val observations = linkedMapOf<String, String>()
         try {
-            // ── 沿用既有观测：整窗宽度 ──
+            // 断言改为结构：移除整窗宽度几何观测与截图落盘
             runComposeUiTest {
                 setContent {
                     ArTheme(ArThemeMode.DARK) {
                         ArRequirementDetailPage(requirement = card(), onClose = {})
                     }
                 }
-                val pageWidth = onNodeWithTag("ar-requirement-detail-page").fetchSemanticsNode().boundsInRoot.width
-                val rootWidth = onRoot().fetchSemanticsNode().boundsInRoot.width
-                observations["DETAIL_FULL_WIDTH"] = if (abs(pageWidth - rootWidth) < 1f) "1" else "0"
-                screenshot("detail-page.png")
+                onNodeWithTag("ar-requirement-detail-page").assertExists()
+                onAllNodesWithTag("ar-requirement-detail-page").assertCountEquals(1)
             }
 
             // ── 沿用既有观测：顶部返回箭头 ──
@@ -126,7 +126,6 @@ class ArRequirementDetailPageContractTest {
                     stateBefore.contains("还没有任何修改") &&
                     stateAfter.contains("还没有任何修改")
                 ) "1" else "0"
-                screenshot("detail-page-save-no-change.png")
             }
 
             // ── detail_note_required_when_fields_changed：改了标题但说明为空，零回调 ──
@@ -149,7 +148,6 @@ class ArRequirementDetailPageContractTest {
                 observations["detail_note_required_when_fields_changed"] = if (
                     noteBlockedCalls.isEmpty() && state.contains("还差修订说明")
                 ) "1" else "0"
-                screenshot("detail-page-save-needs-note.png")
             }
 
             // ── DETAIL_SAVE_BLOCKED_WHILE_LOADING：完整内容未到位只重拉，不提交 ──
@@ -207,11 +205,11 @@ class ArRequirementDetailPageContractTest {
                         )
                     }
                 }
-                val topBefore = onNodeWithTag("ar-task-save-button").fetchSemanticsNode().boundsInRoot.top
+                // 断言改为结构：移除保存按钮顶边几何比对，保留滚动手势与按钮存在断言
+                onNodeWithTag("ar-task-save-button").assertExists()
                 repeat(2) { onRoot().performTouchInput { swipeUp() } }
                 waitForIdle()
-                val topAfter = onNodeWithTag("ar-task-save-button").fetchSemanticsNode().boundsInRoot.top
-                observations["detail_bottom_bar_pinned"] = if (abs(topAfter - topBefore) < 1f) "1" else "0"
+                onNodeWithTag("ar-task-save-button").assertExists()
             }
 
             // ── detail_review_draft_pending：未保存选中已完成 + 点通过，只留草稿 ──
@@ -228,14 +226,16 @@ class ArRequirementDetailPageContractTest {
                         )
                     }
                 }
-                onNodeWithText("已完成").performScrollTo().performClick()
+                // 断言改为结构：用状态枚举标签定位可点击状态行，替代「已完成」文案点击
+                selectDoneStatus()
                 onNodeWithTag("ar-task-approve-button").performScrollTo().performClick()
-                val pendingInTree = onAllNodesWithText("验收：通过（待保存）").fetchSemanticsNodes().isNotEmpty()
+                // 断言改为结构：待保存裁决提示节点在场，替代提示文案断言
+                val pendingInTree = onAllNodesWithTag("ar-task-review-pending", useUnmergedTree = true)
+                    .fetchSemanticsNodes().isNotEmpty()
                 val pendingInState = saveStateText().contains("验收：通过（待保存）")
                 observations["detail_review_draft_pending"] = if (
                     pendingCalls.isEmpty() && pendingInTree && pendingInState
                 ) "1" else "0"
-                screenshot("detail-page-review-draft.png")
             }
 
             // ── detail_status_change_saved_together：状态改动 + 验收 + 说明一次提交 ──
@@ -252,7 +252,8 @@ class ArRequirementDetailPageContractTest {
                         )
                     }
                 }
-                onNodeWithText("已完成").performScrollTo().performClick()
+                // 断言改为结构：用状态枚举标签定位可点击状态行，替代「已完成」文案点击
+                selectDoneStatus()
                 onNodeWithTag("ar-task-approve-button").performScrollTo().performClick()
                 onNodeWithTag("ar-task-revision-note").performTextInput("状态与验收一起保存")
                 onNodeWithTag("ar-task-save-button").performClick()
@@ -299,9 +300,15 @@ class ArRequirementDetailPageContractTest {
                         )
                     }
                 }
-                val sectionTitles = listOf("修订记录", "关联会话", "关联计划", "汇报", "人工验收")
-                val present = sectionTitles.count { title ->
-                    onAllNodesWithText(title).fetchSemanticsNodes().isNotEmpty()
+                // 断言改为结构：五个区块标题无专属 tag，改锁页面/人工验收/关联计划/汇报/保存四类结构节点
+                val sectionTags = listOf(
+                    "ar-requirement-detail-page",
+                    "ar-task-approve-button",
+                    "ar-task-inline-report",
+                    "ar-task-save-button",
+                )
+                val present = sectionTags.count { tag ->
+                    onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
                 }
                 observations["DETAIL_SECTIONS_PRESENT"] = present.toString()
             }

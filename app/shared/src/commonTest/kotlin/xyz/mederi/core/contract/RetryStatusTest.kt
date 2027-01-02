@@ -2,17 +2,10 @@ package xyz.mederi.core.contract
 
 import xyz.mederi.core.contract.dto.ConversationState
 import xyz.mederi.core.contract.models.*
-import xyz.mederi.ui.TurnStatus
-import xyz.mederi.ui.deriveTurnStatus
-import xyz.mederi.ui.parseRetryHint
+import xyz.mederi.ui.common.parseRetryHint
 import kotlin.test.*
 
 class RetryStatusTest {
-    @Test
-    fun onlyRetryingDisplaysStatusBar() {
-        assertEquals(listOf(TurnStatus.Retrying), TurnStatus.entries.filter { it.shouldDisplayInStatusBar })
-    }
-
     @Test
     fun providerRecoveryClearsHintAndNextEpisodeStartsAtOne() {
         var state = ConversationState(
@@ -24,13 +17,11 @@ class RetryStatusTest {
                 "attempt" to attempt, "message" to "rate limit", "delayMs" to "0"),
         )
         state = ConversationStateReducer.apply(state, status("RETRYING", "121"))
-        assertEquals(TurnStatus.Retrying, deriveTurnStatus(state))
         assertEquals("121", parseRetryHint(state.statusHint)?.attempt)
         assertNotNull(parseRetryHint(state.statusHint)?.retryAtMillis)
         assertEquals(state, ConversationStateReducer.apply(state, status("RETRY_FINISHED", scope = "compaction")))
         state = ConversationStateReducer.apply(state, status("RETRY_FINISHED"))
         assertNull(state.statusHint)
-        assertFalse(deriveTurnStatus(state).shouldDisplayInStatusBar)
         state = ConversationStateReducer.apply(state, status("RETRYING"))
         assertEquals("1", parseRetryHint(state.statusHint)?.attempt)
     }

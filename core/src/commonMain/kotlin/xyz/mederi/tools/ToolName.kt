@@ -72,6 +72,9 @@ enum class ToolName(val value: String) {
     @SerialName("converge_plan")
     CONVERGE_PLAN("converge_plan"),
 
+    @SerialName("void_plan")
+    VOID_PLAN("void_plan"),
+
     @SerialName("query_plans")
     QUERY_PLANS("query_plans"),
 

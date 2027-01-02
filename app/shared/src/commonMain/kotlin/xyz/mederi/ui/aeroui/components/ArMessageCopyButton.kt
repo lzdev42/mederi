@@ -11,12 +11,12 @@ import mederi.app.shared.generated.resources.copy
 import mederi.app.shared.generated.resources.copy_done
 import org.jetbrains.compose.resources.stringResource
 import xyz.mederi.ui.aeroui.theme.LocalArColors
-import xyz.mederi.ui.components.atoms.CopyFeedbackScope
-import xyz.mederi.ui.components.atoms.rememberCopyFeedback
+import xyz.mederi.ui.common.CopyFeedbackScope
+import xyz.mederi.ui.common.rememberCopyFeedback
 
 /**
  * 消息一键复制：把消息原文写入系统剪贴板，点击后短暂显示 Check +「已复制」（1.5s 复位）。
- * 与旧 UI 口径一致——复制正文原文（Markdown 源码），不做渲染文本转换。
+ * 复制正文原文（Markdown 源码），不做渲染文本转换。
  */
 @Composable
 internal fun ArMessageCopyButton(text: String, modifier: Modifier = Modifier) {

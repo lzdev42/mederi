@@ -411,6 +411,29 @@ class PlanStore(
         voidPlans(listBySession(sessionId).filterNot { it.isTerminal }, reason)
     }
 
+    /**
+     * 作废单个非终态计划（不限状态，IN_PROGRESS / APPROVED / PENDING_APPROVAL 均可）。
+     * 与 [voidPlans] 同构：status→VOIDED，落盘 voidedAt / voidReason，
+     * 不递增 version、不写修订档、不改 plan.md 正文，并把整个 {planId}/ 目录移入
+     * `plans-voided/`（留痕不删文件）。
+     *
+     * @return 作废后的 Plan；计划不存在或已是终态（COMPLETED / VOIDED）时返回 null（作废被拒绝）。
+     */
+    fun voidPlanById(planId: String, reason: String): Plan? = synchronized(planWriteLock) {
+        val existing = load(planId) ?: return null
+        if (existing.isTerminal) return null
+        val voided = updatePlan(planId) {
+            if (it.isTerminal) null else it.copy(
+                status = PlanStatus.VOIDED,
+                voidedAt = java.time.Instant.now().toString(),
+                voidReason = reason,
+                voidRequestStatus = VoidRequestStatus.APPROVED,
+            )
+        } ?: return null
+        moveToVoided(planId)
+        voided
+    }
+
     private fun voidPlans(plans: List<Plan>, reason: String): List<String> =
         plans.mapNotNull { plan ->
             val voided = updatePlan(plan.id) {

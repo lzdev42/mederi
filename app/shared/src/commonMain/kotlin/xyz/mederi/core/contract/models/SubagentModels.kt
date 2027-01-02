@@ -51,8 +51,8 @@ data class SubagentState(
 )
 
 /**
- * 子代理工作过程的结构化块（SUBAGENT_PROGRESS 事件累积），供 [xyz.mederi.ui.SubagentChatItems]
- * 合成 ChatMessage 喂给 computeChatItems，渲染出与主对话一致的推理折叠/工具卡片/正文流。
+ * 子代理工作过程的结构化块（SUBAGENT_PROGRESS 事件累积），由 ArUI 会话投影（ArCoreProjection）
+ * 合成 ChatMessage，渲染出与主对话一致的推理折叠/工具卡片/正文流。
  *
  * @Serializable 跨平台可传输（server → wasmJs 遥控端经快照同步）。
  */

@@ -56,10 +56,20 @@ class BrowserOpenToolTest {
             val resolved = fileBus.replayCache.firstOrNull()?.payload?.get("url").orEmpty()
             assertTrue(fileResult.contains("\"status\":\"OPENED\""), "本地文件 OPEN 应返回 OPENED: $fileResult")
             assertTrue(resolved.contains(localFile.name), "应解析到目标文件: $resolved")
-            if (resolved.substringBefore(':') == "file") "file" else "not-file"
+            if (resolved.substringBefore(':') == "file") "1" else "0"
         } finally {
             tempDir.deleteRecursively()
         }
+
+        // Windows 盘符路径：C: 不得被当作非法 scheme 拒绝，缺文件时应报 local file not found。
+        val driveBus = MutableSharedFlow<MederiEvent>(replay = 16)
+        val driveResult = BrowserTool(open = OpenBrowserTool(driveBus, visibleSessionId))
+            .execute(BrowserArgs(action = BrowserTaskAction.OPEN, url = "C:\\Users\\me\\missing.html"))
+        val openDriveLetterNotSchemeRejected =
+            if (driveResult.contains("local file not found") &&
+                !driveResult.contains("only http/https URLs") &&
+                driveBus.replayCache.isEmpty()
+            ) "1" else "0"
 
         // 不存在的本地路径：返回 Error 且不发事件。
         val missingBus = MutableSharedFlow<MederiEvent>(replay = 16)
@@ -94,6 +104,7 @@ class BrowserOpenToolTest {
         val observations = buildJsonObject {
             put("open_http_emits_event", JsonPrimitive(openHttpEmitsEvent))
             put("open_local_file_converted", JsonPrimitive(openLocalFileConverted))
+            put("open_drive_letter_not_scheme_rejected", JsonPrimitive(openDriveLetterNotSchemeRejected))
             put("open_missing_path_error", JsonPrimitive(openMissingPathError))
             put("open_bad_scheme_rejected", JsonPrimitive(openBadSchemeRejected))
             put("executor_run_denied", JsonPrimitive(executorRunDenied))
@@ -103,7 +114,8 @@ class BrowserOpenToolTest {
             .writeText(Json.encodeToString(JsonObject.serializer(), observations), Charsets.UTF_8)
 
         assertEquals("BROWSER_OPENED", openHttpEmitsEvent)
-        assertEquals("file", openLocalFileConverted)
+        assertEquals("1", openLocalFileConverted)
+        assertEquals("1", openDriveLetterNotSchemeRejected)
         assertEquals("error", openMissingPathError)
         assertEquals("error", openBadSchemeRejected)
         assertEquals("error", executorRunDenied)

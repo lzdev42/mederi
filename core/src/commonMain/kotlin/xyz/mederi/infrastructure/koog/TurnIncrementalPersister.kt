@@ -45,7 +45,7 @@ import java.time.Instant
 class TurnIncrementalPersister(
     private val sessionId: String,
     private val historyStore: HistoryStore,
-    private val diagnostics: MessageDiagnostics = MessageDiagnostics(),
+    private var diagnostics: MessageDiagnostics = MessageDiagnostics(),
     private val eventBus: kotlinx.coroutines.flow.MutableSharedFlow<MederiEvent>? = null,
     private val toolTimings: TurnToolTimings? = null,
     val turnId: String? = null,
@@ -60,6 +60,17 @@ class TurnIncrementalPersister(
     val lastAssistantMessageId = java.util.concurrent.atomic.AtomicReference<String?>(null)
 
     val currentResponseId = java.util.concurrent.atomic.AtomicReference<String?>(null)
+
+    /**
+     * Skill 中途装卸后更新诊断快照：本轮随后落库的消息记录最新的 activeSkills 名单
+     * （中途 load/unload 在同一 turn 内生效，快照跟着走到最新状态，不是 turn 开头的旧名单）。
+     */
+    fun updateActiveSkills(activeSkills: List<String>) {
+        diagnostics = diagnostics.copy(activeSkills = activeSkills)
+    }
+
+    /** 当前诊断快照（只读视图）：本 turn 目前记录的 activeSkills 名单。 */
+    fun currentDiagnostics(): MessageDiagnostics = diagnostics
 
     suspend fun beginResponse(): String {
         val id = beginModelRequest()
@@ -208,6 +219,27 @@ class TurnIncrementalPersister(
             eventBus?.emit(MederiEvent(type = EventType.SESSION_UPDATED, sessionId = sessionId, timestamp = Instant.now().toString()))
         }.onFailure { e ->
             DebugLog.error("Persist", "steering message persist failed: ${e.message}", e)
+        }
+    }
+
+    /**
+     * 内部系统消息（todo 提醒）落库：user 角色 + hiddenFromUi=true（UI 对话流不显示、AI 视图可见、可跨 turn 扫描）。
+     * 与内存 prompt 共用 [id]，ChatMemory 回写按 id 去重不会重复追加。失败只记日志、不抛（不阻断请求）。
+     */
+    suspend fun persistHiddenUserMessage(text: String, id: String? = null, timestamp: Long? = null) {
+        runCatching {
+            val koogUser = KoogMessage.User(content = text, metaInfo = RequestMetaInfo.create(KoogClock.System), id = id)
+            val base = KoogMessageMapper.fromKoogUserMessage(sessionId, koogUser)
+                .withDiagnostics(diagnostics)
+                .copy(hiddenFromUi = true)
+            val msg = if (timestamp != null && timestamp > 0) {
+                base.copy(createdAt = java.time.Instant.ofEpochMilli(timestamp).toString())
+            } else base
+            historyStore.append(sessionId, msg)
+            DebugLog.event("Persist", "hidden user message appended: id=${msg.id}, text='$text'")
+            eventBus?.emit(MederiEvent(type = EventType.SESSION_UPDATED, sessionId = sessionId, timestamp = Instant.now().toString()))
+        }.onFailure { e ->
+            DebugLog.error("Persist", "hidden user message persist failed: ${e.message}", e)
         }
     }
 }

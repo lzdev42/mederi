@@ -4,22 +4,24 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.Shield
 import mederi.app.shared.generated.resources.Res
@@ -43,9 +45,9 @@ import mederi.app.shared.generated.resources.plan_status_pending
 import org.jetbrains.compose.resources.stringResource
 import xyz.mederi.core.contract.models.ExecutionApprovalRequest
 import xyz.mederi.ui.aeroui.theme.ArDimens
+import xyz.mederi.ui.aeroui.theme.ArType
 import xyz.mederi.ui.aeroui.theme.LocalArColors
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ArExecutionApprovalCard(
     request: ExecutionApprovalRequest,
@@ -70,58 +72,43 @@ internal fun ArExecutionApprovalCard(
     }
 
     ArSurface(modifier.fillMaxWidth(), color = colors.bgSurfaceStrong) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(ArDimens.SpacingLg),
-            verticalArrangement = Arrangement.spacedBy(ArDimens.SpacingSm),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(ArDimens.SpacingSm),
-            ) {
-                Icon(FeatherIcons.Shield, null, Modifier.size(ArDimens.SpacingLg), tint = colors.accentStrong)
+        ArEventCard(
+            headerTag = "ar-exec-approval-header",
+            bodyTag = "ar-exec-approval-body",
+            leading = {
+                Icon(
+                    FeatherIcons.Shield,
+                    contentDescription = null,
+                    tint = colors.accentStrong,
+                    modifier = Modifier.size(14.dp),
+                )
+            },
+            title = {
                 Text(
                     stringResource(Res.string.execution_approval_title),
+                    fontSize = ArType.Body,
+                    fontWeight = FontWeight.Medium,
                     color = colors.textPrimary,
-                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
-            }
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(ArDimens.SpacingSm),
-                verticalArrangement = Arrangement.spacedBy(ArDimens.SpacingXs),
-                itemVerticalAlignment = Alignment.CenterVertically,
-            ) {
+                Spacer(Modifier.width(6.dp))
                 ArBadge(
                     text = stringResource(status),
                     color = if (decision == null) colors.accentTint else colors.bgSubtle,
                     textColor = if (decision == null) colors.accentStrong else colors.textSecondary,
                 )
+                Spacer(Modifier.width(6.dp))
                 Text(
                     stringResource(Res.string.ar_execution_approval_tool, request.toolName),
+                    fontSize = ArType.Caption,
                     color = colors.textSecondary,
-                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
                 )
-            }
-            Text(scope, color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
-            request.reason?.takeIf(String::isNotBlank)?.let {
-                Text(
-                    stringResource(Res.string.ar_execution_approval_reason, it),
-                    color = colors.textSecondary,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            ArExecutionApprovalDetails(request)
-            if (decision == null) {
-                if (failed && !submitting) {
-                    Text(
-                        stringResource(Res.string.ar_execution_approval_failed),
-                        color = colors.red,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(ArDimens.SpacingSm),
-                    verticalArrangement = Arrangement.spacedBy(ArDimens.SpacingXs),
-                ) {
+            },
+            actions = {
+                if (decision == null) {
                     ArButton(
                         onClick = { onDecision(false) },
                         text = stringResource(Res.string.execution_approval_deny),
@@ -134,8 +121,26 @@ internal fun ArExecutionApprovalCard(
                         enabled = !submitting,
                     )
                 }
-            }
-        }
+            },
+            body = {
+                Text(scope, color = colors.textSecondary, style = MaterialTheme.typography.bodySmall.copy(fontSize = ArType.Footnote))
+                request.reason?.takeIf(String::isNotBlank)?.let {
+                    Text(
+                        stringResource(Res.string.ar_execution_approval_reason, it),
+                        color = colors.textSecondary,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = ArType.Footnote),
+                    )
+                }
+                ArExecutionApprovalDetails(request)
+                if (decision == null && failed && !submitting) {
+                    Text(
+                        stringResource(Res.string.ar_execution_approval_failed),
+                        color = colors.red,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = ArType.Footnote),
+                    )
+                }
+            },
+        )
     }
 }
 
@@ -159,7 +164,10 @@ private fun ArExecutionApprovalDetails(request: ExecutionApprovalRequest) {
                 verticalArrangement = Arrangement.spacedBy(ArDimens.SpacingXs),
             ) {
                 val labelStyle = MaterialTheme.typography.labelMedium
-                val codeStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+                val codeStyle = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = ArType.Footnote,
+                    fontFamily = FontFamily.Monospace,
+                )
                 if (command != null) {
                     Text(stringResource(Res.string.ar_execution_approval_command), color = colors.textSecondary, style = labelStyle)
                     Text(command, color = colors.textPrimary, style = codeStyle)

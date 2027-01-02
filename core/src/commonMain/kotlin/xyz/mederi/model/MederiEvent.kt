@@ -23,6 +23,8 @@ enum class EventType {
     QUESTION_RESOLVED,
     PLAN_APPROVAL_REQUESTED,
     PLAN_APPROVAL_RESOLVED,
+    /** APPROVAL 模式下 void_plan 产生的待批准作废请求：payload planId / reason / awaitingApproval。 */
+    PLAN_VOID_REQUESTED,
     EXECUTION_APPROVAL_REQUESTED,
     EXECUTION_APPROVAL_RESOLVED,
     SANDBOX_SETTINGS_CHANGED,
@@ -134,7 +136,15 @@ enum class EventType {
     WORKSPACE_CHANGED,
     WORKSPACE_OPERATION_UPDATED,
     CONVERSATION_ARCHIVE_CHANGED,
-    CONVERSATION_PIN_CHANGED
+    CONVERSATION_PIN_CHANGED,
+
+    /**
+     * MCP 域变更：添加 / 编辑 / 删除 / 项目级开关 / 自动停用 / 手动恢复 / 体检结果变化。
+     * payload 约定：serverName（变更对象，体检批量变化时为逗号分隔或省略）、
+     * change（install|update|delete|toggle|unavailable|restored|health）。
+     * UI 收到即重拉列表，不依赖 payload 细分（列表是单源重拉语义）。
+     */
+    MCP_CHANGED
 }
 
 /**

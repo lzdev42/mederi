@@ -18,7 +18,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import mederi.app.shared.generated.resources.*
 import xyz.mederi.core.contract.dto.ReadyInfo
-import xyz.mederi.ui.UiMessage
+import xyz.mederi.ui.common.UiMessage
 import xyz.mederi.core.bridge.MederiAiCore
 import xyz.mederi.server.Server
 import xyz.mederi.ui.appstate.RemoteControlHooks

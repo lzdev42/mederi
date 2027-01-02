@@ -172,7 +172,7 @@ AeroUI 的三个面板是按屏幕宽度条件显示的，窄屏下**根本没�
 
 ### R11 · 键盘避让是必做项，不是「未定」（v1 缺口，新增）
 
-**代码事实**：ArUI 全线零 `imePadding` / `WindowInsets.ime` 处理（仅老 UI `ui/Workspace.kt:391` 有 `imePadding`）。键盘弹出时对话输入区会被直接遮挡，这不是「原型未覆盖」的设计空白，而是从零要做的必做项。Android 已有 `windowSoftInputMode="adjustResize"` 底子（`AndroidManifest.xml:13`）；iOS 侧纯零。落地时对话容器统一挂 `imePadding()`（小屏/宽屏同挂，一行改动，不是小屏专用逻辑）。
+**代码事实**：ArUI 全线零 `imePadding` / `WindowInsets.ime` 处理。键盘弹出时对话输入区会被直接遮挡，这不是「原型未覆盖」的设计空白，而是从零要做的必做项。Android 已有 `windowSoftInputMode="adjustResize"` 底子（`AndroidManifest.xml:13`）；iOS 侧纯零。落地时对话容器统一挂 `imePadding()`（小屏/宽屏同挂，一行改动，不是小屏专用逻辑）。
 
 ---
 

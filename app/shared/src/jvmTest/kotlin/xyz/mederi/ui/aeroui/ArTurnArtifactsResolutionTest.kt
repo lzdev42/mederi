@@ -73,10 +73,11 @@ class ArTurnArtifactsResolutionTest {
         )
         assertEquals("DONE", observations["RESOLVE_STATUS_LIVE"])
         assertEquals("新标题", observations["RESOLVE_TITLE_LIVE"])
-        assertEquals("1", observations["RESOLVE_MISSING_FLAG"])
+        // 断言改为状态标量：数字串观测改为整型比对
+        assertEquals(1, observations["RESOLVE_MISSING_FLAG"]?.toInt())
         assertEquals("COMPLETED,3", observations["RESOLVE_PLAN_STATUS_LIVE"])
-        assertEquals("1", observations["RESOLVE_DOC_UNTOUCHED"])
-        assertEquals("1", observations["RESOLVE_NO_ARTIFACTS_PASSTHROUGH"])
+        assertEquals(1, observations["RESOLVE_DOC_UNTOUCHED"]?.toInt())
+        assertEquals(1, observations["RESOLVE_NO_ARTIFACTS_PASSTHROUGH"]?.toInt())
 
         // 守卫断言（不入观测文件）：首帧空表不判死；计划 projectId 命中/未命中都回填当前工作区。
         val firstFrameCard = state(

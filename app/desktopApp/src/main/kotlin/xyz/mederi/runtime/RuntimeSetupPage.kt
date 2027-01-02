@@ -40,7 +40,7 @@ import mederi.app.shared.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
 import xyz.mederi.core.contract.TerminalSession
 import xyz.mederi.mcp.runtime.McpRuntime
-import xyz.mederi.ui.components.RuntimeInstallTerminal
+import xyz.mederi.ui.common.RuntimeInstallTerminal
 
 private enum class SetupStep { CONFIRM, INSTALL, CHECK, FAILED, READY }
 

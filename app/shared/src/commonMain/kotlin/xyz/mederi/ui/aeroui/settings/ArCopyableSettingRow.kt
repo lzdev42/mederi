@@ -7,8 +7,8 @@ import mederi.app.shared.generated.resources.copy_done
 import org.jetbrains.compose.resources.stringResource
 import xyz.mederi.ui.aeroui.components.ArButton
 import xyz.mederi.ui.aeroui.components.ArButtonVariant
-import xyz.mederi.ui.components.atoms.CopyFeedbackScope
-import xyz.mederi.ui.components.atoms.rememberCopyFeedback
+import xyz.mederi.ui.common.CopyFeedbackScope
+import xyz.mederi.ui.common.rememberCopyFeedback
 
 @Composable
 internal fun ArCopyableSettingRow(label: String, value: String) {

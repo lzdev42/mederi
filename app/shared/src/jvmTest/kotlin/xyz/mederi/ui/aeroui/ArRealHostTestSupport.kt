@@ -33,7 +33,11 @@ internal class ArRealHost private constructor(
             return try {
                 val home = File(root, "home").apply { mkdirs() }
                 System.setProperty("user.home", home.absolutePath)
-                val core = MederiAiCore(File(root, "config").path)
+                // 关闭内置技能同步：真实宿主测试不出网。
+                val core = MederiAiCore(
+                    configDir = File(root, "config").path,
+                    disableStartupNetwork = true,
+                )
                 try {
                     core.initialize().getOrThrow()
                     // 真宿主预置工作目录（助理主聊等惰性创建依赖它），全部落在临时根内。
@@ -90,14 +94,20 @@ internal suspend fun <T> withArRealHost(block: suspend (ArRealHost) -> T): T {
 internal class MemoryArPreferences : ArAppPreferencesSource {
     private val _theme = MutableStateFlow(ArThemeMode.DARK)
     private val _language = MutableStateFlow("zh")
-    private val _reducedMotion = MutableStateFlow(false)
     private val _lastProjectId = MutableStateFlow<String?>(null)
+    private val _lastSessionId = MutableStateFlow<String?>(null)
+    private val _leftSidebarCollapsed = MutableStateFlow(false)
+    private val _rightSidebarCollapsed = MutableStateFlow(false)
     override val theme: StateFlow<ArThemeMode> = _theme.asStateFlow()
     override val language: StateFlow<String> = _language.asStateFlow()
-    override val reducedMotion: StateFlow<Boolean> = _reducedMotion.asStateFlow()
     override val lastProjectId: StateFlow<String?> = _lastProjectId.asStateFlow()
+    override val lastSessionId: StateFlow<String?> = _lastSessionId.asStateFlow()
+    override val leftSidebarCollapsed: StateFlow<Boolean> = _leftSidebarCollapsed.asStateFlow()
+    override val rightSidebarCollapsed: StateFlow<Boolean> = _rightSidebarCollapsed.asStateFlow()
     override suspend fun setTheme(theme: ArThemeMode) { _theme.value = theme }
     override suspend fun setLanguage(language: String) { _language.value = language }
-    override suspend fun setReducedMotion(enabled: Boolean) { _reducedMotion.value = enabled }
     override suspend fun setLastProjectId(projectId: String?) { _lastProjectId.value = projectId }
+    override suspend fun setLastSessionId(sessionId: String?) { _lastSessionId.value = sessionId }
+    override suspend fun setLeftSidebarCollapsed(collapsed: Boolean) { _leftSidebarCollapsed.value = collapsed }
+    override suspend fun setRightSidebarCollapsed(collapsed: Boolean) { _rightSidebarCollapsed.value = collapsed }
 }

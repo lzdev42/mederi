@@ -27,7 +27,7 @@
 
 **系统环境注入**：`EnvironmentInfoProvider` 每轮将时间、shell/沙箱和项目目录等环境事实追加到系统提示词动态后缀；用户消息不重复携带整份环境快照。
 
-**提示词拼装**：`core/prompt/SystemPrompts.kt` 用 profile × section 注册表拼装协作骨架（身份/诚实/证据/沟通/业务与技术分层/工作流/模式/渲染/安全）；工具用法不在骨架里，由工具描述承载。`PromptGuides`/`GeneralPrompts`/`CodingPrompts` 已退役。
+**提示词拼装**：`core/prompt/SystemPrompts.kt` 用 profile × section 注册表拼装协作骨架（身份/诚实/证据/沟通/业务与技术分层/工作流/模式/渲染/安全）；工具参数与返回值由工具描述承载，唯一例外是 update_todo 的使用规则常驻主代理骨架（`TODO_DISCIPLINE` 段，前提是「何时用、怎么维护列表」属协作纪律而非工具参数说明）。`PromptGuides`/`GeneralPrompts`/`CodingPrompts` 已退役。
 
 ## 2. 分诊流程的角色与上下文挂载
 
@@ -41,7 +41,7 @@
 
 > **工具面与状态段注入（2026-12 v1 重构后，`AgentCapabilities` 能力表已退役删除）**：不存在"是否继承 MCP / 注入 skills"的中心化布尔表；注入范围由装配点按角色直接判定。
 > - **MCP 懒加载**：工具面仅 `mcp_catalog` / `mcp_call` 两个固定工具（`tools/McpLazyTools.kt`），连接按服务名首用即开、同 turn 复用、turn 末统一关闭，工具 schema 永不并入工具表；`# MCP Servers` 目录段由 `SystemPrompts.mcpCatalogSuffix` 从 store 只读拼装（服务名 + 配置说明，不连接、不列工具），注入工作主代理 / EXECUTOR / RESEARCHER，助理纯聊天面排除。
-> - **skills 目录**：`SystemPrompts.withSkillsForRole` 对全部工作角色（主代理 / EXECUTOR / RESEARCHER）常驻清单，助理排除；已激活 skill 的 SKILL.md 全文对所有角色一律注入（那是 `load_skill` 的产出本体，关掉会破坏功能）。
+> - **skills 目录**：`SystemPrompts.withSkillsForRole` 对全部工作角色（主代理 / EXECUTOR / RESEARCHER）常驻清单，助理排除；已激活 skill 的 SKILL.md 全文对所有角色一律注入（那是 `load_skill` 的产出本体，关掉会破坏功能）。**中途装卸即时生效（2027-01 方案 A）**：`load_skill`/`unload_skill` 只写会话激活列表，TurnExecutor 在每次 LLM 请求前重算 skills 段（`refreshSystemPrompt` 闭包贯穿 `collectAndPersistStreamingResponse`），同一 turn 内下一请求即携带装卸后的全文——子代理自加载场景由此打通（子代理一 turn 即死、装了用到死，不挂卸载纪律）；主代理的已激活段带卸载纪律（工作彻底完成才卸，装卸各重建一次 prompt cache，不为暂停装卸）。
 > - **AGENTS.md**：仅工作主代理注入，子代理由 task/spec 携带约束。
 
 ### 上下文挂载（防失忆，方案A 2026-09-24）

@@ -87,12 +87,25 @@ interface SessionManager {
         draftText: String
     )
 
-    suspend fun resolveQuestion(id: String, questionId: String, answers: List<List<String>>)
+    suspend fun resolveQuestion(
+        id: String,
+        questionId: String,
+        answers: List<List<String>>,
+        declined: Boolean = false,
+        declineReason: String? = null
+    )
     /** 当前会话仍挂起的提问（core 内存真相）；无挂起返回 null。纯内存读，不查库。 */
     suspend fun getPendingQuestion(id: String): PendingQuestion?
+    /** 会话是否正等待用户（挂起提问 / 待批计划 / 待批执行批准任一存在）；core 内存真相，不查库。 */
+    suspend fun isWaitingOnUser(id: String): Boolean
     suspend fun getPlanAcceptanceReport(id: String, planId: String): String
 
     suspend fun resolvePlanApproval(
+        id: String,
+        planId: String,
+        approved: Boolean
+    )
+    suspend fun resolvePlanVoidRequest(
         id: String,
         planId: String,
         approved: Boolean

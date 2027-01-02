@@ -12,8 +12,25 @@ import xyz.mederi.domain.model.AgentMode
 @Serializable
 enum class PlanStatus { PENDING_APPROVAL, APPROVED, IN_PROGRESS, COMPLETED, VOIDED }
 
+/**
+ * APPROVAL 模式下 void_plan 作废请求的处理状态。
+ * 不引入「已失效」：失效是「状态仍是 PENDING 但计划已不在待批集合」，由上游界面判出。
+ */
 @Serializable
-enum class SubtaskStatus { PENDING, IN_PROGRESS, COMPLETED, FAILED }
+enum class VoidRequestStatus { PENDING, APPROVED, REJECTED }
+
+@Serializable
+enum class SubtaskStatus {
+    PENDING,
+    IN_PROGRESS,
+    COMPLETED,
+    FAILED,
+    /**
+     * 曾经 FAILED、已被补救子任务覆盖（[Subtask.remediates] 指向该补救子任务）。
+     * 终态而非回写 COMPLETED：[Subtask.verificationResult] 仍保留失败留痕，不得改写历史。
+     */
+    REMEDIATED
+}
 
 @Serializable
 enum class VerifyStatus { PASS, PARTIAL, FAIL }
@@ -220,6 +237,8 @@ data class PlannedChange(
  * [appendix] 是子任务级技术附录（给控制者看的论证文档）：现有逻辑、代码证据、根因分析、
  * 修复预览（伪代码/真代码）、业务逻辑讲解。write_plan 时填写。与 [spec] 边界清晰：
  * appendix = 论证版（为什么），spec = 执行清单（怎么做）。可选：简单子任务可为 null。
+ * [remediates] 是补救目标子任务的 index 列表（converge_plan 的补救子任务填写；普通子任务恒空）。
+ * 与 [dependsOn] 区分：dependsOn 是执行顺序语义，remediates 是失败覆盖语义，两者不得混用。
  */
 @Serializable
 data class Subtask(
@@ -241,7 +260,8 @@ data class Subtask(
     val dependsOn: List<Int> = emptyList(),
     val parallelizable: Boolean = false,
     val appendix: String? = null,
-    val acceptanceRuns: List<AcceptanceRun> = emptyList()
+    val acceptanceRuns: List<AcceptanceRun> = emptyList(),
+    val remediates: List<Int> = emptyList()
 )
 
 /**
@@ -332,14 +352,31 @@ data class Plan(
     val voidedAt: String? = null,
     /** 作废原因原文（如「被新建计划 plan_x 作废」「用户跨 turn 拒绝」），旧文件解码为 null。 */
     val voidReason: String? = null,
+    /**
+     * 作废请求状态；旧 plan.json 无该键时解码为 null。
+     * 不变式：`voidReason` 非空且计划非终态 = 存在待批作废请求；
+     * 本字段为 [VoidRequestStatus.PENDING] 时必须满足该不变式。
+     */
+    val voidRequestStatus: VoidRequestStatus? = null,
 ) {
     /** 是否处于终态：已归档（COMPLETED）或已作废（VOIDED）。终态计划不再是被"活跃"的候选。 */
     val isTerminal: Boolean get() = status == PlanStatus.COMPLETED || status == PlanStatus.VOIDED
 
+    /** 当前是否待批作废请求：唯一口径 = [voidRequestStatus] == [VoidRequestStatus.PENDING]。 */
+    val hasPendingVoidRequest: Boolean get() = voidRequestStatus == VoidRequestStatus.PENDING
+
+    /**
+     * 是否所有子任务都不再阻塞：非空且无 PENDING/IN_PROGRESS/FAILED。
+     * [SubtaskStatus.COMPLETED] 与被补救覆盖的 [SubtaskStatus.REMEDIATED] 均不算阻塞；
+     * 未被补救的 FAILED 仍阻塞，失败历史留在 [Subtask.verificationResult] 中。
+     */
     val isAllCompleted: Boolean get() =
         subtasks.isNotEmpty() &&
-        subtasks.all { it.status == SubtaskStatus.COMPLETED } &&
-        subtasks.none { it.status == SubtaskStatus.FAILED }
+        subtasks.none {
+            it.status == SubtaskStatus.PENDING ||
+                it.status == SubtaskStatus.IN_PROGRESS ||
+                it.status == SubtaskStatus.FAILED
+        }
 
     val needsConvergence: Boolean get() =
         subtasks.any { it.status == SubtaskStatus.FAILED } &&

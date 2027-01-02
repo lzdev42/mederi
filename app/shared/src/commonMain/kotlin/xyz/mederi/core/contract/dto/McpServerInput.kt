@@ -14,9 +14,9 @@ data class InstallMcpServerInput(val json: String)
 @Serializable
 data class UpdateMcpServerInput(val json: String)
 
-/** 启用/禁用。 */
+/** 项目级启用/禁用。 */
 @Serializable
-data class SetMcpServerEnabledInput(val enabled: Boolean)
+data class SetMcpServerEnabledInput(val projectId: String, val enabled: Boolean)
 
 /** getMcpServerJson 的响应包装（String 直出 JSON 序列化会带引号，包一层类型安全）。 */
 @Serializable

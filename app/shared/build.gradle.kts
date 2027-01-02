@@ -32,7 +32,11 @@ kotlin {
 
     android {
         namespace = "xyz.mederi.app.shared"
-        compileSdk = libs.versions.android.compileSdk.get().toInt()
+        compileSdk {
+            version = release(libs.versions.android.compileSdk.get().toInt()) {
+                minorApiLevel = 1
+            }
+        }
         minSdk = libs.versions.android.minSdk.get().toInt()
 
         compilerOptions {
@@ -61,7 +65,7 @@ kotlin {
             implementation(libs.ktor.clientCio)
         }
         commonMain.dependencies {
-            api(project(":inkcompose"))
+            api(libs.inkcompose)
             implementation(libs.compose.runtime)
             implementation(libs.compose.foundation)
             implementation(libs.compose.material3)

@@ -52,6 +52,8 @@ class SubagentRunnerImpl(
     private val providerManager: ProviderManager,
     private val projectManager: ProjectManager,
     private val mcpConnector: McpConnector? = null,
+    /** MCP 连接失败回调（父级透传，子代理 turn 同样触发自动停用）。 */
+    private val mcpOnConnectionFailure: suspend (String) -> Unit = {},
     private val skills: SkillManager? = null,
     private val compactionThresholdPercent: () -> Int = { 20 },
     private val workspaceResolver: xyz.mederi.workspace.ExecutionWorkspaceResolver? = null,
@@ -125,6 +127,7 @@ class SubagentRunnerImpl(
             projectManager = projectManager,
             diffStore = null,
             mcpConnector = mcpConnector,
+            mcpOnConnectionFailure = mcpOnConnectionFailure,
             skills = skills,
             // 继承调用方协程上下文：外部取消（SubagentManager.stop）能级联取消内部 turn，
             // 避免"外层 job 取消但内层 Koog turn 继续跑"的资源泄漏。

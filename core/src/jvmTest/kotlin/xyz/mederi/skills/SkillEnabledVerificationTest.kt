@@ -61,13 +61,14 @@ class SkillEnabledVerificationTest {
     fun enabledBuiltinAndUninstallObservations() = runBlocking {
         val settings = InMemorySettingsStore()
         val root = skillsRoot("skill-enabled")
-        listOf("csv-tool", "other", "builtin-tool", "user-tool").forEach { writeSkill(root, it) }
+        listOf("csv-tool", "other", "plan-writing", "user-tool").forEach { writeSkill(root, it) }
+        // 内置身份由官方同步状态派生：预置 plan-writing 为官方技能。
         File(root, ".official-state.json").writeText(
-            """{"repos":{"lzdev42/mederi-compose-skill":{"ref":"v1","skills":["builtin-tool"]}}}""",
+            """{"repos":{"lzdev42/mederi-skills":{"ref":"main","skills":["plan-writing"]}}}""",
             Charsets.UTF_8,
         )
         val manager = manager(root, settings)
-        assertTrue(manager.list().single { it.name == "builtin-tool" }.builtin)
+        assertTrue(manager.list().single { it.name == "plan-writing" }.builtin)
 
         manager.setEnabled("csv-tool", false)
 
@@ -95,7 +96,7 @@ class SkillEnabledVerificationTest {
         record("DISABLED_ACTIVE_NOT_INJECTED", stillActive.toString())
         assertFalse(stillActive)
 
-        val builtinError = runCatching { manager.uninstall("builtin-tool") }.exceptionOrNull()
+        val builtinError = runCatching { manager.uninstall("plan-writing") }.exceptionOrNull()
         val builtinErrorName = builtinError?.let { it::class.simpleName }.orEmpty()
         record("UNINSTALL_BUILTIN_REJECTED", builtinErrorName)
         assertEquals("MederiValidationException", builtinErrorName)
